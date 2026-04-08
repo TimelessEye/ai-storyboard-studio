@@ -1,0 +1,2542 @@
+     1: import { useState, useEffect, useRef, useCallback } from 'react'
+     2: import JSZip from 'jszip'
+     3: import { generateImage, STYLE_PROMPTS_FULL } from '../utils/gemini'
+     4: import { buildPaletteAnchors, composeApiPrompt, buildFinalImagePrompt, resolveCharacterForPrompt, BLOCK_INSERT_SENTINEL, applyCameraOverride, buildTextAnchorBlock, TEXT_BEARING_RE, buildPropVisualContentBlock, buildPropFaceVisibilityBlock, validateProjectData } from '../utils/step5PromptComposer'
+     5: import { getCharacterReferenceCandidates, pickNeutralCharacterReference, recomputeProjectRenderStates } from '../utils/renderState'
+     6: import CharacterManageModal from './CharacterManageModal'
+     7: 
+     8: function repairJson(str) {
+     9:   let result = ''
+    10:   let inString = false
+    11:   let escaped = false
+    12: 
+    13:   for (let i = 0; i < str.length; i += 1) {
+    14:     const c = str[i]
+    15:     if (escaped) { result += c; escaped = false; continue }
+    16:     if (c === '\\') { result += c; escaped = true; continue }
+    17:     if (c === '"') { inString = !inString; result += c; continue }
+    18:     if (inString) {
+    19:       if (c === '\n') { result += '\\n'; continue }
+    20:       if (c === '\r') { result += '\\r'; continue }
+    21:       if (c === '\t') { result += '\\t'; continue }
+    22:     }
+    23:     result += c
+    24:   }
+    25: 
+    26:   // Remove trailing commas before closing braces/brackets.
+    27:   result = result.replace(/,\s*([}\]])/g, '$1')
+    28: 
+    29:   // Repair missing commas between adjacent array/object/string elements.
+    30:   result = result
+    31:     .replace(/([}\]])\s*(?=[{[])/g, '$1, ')
+    32:     .replace(/([}\]"])\s*(?=")/g, '$1, ')
+    33:     .replace(/(")\s*(?=[-0-9[{])/g, '$1, ')
+    34:     .replace(/(\btrue\b|\bfalse\b|\bnull\b|\d)\s*(?=[{["-]|\btrue\b|\bfalse\b|\bnull\b|\d)/g, '$1, ')
+    35: 
+    36:   return result
+    37: }
+    38: 
+    39: function extractLikelyJsonBlock(str) {
+    40:   const start = str.indexOf('{')
+    41:   const end = str.lastIndexOf('}')
+    42:   if (start === -1 || end === -1 || end <= start) return str
+    43:   return str.slice(start, end + 1)
+    44: }
+    45: 
+    46: function tryParseWithSeparatorRepair(str, maxAttempts = 8) {
+    47:   let current = str
+    48: 
+    49:   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    50:     try {
+    51:       /*
+    52:       const normalizedProject = recomputeProjectRenderStates(projectData)
+    53:       const normalizedScene = normalizedProject.scenes?.find((entry) => entry.id === sceneId) || scene
+    54:       const normalizedIndex = normalizedProject.scenes?.findIndex((entry) => entry.id === sceneId) ?? sceneIndex
+    55:       const normalizedContext = {
+    56:         previousScene: normalizedIndex > 0 ? normalizedProject.scenes?.[normalizedIndex - 1] : null,
+    57:         nextScene: normalizedIndex >= 0 ? normalizedProject.scenes?.[normalizedIndex + 1] : null,
+    58:       }
+    59:       const rebuiltPrompt = normalizedScene.promptUserEdited && normalizedScene.prompt
+    60:         ? normalizedScene.prompt
+    61:         : buildSceneImagePrompt(normalizedScene, normalizedProject, mode, normalizedContext)
+    62:       const currentScene = { ...normalizedScene, prompt: rebuiltPrompt }
+    63:       const apiPrompt = buildApiPrompt(currentScene, normalizedProject, mode, normalizedContext)
+    64:       const { images: refImages, type: refType } = collectRefImages(currentScene, normalizedProject)
+    65: 
+    66:       console.log(
+    67:         `[Scene ${scene.id.slice(-6)}] Ôßè‚ë§Î±? ${mode} | ??ñÍΩ¶Ôß?®Æ??? [${(currentScene.characters || []).join(', ')}] | seed: "${currentScene.visualPromptSeed?.slice(0, 80) || '(??ÅÏì¨)'}"\n` +
+    68:         `Ôß°Î™Ñ????Ä?Ôßû¬Ä: ${refImages.length}Â™?(${refType})\n\n???? API ?Íæ©ÎÑö ?Íæ®Ôºº?Íæ™ÎìÉ ????\n${apiPrompt}\n????????????????????????????????????`
+    69:       )
+    70: 
+    71:       updateScene(sceneId, {
+    72:         prompt: rebuiltPrompt,
+    73:         sceneContextNeedsRefresh: currentScene.sceneContextNeedsRefresh,
+    74:         characterPromptNeedsRefresh: false,
+    75:       })
+    76: 
+    77:       const imageUrl = await generateImage({ prompt: apiPrompt, apiKey, referenceImages: refImages, mode })
+    78: 
+    79:       updateScene(sceneId, {
+    80:         generatedImage: imageUrl,
+    81:         imageStatus: 'done',
+    82:         imageMode: mode,
+    83:         prompt: rebuiltPrompt,
+    84:         sceneContextNeedsRefresh: currentScene.sceneContextNeedsRefresh,
+    85:         characterPromptNeedsRefresh: false,
+    86:       })
+    87: 
+    88:       return
+    89:       */
+    90:       return JSON.parse(current)
+    91:     } catch (error) {
+    92:       const message = String(error?.message || '')
+    93:       const match = message.match(/position (\d+)/i)
+    94:       const pos = match ? Number(match[1]) : -1
+    95: 
+    96:       if (pos < 0) throw error
+    97: 
+    98:       if (/Expected ',' or '\]' after array element/i.test(message) || /Expected ',' or '}' after property value/i.test(message)) {
+    99:         let left = pos - 1
+   100:         while (left >= 0 && /\s/.test(current[left])) left -= 1
+   101:         let right = pos
+   102:         while (right < current.length && /\s/.test(current[right])) right += 1
+   103: 
+   104:         const prev = left >= 0 ? current[left] : ''
+   105:         const next = right < current.length ? current[right] : ''
+   106: 
+   107:         const prevLooksComplete = /["\]}\d]/.test(prev) || /[el]/.test(prev)
+   108:         const nextLooksLikeValue = /["[{tfn\-0-9]/.test(next)
+   109: 
+   110:         if (prevLooksComplete && nextLooksLikeValue) {
+   111:           current = `${current.slice(0, right)}, ${current.slice(right)}`
+   112:           continue
+   113:         }
+   114:       }
+   115: 
+   116:       throw error
+   117:     }
+   118:   }
+   119: 
+   120:   return JSON.parse(current)
+   121: }
+   122: 
+   123: function parseAIJson(raw) {
+   124:   const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim()
+   125:   const extracted = extractLikelyJsonBlock(cleaned)
+   126:   try {
+   127:     return tryParseWithSeparatorRepair(extracted)
+   128:   } catch {
+   129:     return tryParseWithSeparatorRepair(repairJson(extracted))
+   130:   }
+   131: }
+   132: 
+   133: function parseField(block, label) {
+   134:   const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+   135:   const match = block.match(new RegExp(`^${escapedLabel}:\\s*(.*)$`, 'mi'))
+   136:   return match ? match[1].trim() : ''
+   137: }
+   138: 
+   139: function parseSection(block, sectionName) {
+   140:   const escaped = sectionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+   141:   const match = block.match(new RegExp(`\\[${escaped}\\]\\s*([\\s\\S]*?)\\s*\\[/${escaped}\\]`, 'i'))
+   142:   return match ? match[1].trim() : ''
+   143: }
+   144: 
+   145: function parsePipeList(value) {
+   146:   return (value || '')
+   147:     .split('|')
+   148:     .map((entry) => entry.trim())
+   149:     .filter(Boolean)
+   150: }
+   151: 
+   152: function sanitizeWeatherCondition(value) {
+   153:   const normalized = (value || '').trim().toLowerCase()
+   154:   const allowed = new Set(['none', 'clear', 'cloudy', 'overcast', 'rain', 'storm', 'snow', 'fog'])
+   155:   return allowed.has(normalized) ? normalized : ''
+   156: }
+   157: 
+   158: function hasNonEmptyString(value) {
+   159:   return typeof value === 'string' && value.trim().length > 0
+   160: }
+   161: 
+   162: function hasUsablePromptSeed(value) {
+   163:   if (typeof value !== 'string') return false
+   164:   const normalized = value.trim()
+   165:   if (!normalized) return false
+   166:   if (/^SPATIAL_GROUP_ID:/i.test(normalized)) return false
+   167:   if (/^WEATHER_CONDITION:/i.test(normalized)) return false
+   168:   if (normalized.length < 60) return false
+   169:   if (!/[.!?]"?$/.test(normalized)) return false
+   170:   return true
+   171: }
+   172: 
+   173: function pickSceneString(nextValue, currentValue) {
+   174:   return hasNonEmptyString(nextValue) ? nextValue.trim() : (currentValue || '')
+   175: }
+   176: 
+   177: function pickSceneArray(nextValue, currentValue) {
+   178:   return Array.isArray(nextValue) ? nextValue.filter(Boolean) : (currentValue || [])
+   179: }
+   180: 
+   181: function buildRefreshedSceneState(scene, parsed, data) {
+   182:   const nextCharacters = scene.characterSelectionLocked
+   183:     ? (scene.characters || [])
+   184:     : (Array.isArray(parsed.characters) && parsed.characters.length > 0
+   185:         ? parsed.characters
+   186:         : (scene.characters || []))
+   187: 
+   188:   const refreshedSeed = hasUsablePromptSeed(parsed.visual_prompt_seed)
+   189:     ? parsed.visual_prompt_seed.trim()
+   190:     : (scene.visualPromptSeed || '')
+   191: 
+   192:   return {
+   193:     ...scene,
+   194:     summary: pickSceneString(parsed.summary, scene.summary),
+   195:     characters: nextCharacters,
+   196:     setting: normalizeSceneSetting(pickSceneString(parsed.setting_name, scene.setting), getAllLocations(data)),
+   197:     weatherCondition: sanitizeWeatherCondition(parsed.weather_condition) || scene.weatherCondition || '',
+   198:     spatialGroupId: pickSceneString(parsed.spatial_group_id, scene.spatialGroupId),
+   199:     spatialRole: pickSceneString(parsed.spatial_role, scene.spatialRole),
+   200:     spatialContinuity: pickSceneString(parsed.spatial_continuity, scene.spatialContinuity),
+   201:     focusCharacters: pickSceneArray(parsed.focus_characters, scene.focusCharacters),
+   202:     supportingCharacters: pickSceneArray(parsed.supporting_characters, scene.supportingCharacters),
+   203:     offscreenCharacters: pickSceneArray(parsed.offscreen_characters, scene.offscreenCharacters),
+   204:     backgroundPresence: pickSceneString(parsed.background_presence, scene.backgroundPresence),
+   205:     wardrobeContinuity: pickSceneString(parsed.wardrobe_continuity, scene.wardrobeContinuity),
+   206:     shotRefinement: pickSceneString(parsed.shot_refinement, scene.shotRefinement),
+   207:     timeOfDay: pickSceneString(parsed.time_of_day, scene.timeOfDay),
+   208:     visualPromptSeed: refreshedSeed,
+   209:     camera_directive: (parsed.camera_directive && typeof parsed.camera_directive === 'object')
+   210:       ? parsed.camera_directive
+   211:       : (scene.camera_directive || null),
+   212:     physical_interactions: Array.isArray(parsed.physical_interactions)
+   213:       ? parsed.physical_interactions
+   214:       : (scene.physical_interactions || []),
+   215:     sceneContextNeedsRefresh: false,
+   216:     characterPromptNeedsRefresh: Boolean(scene.characterPromptNeedsRefresh && !hasUsablePromptSeed(parsed.visual_prompt_seed)),
+   217:   }
+   218: }
+   219: 
+   220: // ?Ä?Ä?Ä camera_directive ?çÏä§??Î∏îÎ°ù ?åÏÑú ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   221: function parseCameraDirectiveBlock(block) {
+   222:   const inner = parseSection(block, 'CAMERA_DIRECTIVE')
+   223:   if (!inner) return null
+   224:   try {
+   225:     const shot_size         = parseField(inner, 'SHOT_SIZE') || 'medium_shot'
+   226:     const camera_angle      = parseField(inner, 'CAMERA_ANGLE') || 'eye_level'
+   227:     const focus_target_id   = parseField(inner, 'FOCUS_TARGET_ID') || ''
+   228:     const focus_target_type = parseField(inner, 'FOCUS_TARGET_TYPE') || 'character'
+   229:     const optical_depth     = parseField(inner, 'OPTICAL_DEPTH') || ''
+   230:     return { shot_size, camera_angle, focus_target_id, focus_target_type, optical_depth }
+   231:   } catch {
+   232:     return null
+   233:   }
+   234: }
+   235: 
+   236: // ?Ä?Ä?Ä physical_interactions ?çÏä§??Î∏îÎ°ù ?åÏÑú ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   237: // ?¨Îß∑: Ï§ÑÎãπ "subject_id | target_id | contact_points | spatial_vector"
+   238: function parsePhysicalInteractionsBlock(block) {
+   239:   const inner = parseSection(block, 'PHYSICAL_INTERACTIONS')
+   240:   if (!inner) return []
+   241:   return inner
+   242:     .split('\n')
+   243:     .map((line) => line.trim())
+   244:     .filter(Boolean)
+   245:     .map((line) => {
+   246:       const parts = line.split('|').map((s) => s.trim())
+   247:       const [subject_id, target_id, contact_points, spatial_vector] = parts
+   248:       if (!subject_id || !spatial_vector) return null
+   249:       return {
+   250:         subject_id,
+   251:         target_id: target_id || 'none',
+   252:         contact_points: contact_points || '',
+   253:         spatial_vector,
+   254:       }
+   255:     })
+   256:     .filter(Boolean)
+   257: }
+   258: 
+   259: // ?Ä?Ä?Ä ?•Î©¥ Ïª®ÌÖç?§Ìä∏ ?¨Î∂Ñ???ëÎãµ ?åÏÑú (try-catch ?ÑÏ†Ñ Î∞©Ïñ¥) ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   260: function parseSceneContextRefreshResponse(raw) {
+   261:   const EMPTY_RESULT = {
+   262:     summary: '', characters: [], setting_name: '', weather_condition: '',
+   263:     spatial_group_id: '', spatial_role: '', spatial_continuity: '',
+   264:     focus_characters: [], supporting_characters: [], offscreen_characters: [],
+   265:     background_presence: '', wardrobe_continuity: '', shot_refinement: '',
+   266:     time_of_day: '', visual_prompt_seed: '',
+   267:     camera_directive: null, physical_interactions: [],
+   268:   }
+   269: 
+   270:   try {
+   271:     const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim()
+   272: 
+   273:     // ?Ä?Ä Í≤ΩÎ°ú A: ?çÏä§??Î∏îÎ°ù ?¨Îß∑ (===SCENE_CONTEXT===) ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   274:     const blocks = cleaned
+   275:       .split(/^===SCENE_CONTEXT===\s*$/m)
+   276:       .map((block) => block.trim())
+   277:       .filter(Boolean)
+   278: 
+   279:     if (blocks.length > 0) {
+   280:       const block = blocks[0]
+   281:       return {
+   282:         summary:               parseSection(block, 'SUMMARY'),
+   283:         characters:            parsePipeList(parseField(block, 'CHARACTERS')),
+   284:         setting_name:          parseField(block, 'SETTING_NAME'),
+   285:         weather_condition:     sanitizeWeatherCondition(parseField(block, 'WEATHER_CONDITION')),
+   286:         spatial_group_id:      parseField(block, 'SPATIAL_GROUP_ID'),
+   287:         spatial_role:          parseField(block, 'SPATIAL_ROLE'),
+   288:         spatial_continuity:    parseSection(block, 'SPATIAL_CONTINUITY'),
+   289:         focus_characters:      parsePipeList(parseField(block, 'FOCUS_CHARACTERS')),
+   290:         supporting_characters: parsePipeList(parseField(block, 'SUPPORTING_CHARACTERS')),
+   291:         offscreen_characters:  parsePipeList(parseField(block, 'OFFSCREEN_CHARACTERS')),
+   292:         background_presence:   parseField(block, 'BACKGROUND_PRESENCE'),
+   293:         wardrobe_continuity:   parseSection(block, 'WARDROBE_CONTINUITY'),
+   294:         shot_refinement:       parseSection(block, 'SHOT_REFINEMENT'),
+   295:         time_of_day:           parseField(block, 'TIME_OF_DAY'),
+   296:         visual_prompt_seed:    parseSection(block, 'VISUAL_PROMPT_SEED'),
+   297:         // ?†Í∑ú ?ÑÎìú ???ÜÏúºÎ©?null/[] ?¥Î∞± (?¥Ï†Ñ ?¨Îß∑ ?∏Ìôò)
+   298:         camera_directive:      parseCameraDirectiveBlock(block),
+   299:         physical_interactions: parsePhysicalInteractionsBlock(block),
+   300:       }
+   301:     }
+   302: 
+   303:     // ?Ä?Ä Í≤ΩÎ°ú B: JSON ?¨Îß∑ ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   304:     if (cleaned.startsWith('{')) {
+   305:       const parsed = parseAIJson(cleaned)
+   306:       return {
+   307:         ...EMPTY_RESULT,
+   308:         ...parsed,
+   309:         weather_condition: sanitizeWeatherCondition(parsed.weather_condition),
+   310:         camera_directive: (parsed.camera_directive && typeof parsed.camera_directive === 'object')
+   311:           ? parsed.camera_directive
+   312:           : null,
+   313:         physical_interactions: Array.isArray(parsed.physical_interactions)
+   314:           ? parsed.physical_interactions
+   315:           : [],
+   316:       }
+   317:     }
+   318: 
+   319:     // ?Ä?Ä Í≤ΩÎ°ú C: ?∏Ïãù Î∂àÍ? ?¨Îß∑ ??Îπ?Í≤∞Í≥º Î∞òÌôò (throw ?ÜÏùå) ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   320:     console.warn('[parseSceneContextRefreshResponse] ?∏Ïãù?????ÜÎäî ?¨Îß∑, Îπ?Í≤∞Í≥ºÎ°??¥Î∞±')
+   321:     return EMPTY_RESULT
+   322:   } catch (err) {
+   323:     console.warn('[parseSceneContextRefreshResponse] ?åÏã± ?§Î•ò, Îπ?Í≤∞Í≥ºÎ°??¥Î∞±:', err.message)
+   324:     return EMPTY_RESULT
+   325:   }
+   326: }
+   327: 
+   328: // ?Ä?Ä?Ä Î∞©Ìñ• ?êÎèô Î∞∞Ï†ï (SPEC 7.4, 8.2.3) ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   329: function autoAssignDirection(scene) {
+   330:   const seed = (scene.visualPromptSeed || scene.text || '').toLowerCase()
+   331:   const tod  = scene.timeOfDay || 'day'
+   332:   const shotNote = (scene.shotRefinement || '').toLowerCase()
+   333:   const spatialRole = (scene.spatialRole || '').toLowerCase()
+   334:   const backgroundPresence = (scene.backgroundPresence || '').toLowerCase()
+   335:   const focusCount = Array.isArray(scene.focusCharacters) && scene.focusCharacters.length > 0
+   336:     ? scene.focusCharacters.length
+   337:     : Array.isArray(scene.characters)
+   338:       ? scene.characters.length
+   339:       : 0
+   340: 
+   341:   let camera = 'medium shot'
+   342:   const isInsertLike = /insert|detail|close detail|object focus/.test(shotNote) || /insert/.test(spatialRole)
+   343:   const isReactionLike = /reaction|reaction shot/.test(shotNote) || /reaction/.test(spatialRole)
+   344:   const isPovLike = /pov|point of view|over-the-shoulder/.test(shotNote) || /pov/.test(spatialRole)
+   345:   const isDialogueLike = /?Ä??ÎßêÏ?|Î∞îÎùºÎ≥?Ï≥êÎã§Î≥?ÎßêÌñà|tells|says|speaks|conversation|looks at|stares at|glances at/.test(seed)
+   346:   const isCrowded = focusCount >= 3 || /occupied_room|anonymous_group|crowd/.test(backgroundPresence)
+   347: 
+   348:   if (isInsertLike) {
+   349:     camera = 'insert close-up shot'
+   350:   } else if (isPovLike) {
+   351:     camera = focusCount >= 2 ? 'over-the-shoulder two-shot' : 'point-of-view shot'
+   352:   } else if (/???àÎ¨º|?¨Ìîî|tear|cry|weep|grief|sob/.test(seed) || (isReactionLike && focusCount <= 1)) {
+   353:     camera = 'close-up shot'
+   354:   } else if (
+   355:     /high angle|bird'?s[- ]eye|overhead|top[- ]down/.test(shotNote) ||
+   356:     (
+   357:       /Í∏∞ÎèÑ|?éÎìú|kneel|pray|humble/.test(seed) &&
+   358:       focusCount <= 2 &&
+   359:       /insert|reaction/.test(spatialRole)
+   360:     )
+   361:   ) {
+   362:     camera = 'high angle shot'
+   363:   } else if (/?†Ïñ∏|?ºÏñ¥|Í∏∞Ï†Å|rise|proclaim|authority/.test(seed)) {
+   364:     camera = 'low angle shot'
+   365:   } else if (/Íµ∞Ï§ë|Í¥ëÏïº|Î∞îÎã§|crowd|vast|wide|horizon/.test(seed) || isCrowded) {
+   366:     camera = 'wide shot'
+   367:   } else if (focusCount === 2 && (isDialogueLike || /two-shot|pair focus|duo/.test(shotNote))) {
+   368:     camera = 'two-shot'
+   369:   } else if (focusCount === 1 && /approach|corridor|threshold|exterior/.test(spatialRole)) {
+   370:     camera = 'medium full shot'
+   371:   } else if (focusCount === 0) {
+   372:     camera = 'environment shot'
+   373:   }
+   374: 
+   375:   let composition = 'rule of thirds'
+   376:   if (/?Ä??ÎßêÏ?|tells|says|speaks|conversation/.test(seed))   composition = 'over-the-shoulder'
+   377:   else if (/?¨Î¶¨|??action|run|chase|dynamic/.test(seed))      composition = 'diagonal'
+   378:   else if (/ÎßàÏ£º|?ÄÎ¶?confront|oppose|vs/.test(seed))          composition = 'symmetrical'
+   379: 
+   380:   const lightMap = {
+   381:     morning: 'soft golden morning light', day: 'soft natural daylight',
+   382:     afternoon: 'warm afternoon sunlight', evening: 'warm sunset lighting',
+   383:     night: 'moonlit night with soft ambient light', dawn: 'pre-dawn blue hour lighting',
+   384:   }
+   385:   const lighting = lightMap[tod] || 'soft natural daylight'
+   386:   return { camera, composition, lighting }
+   387: }
+   388: 
+   389: // ?Ä?Ä?Ä ?∏Î¨º ?∏ÌÑ∞?ôÏÖò Î¨òÏÇ¨ ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   390: function describeCharInteraction(text, charNames) {
+   391:   if (!charNames || charNames.length < 2) return null
+   392:   const t = text || ''
+   393:   const pair = charNames.slice(0, 2).join(' and ')
+   394:   if (/Îß??Ä???òÍ∏∞|Î¨ºÏóà|?Ä??ÎßêÏ?|?ÑÌï¥|Î∂Ä???¥ÏïºÍ∏?ÎßêÌïò|Î¨?.test(t))
+   395:     return `${pair} facing each other in conversation`
+   396:   if (/Ï£?Í±¥ÎÑ§|Î∞??úÎ†∏|?úÎ¶Ω|?¥Î?|?òÍ≤®/.test(t))
+   397:     return `${charNames[0]} handing something to ${charNames[1]}, hands extended toward each other`
+   398:   if (/Íª¥Ïïà|?àÏïÑ|?¨Ïòπ|?àÍ≤®|Î∂ôÏû°|?°ÏïÑ/.test(t))
+   399:     return `${pair} in close physical contact`
+   400:   if (/Îß??ÄÏßÄ|Í∞ÄÎ°úÎßâ|ÎßêÎ†∏|?åÎ¶¨Ïπ??∏Ï≥§|?§Ìàº/.test(t))
+   401:     return `${pair} in a tense confrontation, facing each other`
+   402:   if (/?∞Îùº|?§Îî∞|Ï´??∞Î•¥/.test(t))
+   403:     return `${charNames[1]} following ${charNames[0]}`
+   404:   return `${charNames.join(', ')} together in the scene, naturally positioned relative to each other`
+   405: }
+   406: 
+   407: // ?Ä?Ä?Ä Ï∫êÎ¶≠???¥Î¶Ñ Î∂ÄÎ∂?Îß§Ïπ≠ ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   408: function charNamesMatch(charName, sceneName) {
+   409:   if (charName === sceneName) return true
+   410:   if (charName.includes(sceneName) || sceneName.includes(charName)) return true
+   411:   // 2Í∏Ä???¥ÏÉÅ ?†ÌÅ∞ ?®ÏúÑ ?¨Ìï® ?¨Î? (?? "Î∞±ÏÑ±" ??"?¥Ïä§?ºÏóò Î∞±ÏÑ±??)
+   412:   const tokens = sceneName.replace(/[,Ôºå¬?s]+/g, ' ').split(' ').filter(w => w.length >= 2)
+   413:   return tokens.some(w => charName.includes(w) || w.includes(charName))
+   414: }
+   415: 
+   416: function locationNamesMatch(locationName, sceneSetting) {
+   417:   if (!locationName || !sceneSetting) return false
+   418:   if (locationName === sceneSetting) return true
+   419:   if (locationName.includes(sceneSetting) || sceneSetting.includes(locationName)) return true
+   420: 
+   421:   const tokens = sceneSetting.replace(/[,/\s]+/g, ' ').split(' ').filter(w => w.length >= 2)
+   422:   return tokens.some(w => locationName.includes(w) || w.includes(locationName))
+   423: }
+   424: 
+   425: function normalizeSceneSetting(settingName, locations = []) {
+   426:   if (!settingName) return ''
+   427: 
+   428:   const exact = locations.find(l => l.name === settingName)
+   429:   if (exact) return exact.name
+   430: 
+   431:   const fuzzy = locations.find(l => locationNamesMatch(l.name, settingName))
+   432:   if (fuzzy) return fuzzy.name
+   433: 
+   434:   return settingName
+   435: }
+   436: 
+   437: function getAllLocations(projectData) {
+   438:   return [...(projectData.locations || []), ...(projectData.inferredLocations || [])]
+   439: }
+   440: 
+   441: function findDeselectedMentionedCharacters(scene, projectData) {
+   442:   const text = scene.text || ''
+   443:   const selected = scene.characters || []
+   444:   const characters = projectData.characters || []
+   445: 
+   446:   return characters
+   447:     .filter((char) => !selected.some((name) => charNamesMatch(char.name, name)))
+   448:     .filter((char) => isExplicitVisualCharacterMention(text, char.name))
+   449: }
+   450: 
+   451: function findSelectedMentionedCharacters(scene, projectData) {
+   452:   const text = scene.text || ''
+   453:   const selected = scene.characters || []
+   454:   const characters = projectData.characters || []
+   455: 
+   456:   return characters
+   457:     .filter((char) => selected.some((name) => charNamesMatch(char.name, name)))
+   458:     .filter((char) => isExplicitVisualCharacterMention(text, char.name))
+   459: }
+   460: 
+   461: function escapeRegExp(value) {
+   462:   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+   463: }
+   464: 
+   465: function isExplicitVisualCharacterMention(text, name) {
+   466:   const normalizedText = (text || '').trim()
+   467:   const normalizedName = (name || '').trim()
+   468:   if (!normalizedText || !normalizedName) return false
+   469: 
+   470:   const namePattern = escapeRegExp(normalizedName)
+   471:   if (!new RegExp(namePattern).test(normalizedText)) return false
+   472: 
+   473:   const narrativeOnlyPatterns = [
+   474:     `${namePattern}\\s*??\s*(?∏Ï?|?åÏãù|Î™©ÏÜåÎ¶??¨ÏßÑ|?îÏ†Å|Í∏∞Ïñµ|?ùÍ∞Å|?¥ÏïºÍ∏??¥Î¶Ñ)`,
+   475:     `${namePattern}(?:Í∞Ä|???\\s*(?åÏïÑ?®Îã§???®Îã§????Í±∞Îùº??\\s*?åÏãù`,
+   476:     `${namePattern}(?:??Î•??\\s*(?†Ïò¨Î¶??ùÍ∞Å???åÏÉÅ??`,
+   477:     `${namePattern}(?:Í∞Ä|???\\s*(??Î≥¥ÎÇ∏)\\s*(?∏Ï?|Ï™ΩÏ?|Î©îÏãúÏßÄ)`,
+   478:   ]
+   479: 
+   480:   if (narrativeOnlyPatterns.some((pattern) => new RegExp(pattern).test(normalizedText))) {
+   481:     return false
+   482:   }
+   483: 
+   484:   return true
+   485: }
+   486: 
+   487: function buildDeselectedTargetSpecificGuidance(scene, projectData) {
+   488:   const mentionedDeselected = findDeselectedMentionedCharacters(scene, projectData)
+   489:   if (mentionedDeselected.length === 0) return null
+   490: 
+   491:   return `DESELECTED MENTIONED CHARACTER RULES:
+   492: - The script explicitly refers to these deselected characters: ${mentionedDeselected.map((char) => char.name).join(', ')}.
+   493: - Preserve their narrative role without showing them as identifiable on-screen characters.
+   494: - If a selected character is looking at one of them, prefer an off-screen eyeline target first.
+   495: - Second choice: imply them through POV or an edge-of-frame silhouette from behind.
+   496: - Do NOT replace them with a visible seated anonymous person in the center of the table or in a position that reads like a full on-screen participant.
+   497: - Do NOT let custom reference-image people be reused as stand-ins for these deselected mentioned characters.`
+   498: }
+   499: 
+   500: function buildShotRoleGuidance(scene, projectData, context = {}) {
+   501:   const mentionedDeselected = findDeselectedMentionedCharacters(scene, projectData)
+   502:   const selectedNames = scene.characters || []
+   503:   const previousScene = context.previousScene || null
+   504:   const nextScene = context.nextScene || null
+   505: 
+   506:   if (mentionedDeselected.length > 0 && selectedNames.length > 0) {
+   507:     return `SHOT ROLE:
+   508: - Prefer an off-screen eyeline shot.
+   509: - A selected on-screen character should direct their gaze toward off-screen space where the deselected mentioned character is implied to be.
+   510: - If the deselected mentioned character must be hinted visually, use doorway POV, edge-of-frame silhouette, or a back-of-head fragment only.
+   511: - Do NOT stage this as a normal face-to-face seated conversation shot.
+   512: - Keep the implied target position spatially clear through gaze direction, framing, and open off-screen space.
+   513: 
+   514: Previous scene context:
+   515: ${previousScene ? JSON.stringify({ text: previousScene.text || '', summary: previousScene.summary || '' }) : 'none'}
+   516: 
+   517: Next scene context:
+   518: ${nextScene ? JSON.stringify({ text: nextScene.text || '', summary: nextScene.summary || '' }) : 'none'}`
+   519:   }
+   520: 
+   521:   return null
+   522: }
+   523: 
+   524: function buildCharacterVisibilityGuidance(sceneChars, scene) {
+   525:   if (sceneChars.length > 0) {
+   526:     return `CHARACTER STAGING RULES:
+   527: - Selected characters are relevant to the scene, but they do NOT all need to be large or centered on screen.
+   528: - If a selected character can plausibly be present in the current beat without contradicting the script, prefer showing that selected character as a clearly readable on-screen presence first: a small full figure, medium-distant background figure, over-the-shoulder body, or other clearly visible staged presence.
+   529: - Use partial visibility only as a secondary option when the cinematic beat is stronger that way. Preferred order for selected characters is: clearly visible small/distant figure first, then readable partial body, and only then silhouette, POV implication, or off-screen presence.
+   530: - Do not reduce a selected character to a mere edge fragment or vague trace when the scene could naturally include them as a visible figure.
+   531: - Use the most cinematic composition for the beat, but keep selected characters meaningfully readable when they are plausibly part of the moment.
+   532: - Keep selected characters visually consistent when they are visible.
+   533: - Unselected contextual people may appear only as anonymous, non-identifiable background presence when needed for crowd continuity, room continuity, or cinematic realism.
+   534: - Do NOT let unselected background figures become identifiable named characters or steal focus from the selected characters.`
+   535:   }
+   536: 
+   537:   // ?†ÌÉù Ï∫êÎ¶≠???ÜÏùå ??backgroundPresenceÎ°?Î∂ÑÍ∏∞
+   538:   // 'none': AIÍ∞Ä ???¨ÏùÑ ?∏Î¨º ?ÜÎäî ?¨ÏúºÎ°??êÎã® ???∏Í∞Ñ ?ïÏÉÅ ?ÑÎ©¥ Ï∞®Îã®
+   539:   if ((scene.backgroundPresence || '') === 'none') {
+   540:     return `CHARACTER STAGING RULES:
+   541: - This is an intentionally unpopulated shot. Do NOT add any human figures, silhouettes, partial bodies, hands, or any implied human presence whatsoever.
+   542: - Fill the frame with environment, objects, animals, and non-human scene elements only.
+   543: - Even a distant tiny figure or a vague shadow suggesting a person is not allowed.`
+   544:   }
+   545: 
+   546:   return `CHARACTER STAGING RULES:
+   547: - No selected character should appear as an identifiable on-screen character.
+   548: - Anonymous cinematic presence is allowed only when it remains non-identifiable: distant tiny figure, backlit silhouette, back view without recognizable features, partial body fragment, hands, clothing edge, or extreme close-up of a non-identifiable body part.
+   549: - Do NOT show recognizable face, signature hairstyle, signature costume, or any character-specific traits that would identify a known character.`
+   550: }
+   551: 
+   552: function buildDeselectedCharacterPolicy(scene, projectData, context = {}) {
+   553:   // named characterÍ∞Ä ?§Ï†úÎ°?deselected??Í≤ΩÏö∞?êÎßå Î∞úÎèô.
+   554:   // deselected charÍ∞Ä ?ÜÎäî ???ÑÏõê ?†ÌÉù ?êÎäî named char ?êÏ≤¥Í∞Ä ?ÜÏùå)?êÏÑú??  // ???ïÏ±Ö??Î∞úÎèô?òÏñ¥ ?êÏ†ÑÍ±∞¬∑ÎèôÎ¨º¬∑ÏùµÎ™??âÏù∏ÍπåÏ? ?µÏ†ú?òÎäî Î∂Ä?ëÏö©??Î∞©Ï?.
+   555:   const allChars = projectData.characters || []
+   556:   const selectedNames = scene.characters || []
+   557:   const hasDeselectedNamedChar = allChars.some(
+   558:     c => !selectedNames.some(name => charNamesMatch(c.name, name))
+   559:   )
+   560:   if (!hasDeselectedNamedChar) return null
+   561: 
+   562:   const previousScene = context.previousScene || null
+   563:   const nextScene = context.nextScene || null
+   564: 
+   565:   return `DESELECTED CHARACTER POLICY:
+   566: SCOPE: This policy governs only named human characters from the project character list. Vehicles, animals, props, and anonymous passers-by are scene staging elements ??they are NOT subject to this policy and must not be omitted on its account.
+   567: - A named deselected character must never appear as an identifiable on-screen character.
+   568: - If a named deselected character is NOT required by the beat, suppress their identifiable presence completely.
+   569: - If the script implies a named deselected character only as the target of someone else's gaze, presence, or attention, prefer off-screen space first.
+   570: - If off-screen space alone is not enough, prefer a POV shot or an edge-of-frame hint next.
+   571: - If a visible human presence is still needed for continuity, use only a non-identifiable silhouette, back view, cropped shoulder, hand, or distant small figure.
+   572: - Lowest priority fallback only: an anonymous stand-in shape that preserves spatial logic without identifiable character traits.
+   573: - Never promote a named deselected character into the center of the frame.
+   574: - Never let a named deselected character steal focus from selected characters or the main environmental subject.
+   575: - If a later scene explicitly says a character enters, sits down, or changes position, do not place that character in that later position too early.
+   576: - Use adjacent scene context to decide whether the best treatment is omission, off-screen presence, POV, edge silhouette, or anonymous background continuity.
+   577: 
+   578: Preferred priority for named deselected characters:
+   579: 1. Suppress identifiable presence completely when not required
+   580: 2. Off-screen presence / eyeline target
+   581: 3. POV shot or camera-facing implication
+   582: 4. Edge-of-frame silhouette or partial fragment
+   583: 5. Anonymous background continuity
+   584: 6. Anonymous spatial stand-in only as a last resort
+   585: 
+   586: Previous scene context:
+   587: ${previousScene ? JSON.stringify({
+   588:   text: previousScene.text || '',
+   589:   summary: previousScene.summary || '',
+   590:   setting: previousScene.setting || '',
+   591:   timeOfDay: previousScene.timeOfDay || '',
+   592: }) : 'none'}
+   593: 
+   594: Next scene context:
+   595: ${nextScene ? JSON.stringify({
+   596:   text: nextScene.text || '',
+   597:   summary: nextScene.summary || '',
+   598:   setting: nextScene.setting || '',
+   599:   timeOfDay: nextScene.timeOfDay || '',
+   600: }) : 'none'}`
+   601: }
+   602: 
+   603: function buildSpatialDensityGuidance(scene, context = {}) {
+   604:   const previousScene = context.previousScene || null
+   605:   const nextScene = context.nextScene || null
+   606: 
+   607:   return `SPATIAL CONTINUITY AND ROOM DENSITY RULES:
+   608: - Preserve the social density of the scene when the setting or adjacent shots imply a populated shared space.
+   609: - In meal scenes, meeting scenes, group interiors, and crowd scenes, do NOT isolate the main selected character in an unrealistically empty room unless the script explicitly describes solitude.
+   610: - Even when some characters are deselected, keep the room occupancy believable through non-identifiable seated figures, shoulders, backs, silhouettes, hands, or partial bodies.
+   611: - Maintain surrounding table presence, neighboring seats, and shared-space density when the beat is clearly part of an ongoing communal scene.
+   612: - Prefer non-identifiable extras over empty space when the environment is supposed to feel occupied.
+   613: - The goal is focus without collapsing the scene into a lonely portrait.
+   614: 
+   615: Previous scene context:
+   616: ${previousScene ? JSON.stringify({
+   617:   text: previousScene.text || '',
+   618:   summary: previousScene.summary || '',
+   619: }) : 'none'}
+   620: 
+   621: Next scene context:
+   622: ${nextScene ? JSON.stringify({
+   623:   text: nextScene.text || '',
+   624:   summary: nextScene.summary || '',
+   625: }) : 'none'}`
+   626: }
+   627: 
+   628: function buildActionFidelityGuidance(sceneText) {
+   629:   return `ACTION FIDELITY RULES:
+   630: - Treat explicitly stated actions, gaze targets, body direction, and relationships in the script as mandatory.
+   631: - Do NOT replace a scripted action with a generic pose or a different direction of attention.
+   632: - If the script says one character looks at another, the final image must clearly show that directional relationship.
+   633: - If the script says a character is looking at a boat, person, object, doorway, letter, or photograph, aim the eyes, head turn, and body attention toward that exact target rather than toward the camera.
+   634: - If the script says a character runs, walks, leans, reaches, or turns toward someone or something, the body orientation and movement vector must point toward that target, not toward the viewer, unless the script explicitly calls for a camera-facing move.
+   635: - If a scene needs both a reaction face and the thing being seen, prefer profile view, 3/4 view, over-the-shoulder framing, two-plane staging, or a composed diagonal layout before breaking the gaze logic.
+   636: - Do NOT make characters front-face the viewer just because the face is prettier or easier to read if that would break who they are looking at or moving toward.
+   637: - If the important content of a letter, photograph, note, sign, or similar object matters to the scene, stage the object so its informative front face is readable or credibly visible. Do NOT show only the back side when that hides the key story information.
+   638: - If the script reveals who is in a photo or what is written in a letter, choose an angle that lets the audience understand that reveal while still preserving the character's reaction.
+   639: - Preserve blocking continuity when the surrounding beat implies it. Do not suddenly restage seated characters as standing, or move them to a different part of the room, unless the script clearly signals that change.
+   640: - Cinematic freedom may change framing, distance, or visibility, but must not contradict the scripted action.
+   641:   - Script excerpt: ${sceneText || '(none)'}` 
+   642: }
+   643: 
+   644: function buildWeatherContinuityGuidance(scene, context = {}) {
+   645:   const previousScene = context.previousScene || null
+   646:   const nextScene = context.nextScene || null
+   647:   const currentWeather = scene.weatherCondition || ''
+   648:   const adjacentWeather = previousScene?.weatherCondition || nextScene?.weatherCondition || ''
+   649:   const effectiveWeather = currentWeather || adjacentWeather
+   650: 
+   651:   if (!effectiveWeather || effectiveWeather === 'none' || effectiveWeather === 'clear') return null
+   652: 
+   653:   return `WEATHER CONTINUITY:
+   654: - Established weather for this beat: ${effectiveWeather}.
+   655: - Preserve this weather state unless the script explicitly changes it.
+   656: - Weather continuity matters like time-of-day continuity. Keep the scene compatible with the established weather even when weather is not directly shown.
+   657: - Do NOT force weather to be visibly depicted in every shot.
+   658: - When exterior conditions are visible, they must match the established weather state.
+   659: - When exterior conditions are not visible, simply avoid contradicting the established weather.
+   660: - Keep weather as supporting continuity, not the dominant subject, unless the script explicitly focuses on it.`
+   661: }
+   662: 
+   663: function buildCastPlan(scene, projectData) {
+   664:   const selected = [...new Set(scene.characters || [])]
+   665:   const mentionedDeselected = findDeselectedMentionedCharacters(scene, projectData).map((char) => char.name)
+   666:   const includesSelected = (name) => selected.some((selectedName) => charNamesMatch(selectedName, name))
+   667: 
+   668:   const focus = [...new Set((scene.focusCharacters || []).filter(includesSelected))]
+   669:   const supporting = [...new Set((scene.supportingCharacters || []).filter(includesSelected))]
+   670:     .filter((name) => !focus.some((focusName) => charNamesMatch(focusName, name)))
+   671:   const offscreen = [...new Set(scene.offscreenCharacters || mentionedDeselected)]
+   672:     .filter((name) => !focus.some((focusName) => charNamesMatch(focusName, name)))
+   673:     .filter((name) => !supporting.some((supportName) => charNamesMatch(supportName, name)))
+   674: 
+   675:   const fallbackFocus = focus.length > 0
+   676:     ? focus
+   677:     : (selected.length <= 2 ? selected : selected.slice(0, 2))
+   678:   const fallbackSupporting = supporting.length > 0
+   679:     ? supporting
+   680:     : selected.filter((name) => !fallbackFocus.some((focusName) => charNamesMatch(focusName, name)))
+   681: 
+   682:   let backgroundPresence = scene.backgroundPresence || ''
+   683:   if (!backgroundPresence) {
+   684:     if (fallbackSupporting.length >= 2) backgroundPresence = 'occupied_room'
+   685:     else if (fallbackSupporting.length === 1) backgroundPresence = 'anonymous_sparse'
+   686:     else backgroundPresence = 'none'
+   687:   }
+   688: 
+   689:   return {
+   690:     focus: fallbackFocus,
+   691:     supporting: fallbackSupporting,
+   692:     offscreen,
+   693:     backgroundPresence,
+   694:   }
+   695: }
+   696: 
+   697: function buildCastPlannerGuidance(scene, projectData) {
+   698:   const castPlan = buildCastPlan(scene, projectData)
+   699: 
+   700:   return `SCENE CAST PLAN:
+   701: - Focus characters: ${castPlan.focus.length > 0 ? castPlan.focus.join(', ') : 'none'}
+   702: - Supporting visible characters: ${castPlan.supporting.length > 0 ? castPlan.supporting.join(', ') : 'none'}
+   703: - Off-screen or implied characters: ${castPlan.offscreen.length > 0 ? castPlan.offscreen.join(', ') : 'none'}
+   704: - Background presence: ${castPlan.backgroundPresence}
+   705: - Keep focus characters as the clear dramatic center of the frame.
+   706: - Supporting visible characters may remain secondary, partially visible, or visually subdued.
+   707: - Off-screen or implied characters should remain off-screen, in POV, at the doorway, or as edge-of-frame hints unless the script explicitly moves them on screen.
+   708: - Do NOT invent extra identifiable named characters beyond this cast plan.`
+   709: }
+   710: 
+   711: function buildWardrobeContinuityGuidance(scene, context = {}) {
+   712:   const previousScene = context.previousScene || null
+   713:   const nextScene = context.nextScene || null
+   714:   return `WARDROBE CONTINUITY:
+   715: - Preserve distinctive clothing anchors across continuous scenes unless the script explicitly changes them.
+   716: - Keep cloaks, hoods, robes, veils, armor, uniforms, wet garments, and other memorable costume states consistent from shot to shot.
+   717: - Do NOT let a character suddenly switch into an unrelated outfit or modern clothing.
+   718: - Current wardrobe note: ${scene.wardrobeContinuity || 'Maintain any already-established distinctive garments and their condition.'}
+   719: - Previous scene wardrobe note: ${previousScene?.wardrobeContinuity || 'none'}
+   720: - Next scene wardrobe note: ${nextScene?.wardrobeContinuity || 'none'}`
+   721: }
+   722: 
+   723: function buildShotRefinementGuidance(scene, projectData) {
+   724:   const castPlan = buildCastPlan(scene, projectData)
+   725:   const fallback = castPlan.focus.length === 0
+   726:     ? 'Prefer an environment-led composition with clear story emphasis.'
+   727:     : castPlan.focus.length === 1
+   728:       ? 'Prefer a single-subject emphasis while keeping secondary people visually subordinate.'
+   729:       : 'Prefer a focused two-character or small-group composition with clear visual hierarchy.'
+   730: 
+   731:   return `SHOT REFINEMENT:
+   732: - ${scene.shotRefinement || fallback}
+   733: - Avoid flattening every scene into the same generic staging.
+   734: - Keep the framing specific to the dramatic beat of this exact scene.`
+   735: }
+   736: 
+   737: // ?Ä?Ä?Ä ?åÌíà/?†ÏÖã Î∏îÎ°ù ÎπåÎçî ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   738: function buildPropBlock(scene, projectData) {
+   739:   const allProps = projectData.props || []
+   740:   const propsInScene = scene.props_in_scene || []
+   741:   if (allProps.length === 0 || propsInScene.length === 0) return null
+   742: 
+   743:   const relevantProps = allProps.filter(p => propsInScene.includes(p.prop_id))
+   744:   if (relevantProps.length === 0) return null
+   745: 
+   746:   const assignments = scene.variant_assignments || {}
+   747: 
+   748:   const lines = relevantProps.map(p => {
+   749:     const variantId = assignments[p.prop_id]
+   750:     const variant = variantId && Array.isArray(p.variants)
+   751:       ? p.variants.find(v => v.variant_id === variantId)
+   752:       : null
+   753:     const propState = scene.render_state?.props?.[p.prop_id] || null
+   754:     const desc = (variant && variant.description_en) ? variant.description_en : p.description_en
+   755:     const suffix = variant ? ` [variant: ${variant.variant_name}]` : ''
+   756:     const stateDetails = [
+   757:       propState?.condition ? `condition=${propState.condition}` : null,
+   758:       propState?.appearanceState?.foldState ? `fold=${propState.appearanceState.foldState}` : null,
+   759:       propState?.appearanceState?.wetness ? `wetness=${propState.appearanceState.wetness}` : null,
+   760:       propState?.appearanceState?.crease ? `crease=${propState.appearanceState.crease}` : null,
+   761:       propState?.appearanceState?.tear ? `tear=${propState.appearanceState.tear}` : null,
+   762:       propState?.appearanceState?.damage ? `damage=${propState.appearanceState.damage}` : null,
+   763:     ].filter(Boolean)
+   764: 
+   765:     return `- ${p.name}${suffix}: ${desc}${stateDetails.length > 0 ? ` [${stateDetails.join(', ')}]` : ''}`
+   766:   })
+   767: 
+   768:   return `[PROP ANCHOR ??STRICT CONSISTENCY REQUIRED]
+   769: The following props and key assets appear in this scene. You MUST depict each one EXACTLY as described. Do NOT deviate from the listed appearance, color, shape, or material. Do NOT improvise or substitute a visually similar alternative:
+   770: ${lines.join('\n')}`
+   771: }
+   772: 
+   773: // ?Ä?Ä?Ä Ï∫êÎ¶≠??Î∞∞Î¶¨?∏Ìä∏ ?§Î™Ö Ï°∞Ìöå ??step5PromptComposer??resolveCharacterForPrompt ?ÑÏûÑ ?Ä?Ä
+   774: // [IDENTITY ANCHOR] + [STATE OVERRIDE] Î≥ëÌï© Î°úÏßÅ?Ä step5PromptComposer?êÏÑú Í¥ÄÎ¶?
+   775: function resolveCharacterDescription(char, scene) {
+   776:   return resolveCharacterForPrompt(char, scene)
+   777: }
+   778: 
+   779: // ?Ä?Ä?Ä ?ÑÏó≠ ?∏Í≥ÑÍ¥Ä ?µÏª§ Î∏îÎ°ù ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   780: // backgrounds ?∞Ïù¥?∞Î? ?¥Î?ÏßÄ ?ÑÎ°¨?ÑÌä∏???ÑÏó≠ Ï£ºÏûÖ.
+   781: // [CHARACTER EXCEPTION]?ºÎ°ú ?Ä?ÑÎ®∏???£Ï?ÏºÄ?¥Ïä§ ?êÎèô Î∞©Ïñ¥:
+   782: // Ï∫êÎ¶≠??description??Î™ÖÏãú???òÏÉÅ/?åÌíà?Ä worldviewÎ≥¥Îã§ ??ÉÅ ?∞ÏÑ†.
+   783: function buildWorldviewBlock(projectData) {
+   784:   const filled = (projectData.backgrounds || []).filter(b => b.description && b.description.trim())
+   785:   if (filled.length === 0) return null
+   786:   const worldviewText = filled.map(b => b.description.trim()).join('; ')
+   787:   return `[WORLDVIEW CONTEXT]: ${worldviewText}. The overall environment, architecture, and clothing of anonymous background extras MUST match this era and setting.\n[CHARACTER EXCEPTION]: Named character-specific clothing or items explicitly defined in their CHARACTER CONSISTENCY descriptions ALWAYS OVERRIDE the worldview context for those specific characters.`
+   788: }
+   789: 
+   790: // ?Ä?Ä?Ä ?•Î©¥ ?¥Î?ÏßÄ ?ÑÎ°¨?ÑÌä∏ ?ùÏÑ± (SPEC 8.2 9?®Í≥Ñ) ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   791: function extractRenderAndMood(customStyleDescription = '') {
+   792:   const line = (customStyleDescription || '')
+   793:     .split(/\r?\n/)
+   794:     .map((entry) => entry.trim())
+   795:     .find((entry) => /^RENDER_AND_MOOD:/i.test(entry))
+   796: 
+   797:   return line
+   798:     ? line.replace(/^RENDER_AND_MOOD:\s*/i, '').trim()
+   799:     : ''
+   800: }
+   801: 
+   802: function buildInternalPromptSections(scene, projectData, context = {}) {
+   803:   const { characters = [] } = projectData
+   804:   const sceneChars = (scene.characters || [])
+   805:     .map((name) => characters.find((char) => charNamesMatch(char.name, name)))
+   806:     .filter(Boolean)
+   807:   const styleOnlyReferenceRule = projectData.style === 'custom'
+   808:     ? 'REFERENCE IMAGE USAGE RULES:\n- Use the provided reference image for style, palette, texture, rendering approach, overall visual language, architectural mood, and compositional sensibility.\n- Do NOT directly clone a specific identifiable person from the reference image unless the current scene itself clearly calls for that same subject.\n- You may echo environmental design language, color relationships, and framing feel, but the reference should guide style rather than override the current scene content.'
+   809:     : null
+   810:   const renderAndMood = extractRenderAndMood(projectData.customStyleDescription || '')
+   811:   const renderMoodGuidance = projectData.style === 'custom' && renderAndMood
+   812:     ? `RENDER AND MOOD PRIORITY:
+   813: - Apply the following scene-level rendering guidance to color behavior, material feel, lighting response, atmosphere, and background finish.
+   814: - Keep this guidance strongest at the full-image level rather than changing character identity.
+   815: ${renderAndMood}`
+   816:     : null
+   817: 
+   818:   return [
+   819:     styleOnlyReferenceRule,
+   820:     renderMoodGuidance,
+   821:     buildPaletteAnchors(projectData),
+   822:     buildActionFidelityGuidance(scene.text),
+   823:     buildWeatherContinuityGuidance(scene, context),
+   824:     buildCastPlannerGuidance(scene, projectData),
+   825:     buildWardrobeContinuityGuidance(scene, context),
+   826:     buildShotRefinementGuidance(scene, projectData),
+   827:     buildShotRoleGuidance(scene, projectData, context),
+   828:     buildCharacterVisibilityGuidance(sceneChars, scene),
+   829:     buildDeselectedCharacterPolicy(scene, projectData, context),
+   830:     buildDeselectedTargetSpecificGuidance(scene, projectData),
+   831:     buildSpatialDensityGuidance(scene, context),
+   832:   ].filter(Boolean)
+   833: }
+   834: 
+   835: // ?Ä?Ä?Ä ?ôÏ†Å ?§Í±∞?∞Î∏å Î∏îÎ°ù (T1 ?ïÏû• + POV ?úÏñ¥) ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+   836: function buildNegativeAvoidBlock(scene) {
+   837:   const cd = scene.camera_directive
+   838:   const isPov = cd?.camera_angle === 'first_person_pov'
+   839: 
+   840:   const povNegatives = isPov
+   841:     ? [
+   842:         '- Frontal face portrait of the POV character.',
+   843:         '- Character looking directly at the camera or viewer.',
+   844:         '- Front-facing full body of the POV subject.',
+   845:       ]
+   846:     : []
+   847: 
+   848:   const lines = [
+   849:     '- Blurry, low resolution, pixelated, or noisy output.',
+   850:     '- Distorted anatomy, extra limbs, fused fingers, malformed hands, floating body parts.',
+   851:     '- Watermarks, signatures, artist stamps, copyright notices.',
+   852:     '- White borders, black borders, colored borders, or any decorative frame edges not specified in the scene.',
+   853:     '- Vignette overlays or darkened corners as a stylistic choice (unless specified by lighting).',
+   854:     '- Multiple art styles or rendering modes mixed within a single image.',
+   855:     '- Collage layout, split screen, multi-panel grid, or contact sheet appearance.',
+   856:     '- Color palette swatches, color charts, reference thumbnails, or UI overlay elements bled from reference images.',
+   857:     '- Text, fonts, letters, numbers, captions, or subtitles anywhere in the image.',
+   858:     '- Depth-sorting errors: foreground figures floating above ground, background characters at the same scale as foreground figures.',
+   859:     '- Anatomy crowding: characters overlapping so severely that limbs or faces are unreadable.',
+   860:     '- Color banding, posterization, or flat gradient fills inconsistent with the chosen art style.',
+   861:     ...povNegatives,
+   862:   ]
+   863: 
+   864:   return `[NEGATIVE / AVOID]\n${lines.join('\n')}`
+   865: }
+   866: 
+   867: 
+   868: function buildSceneImagePrompt(scene, projectData, mode = 'full', context = {}) {
+   869:   const { style, ratio, characters = [] } = projectData
+   870:   const locations = getAllLocations(projectData)
+   871:   const dir = autoAssignDirection(scene)
+   872: 
+   873:   const sceneChars = (scene.characters || [])
+   874:     .map(name => characters.find(c => charNamesMatch(c.name, name)))
+   875:     .filter(Boolean)
+   876: 
+   877:   const normalizedSetting = normalizeSceneSetting(scene.setting, locations)
+   878:   const loc = locations.find(l => l.name === normalizedSetting)
+   879:   const locDesc = loc?.description || ''
+   880: 
+   881:   const interaction = describeCharInteraction(scene.text, scene.characters || [])
+   882: 
+   883:   const charBlock = sceneChars.length > 0
+   884:     ? `CHARACTER CONSISTENCY REQUIREMENTS:\nThe following characters are relevant to this scene. If they are visible, maintain consistent appearance. Some selected characters may remain off-screen, be shown only partially, or be implied by viewpoint/continuity:\n${sceneChars.map(c => `- ${c.name}: ${resolveCharacterDescription(c, scene)}`).join('\n')}${interaction ? `\nINTERACTION: ${interaction}` : ''}`
+   885:     : interaction ? `CHARACTER INTERACTION: ${interaction}` : null
+   886: 
+   887:   const qualityNote = mode === 'hd'
+   888:     ? 'ULTRA HIGH DEFINITION: Maximum quality, extreme detail, professional commercial illustration finish, crisp sharp lines, richly detailed textures and surfaces.'
+   889:     : 'Ultra high quality render. Maximum detail, crisp lines, rich colors, professional illustration finish.'
+   890: 
+   891:   const customStyleNotes = style === 'custom' && projectData.customStyleDescription
+   892:     ? `Additional style notes from art director: ${projectData.customStyleDescription}`
+   893:     : null
+   894: 
+   895:   const propBlock = buildPropBlock(scene, projectData)
+   896: 
+   897:   const parts = [
+   898:     `Create a ${ratio || '16:9'} aspect ratio image. ${qualityNote}`,
+   899:     `${STYLE_PROMPTS_FULL[style] || STYLE_PROMPTS_FULL.custom}\n\nAll elements in the image including background, characters, and objects must follow the same art style consistently.`,
+   900:     customStyleNotes,
+   901:     `Camera: ${dir.camera}. Composition: ${dir.composition}. Lighting: ${dir.lighting}.`,
+   902:     buildFinalImagePrompt(scene),
+   903:     (scene.spatialRole || scene.spatialContinuity || scene.spatialGroupId)
+   904:       ? [
+   905:           'SPATIAL CONTINUITY:',
+   906:           scene.spatialRole ? `role=${scene.spatialRole}` : null,
+   907:           scene.spatialGroupId ? `group=${scene.spatialGroupId}` : null,
+   908:           scene.spatialContinuity ? `notes=${scene.spatialContinuity}` : null,
+   909:         ].filter(Boolean).join('; ')
+   910:       : null,
+   911:     scene.weatherCondition ? `WEATHER: ${scene.weatherCondition}` : null,
+   912:     charBlock,
+   913:     charBlock ? `[REFERENCE IMAGE POLICY]\n- Attached character sheet images govern biometric identity only: facial bone structure, skin tone, age impression, and core identity anchor.\n- Current outfit, hair styling/state, accessories, body condition, damage, wetness, fatigue, dirt, and all other mutable appearance MUST come from the resolved appearance state in the CHARACTER CONSISTENCY REQUIREMENTS text.\n- If any resolved appearance state contains a mutable override, ignore outfit, hair, and accessory styling suggested by the attached sheet image.\n- Do NOT transfer background color, white areas, borders, lighting setup, or compositional layout from the reference images into this scene.\n- The scene background, environment, and lighting must be determined ONLY by the SETTING and Scene Description in this prompt.` : null,
+   914:     propBlock,
+   915:     buildPropVisualContentBlock(scene, projectData),
+   916:     buildPropFaceVisibilityBlock(scene, projectData),
+   917:     buildTextAnchorBlock(scene, projectData),
+   918:     buildWorldviewBlock(projectData),
+   919:     (locDesc || normalizedSetting || scene.setting)
+   920:       ? `SETTING: ${locDesc || normalizedSetting || scene.setting}`
+   921:       : null,
+   922:     BLOCK_INSERT_SENTINEL,
+   923:     `[CRITICAL RULE - NO TEXT]\n- The image must be purely visual with ZERO text elements.\n- Do NOT render ANY text, letters, words, numbers, signs, labels, captions, titles, watermarks, signatures, or written characters of any language anywhere in the image.\n- This includes book spines, license plates, newspaper headlines, computer screens, graffiti, street signs, tattoos with lettering, and abstract squiggles that resemble writing.\n- If a sign, book cover, banner, scroll, or screen appears in the scene, leave its surface blank, illegible, or filled with non-linguistic decorative patterns only.\n- EXCEPTION: If a [TEXT ANCHOR ??CONTROLLED RENDERING] block appears earlier in this prompt, render ONLY the text explicitly specified there for the listed props. All other surfaces remain text-free.`,
+   924:     buildNegativeAvoidBlock(scene),
+   925:   ]
+   926:   return parts.filter(Boolean).join('\n\n')
+   927: }
+   928: 
+   929: function buildSceneDescriptionPrompt(scene, projectData, context = {}) {
+   930:   const { characters = [] } = projectData
+   931:   const locations = getAllLocations(projectData)
+   932:   const previousScene = context.previousScene || null
+   933:   const nextScene = context.nextScene || null
+   934: 
+   935:   const sceneChars = (scene.characters || [])
+   936:     .map(name => characters.find(c => charNamesMatch(c.name, name)))
+   937:     .filter(Boolean)
+   938: 
+   939:   const normalizedSetting = normalizeSceneSetting(scene.setting, locations)
+   940:   const loc = locations.find(l => l.name === normalizedSetting)
+   941: 
+   942:   const charContext = sceneChars.length > 0
+   943:     ? `Active characters:\n${sceneChars.map(c => `- ${c.name}: ${resolveCharacterDescription(c, scene)}`).join('\n')}`
+   944:     : 'Active characters: none explicitly selected.'
+   945:   const selectedMentioned = findSelectedMentionedCharacters(scene, projectData)
+   946:   const deselectedMentioned = findDeselectedMentionedCharacters(scene, projectData)
+   947:   const shotRole = buildShotRoleGuidance(scene, projectData, context)
+   948: 
+   949:   return `You are an art director for an animated production. Convert the following Korean script excerpt into a rich English visual description for image generation.
+   950: 
+   951: Write around 4-6 sentences. Focus on the currently active characters and the immediate cinematic continuity of the surrounding beats. Describe who is visible, what is happening, pose and expression, framing, key visual elements, lighting, mood, and atmosphere. Use setting details only when relevant.
+   952: 
+   953: If currently active characters are provided, prefer referring to them by their exact known names inside the description rather than generic labels such as "a young girl" or "a woman".
+   954: If currently active characters are provided and the current scene can plausibly include one of them without contradicting the script, make at least one selected character clearly visible or clearly implied as the narrative subject.
+   955: If the current beat can naturally include a selected character on screen, prefer a small but clearly visible figure, a medium-distant full body, or another readable on-screen staging before falling back to point of view, silhouette, or an edge fragment.
+   956: Do not choose a vague side silhouette, hair fragment, or barely-there body crop if the same beat could be staged more beautifully with the selected character visible in full or near-full form.
+   957: If the shot remains object-led or environment-led, tie it explicitly to the selected character through named point of view, named off-screen presence, named hand detail, named gaze direction, or named ownership of the space or object.
+   958: Do NOT treat a named character as visually present only because the text mentions that person's letter, news, memory, voice, photo, ownership, or reported speech.
+   959: Examples: "sister's letter", "news that sister is returning", or "thinking of mother" should not by themselves force that named character into the frame.
+   960: 
+   961: TOGGLE INTERPRETATION:
+   962: - When a selected character is explicitly named in the current script text, treat that character as story-visible by default. Keep them readable in the shot unless the text clearly demands POV, concealment, or off-screen staging.
+   963: - When a selected character is NOT explicitly named in the current script text but could plausibly be present in this place and moment, you may still include them as a visible figure. Prefer a tasteful small full-body or medium-distant presence before falling back to mere silhouette, edge fragment, or pure POV.
+   964: - When a deselected character is explicitly named in the script text, preserve the narrative relationship even if that character should not be fully shown. Use off-screen eyeline, implied target, doorway presence, partial non-identifiable hint, or POV before fully erasing them.
+   965: - When a deselected character is not named in the script text, they may be omitted entirely unless continuity strongly benefits from their presence.
+   966: - If showing or hiding a character would break the scripted action or relationship, preserve the action logic first and solve visibility through framing rather than contradiction.
+   967: 
+   968: TOGGLE PRIORITY SUMMARY:
+   969: - selected + explicit in script -> visible by default
+   970: - selected + not explicit but plausible -> prefer small readable visible presence
+   971: - deselected + explicit in script -> keep relationship through implied or off-screen staging
+   972: - deselected + not explicit -> omit by default
+   973: 
+   974: Do not contradict explicit scripted actions or gaze direction. If the script says one character is looking at another, preserve that relationship clearly in the description.
+   975: If the script says a character is watching a boat, person, object, doorway, letter, or photograph, their gaze and body attention must point toward that target rather than drifting toward the camera.
+   976: If the script says a character moves toward a person or target, stage that movement toward the target. Do not convert it into a generic run toward the viewer.
+   977: If the scene needs both the viewer's understanding of an object reveal and a character reaction, prefer profile, 3/4, over-the-shoulder, or layered staging before breaking the action logic.
+   978: If the content of a letter, photograph, or similar object matters, do not hide the informative front side by showing only the back.
+   979: Preserve blocking continuity from the surrounding scene when implied. If this is the same ongoing moment around a table, keep the characters naturally staged around that table unless the script explicitly changes it.
+   980: If a selected character is implied to be watching from a doorway, off-screen, or from a point of view, you may keep that character off-screen or only partially visible instead of placing them fully inside the room.
+   981: If a later scene explicitly says a character enters or sits down, do not place that character already seated in the current scene unless the current scene text itself says so.
+   982: End with complete sentences only. Do not cut off mid-sentence.
+   983: 
+   984: If story continuity requires additional people in the space, they may appear only as anonymous, non-identifiable background presence. Keep the selected characters as the clear focus.
+   985: Apply this deselected-character policy in priority order:
+   986: 1. omit deselected characters when not needed
+   987: 2. use off-screen presence for gaze targets
+   988: 3. use POV or camera-facing implication
+   989: 4. use edge-of-frame silhouette or partial fragment
+   990: 5. use anonymous background continuity only if needed
+   991: 6. use anonymous spatial stand-in only as a last resort
+   992: If the script explicitly names a deselected character, preserve the relationship but keep that named character off-screen, in POV, or as an edge-of-frame non-identifiable hint whenever possible.
+   993: Do NOT invent a centered anonymous seated replacement for an explicitly named deselected character.
+   994: 
+   995: Preserve believable room density when the scene is clearly part of a populated shared space such as a meal, gathering, or meeting. Keep surrounding non-identifiable presence rather than turning the scene into an empty-room portrait.
+   996: ${shotRole ? `Use this shot role:\n${shotRole}` : ''}
+   997: 
+   998: Return a JSON object with exactly three fields:
+   999: - "visual_prompt_seed": the 4-6 sentence English cinematic description as a string. Must end with complete sentences.
+  1000: - "camera_directive": object with shot_size, camera_angle, focus_target_id, focus_target_type, optical_depth.
+  1001:   Rules: set camera_angle to "first_person_pov" when a character reads/examines a letter, photo, or document.
+  1002:   focus_target_id must name a character, prop, or environment element ??never blank.
+  1003:   optical_depth: describe depth layers for POV shots; empty string otherwise.
+  1004: - "physical_interactions": array of { subject_id, target_id, contact_points, spatial_vector }.
+  1005:   Rules: subject_id uses character name or "unspecified_human" (e.g. when the script says "?êÏ†ÑÍ±∞Í? ?¨Î†§??, the rider is "unspecified_human").
+  1006:   spatial_vector is always required: describe camera-relative movement (e.g. "moving away from camera along Z-axis toward ?∏Îãà") or gaze direction (e.g. "gaze directed downward onto held letter").
+  1007:   Empty array only when truly no characters or implied humans exist.
+  1008: 
+  1009: Korean script:
+  1010: """${scene.text || ''}"""
+  1011: 
+  1012: ${charContext}
+  1013: Current cast plan:
+  1014: ${JSON.stringify({
+  1015:   focusCharacters: scene.focusCharacters || [],
+  1016:   supportingCharacters: scene.supportingCharacters || [],
+  1017:   offscreenCharacters: scene.offscreenCharacters || [],
+  1018:   backgroundPresence: scene.backgroundPresence || '',
+  1019: }, null, 2)}
+  1020: Wardrobe continuity note: ${scene.wardrobeContinuity || 'none'}
+  1021: Shot refinement note: ${scene.shotRefinement || 'none'}
+  1022: Selected and explicitly named characters in script: ${selectedMentioned.length > 0 ? selectedMentioned.map((char) => char.name).join(', ') : 'none'}
+  1023: Deselected but explicitly mentioned characters: ${deselectedMentioned.length > 0 ? deselectedMentioned.map((char) => char.name).join(', ') : 'none'}
+  1024: ${(() => { const filled = (projectData.backgrounds || []).filter(b => b.description && b.description.trim()); return filled.length > 0 ? `Worldview context: ${filled.map(b => b.description.trim()).join('; ')}. The environment, architecture, and clothing of anonymous extras must match this era. Named characters' explicit descriptions override this.\n` : '' })()}Setting: ${loc?.description || normalizedSetting || scene.setting || 'No specific location provided.'}
+  1025: Spatial role: ${scene.spatialRole || 'unspecified'}
+  1026: Spatial continuity: ${scene.spatialContinuity || 'none'}
+  1027: Time of day: ${scene.timeOfDay || 'unspecified'}
+  1028: Weather: ${scene.weatherCondition || 'unspecified'}
+  1029: Previous scene context: ${previousScene ? JSON.stringify({
+  1030:     text: previousScene.text || '',
+  1031:     summary: previousScene.summary || '',
+  1032:     setting: previousScene.setting || '',
+  1033:     weatherCondition: previousScene.weatherCondition || '',
+  1034:     wardrobeContinuity: previousScene.wardrobeContinuity || '',
+  1035:     focusCharacters: previousScene.focusCharacters || [],
+  1036:     backgroundPresence: previousScene.backgroundPresence || '',
+  1037:     timeOfDay: previousScene.timeOfDay || '',
+  1038:   }) : 'none'}
+  1039: Next scene context: ${nextScene ? JSON.stringify({
+  1040:     text: nextScene.text || '',
+  1041:     summary: nextScene.summary || '',
+  1042:     setting: nextScene.setting || '',
+  1043:     weatherCondition: nextScene.weatherCondition || '',
+  1044:     wardrobeContinuity: nextScene.wardrobeContinuity || '',
+  1045:     focusCharacters: nextScene.focusCharacters || [],
+  1046:     backgroundPresence: nextScene.backgroundPresence || '',
+  1047:     timeOfDay: nextScene.timeOfDay || '',
+  1048:   }) : 'none'}`
+  1049: }
+  1050: 
+  1051: function buildNonCharacterSceneDescriptionPrompt(scene, projectData, context = {}) {
+  1052:   const locations = getAllLocations(projectData)
+  1053:   const previousScene = context.previousScene || null
+  1054:   const nextScene = context.nextScene || null
+  1055:   const normalizedSetting = normalizeSceneSetting(scene.setting, locations)
+  1056:   const loc = locations.find(l => l.name === normalizedSetting)
+  1057: 
+  1058:   return `You are an art director creating a non-character-centric storyboard image description.
+  1059: 
+  1060: Write around 4-6 sentences in English only.
+  1061: 
+  1062: The user intentionally selected no characters for this scene. Do not introduce visible named characters unless the current text explicitly requires a person on screen.
+  1063: 
+  1064: Instead, create a cinematic shot that preserves story continuity through environment, objects, traces, empty space, lighting, composition, symbolism, or implied presence.
+  1065: 
+  1066: If you include any human presence, it must remain anonymous and non-identifiable: silhouette, back view, distant tiny figure, cropped fragment, hands only, or an extreme close-up of a non-identifiable body part. Do not show recognizable face, signature hairstyle, or character-specific costume details.
+  1067: 
+  1068: Use this priority for any implied human presence:
+  1069: 1. omit completely if not needed
+  1070: 2. off-screen presence
+  1071: 3. POV implication
+  1072: 4. edge-of-frame silhouette or fragment
+  1073: 5. anonymous background continuity
+  1074: 6. anonymous stand-in only as a last resort
+  1075: 
+  1076: If the scene is part of an occupied shared environment, preserve believable room density through anonymous non-identifiable presence instead of emptying the space too aggressively.
+  1077: 
+  1078: Do not contradict explicit scripted actions or relationships in the text, even when staging the shot symbolically.
+  1079: 
+  1080: Prefer one of these approaches when appropriate:
+  1081: - environment reveal
+  1082: - insert shot of a key object or clue
+  1083: - empty-space tension
+  1084: - symbolic or metaphorical visual storytelling
+  1085: - continuity shot connecting the previous and next beat
+  1086: 
+  1087: Keep the shot visually specific, emotionally meaningful, and clearly connected to the surrounding story.
+  1088: 
+  1089: Return a JSON object with exactly three fields:
+  1090: - "visual_prompt_seed": the 4-6 sentence English visual description as a string. Must end with complete sentences.
+  1091: - "camera_directive": object with shot_size, camera_angle, focus_target_id, focus_target_type, optical_depth.
+  1092:   focus_target_id must name a specific prop, architectural element, or environment feature ??never blank.
+  1093:   focus_target_type: "prop" or "environment".
+  1094:   camera_angle: eye_level by default; use "high_angle" or "low_angle" when dramatically appropriate.
+  1095:   optical_depth: describe depth layers when the composition has clear foreground/background separation; empty string otherwise.
+  1096: - "physical_interactions": empty array [] ??this scene has no identifiable characters.
+  1097:   Exception: if a scripted action clearly implies an anonymous human agent (e.g. a vehicle being operated), add one entry with subject_id: "unspecified_human".
+  1098: 
+  1099: Current scene text:
+  1100: """${scene.text || ''}"""
+  1101: 
+  1102: Setting:
+  1103: ${loc?.description || normalizedSetting || scene.setting || 'No specific location provided.'}
+  1104: 
+  1105: Time of day:
+  1106: ${scene.timeOfDay || 'unspecified'}
+  1107: 
+  1108: Weather:
+  1109: ${scene.weatherCondition || 'unspecified'}
+  1110: 
+  1111: Spatial role:
+  1112: ${scene.spatialRole || 'unspecified'}
+  1113: 
+  1114: Spatial continuity:
+  1115: ${scene.spatialContinuity || 'none'}
+  1116: 
+  1117: Previous scene context:
+  1118: ${previousScene ? JSON.stringify({
+  1119:   text: previousScene.text || '',
+  1120:   summary: previousScene.summary || '',
+  1121:   setting: previousScene.setting || '',
+  1122:   weatherCondition: previousScene.weatherCondition || '',
+  1123:   wardrobeContinuity: previousScene.wardrobeContinuity || '',
+  1124:   focusCharacters: previousScene.focusCharacters || [],
+  1125:   backgroundPresence: previousScene.backgroundPresence || '',
+  1126:   timeOfDay: previousScene.timeOfDay || '',
+  1127:   visualPromptSeed: previousScene.visualPromptSeed || '',
+  1128: }) : 'none'}
+  1129: 
+  1130: Next scene context:
+  1131: ${nextScene ? JSON.stringify({
+  1132:   text: nextScene.text || '',
+  1133:   summary: nextScene.summary || '',
+  1134:   setting: nextScene.setting || '',
+  1135:   weatherCondition: nextScene.weatherCondition || '',
+  1136:   wardrobeContinuity: nextScene.wardrobeContinuity || '',
+  1137:   focusCharacters: nextScene.focusCharacters || [],
+  1138:   backgroundPresence: nextScene.backgroundPresence || '',
+  1139:   timeOfDay: nextScene.timeOfDay || '',
+  1140: }) : 'none'}`
+  1141: }
+  1142: 
+  1143: function buildSceneContextRefreshPrompt(scene, projectData, context = {}) {
+  1144:   const { characters = [] } = projectData
+  1145:   const locations = getAllLocations(projectData)
+  1146:   const previousScene = context.previousScene || null
+  1147:   const nextScene = context.nextScene || null
+  1148:   const selectedMentioned = findSelectedMentionedCharacters(scene, projectData)
+  1149:   const deselectedMentioned = findDeselectedMentionedCharacters(scene, projectData)
+  1150:   const shotRole = buildShotRoleGuidance(scene, projectData, context)
+  1151:   const currentSpatialGroup = scene.spatialGroupId || ''
+  1152:   const adjacentSpatialGroup = previousScene?.spatialGroupId || nextScene?.spatialGroupId || ''
+  1153: 
+  1154:   return `You are refreshing scene metadata for an image generation pipeline.
+  1155: 
+  1156: Analyze the Korean scene text and return ONLY the block format shown below.
+  1157: 
+  1158: Goals:
+  1159: - identify which known characters are actually present in this scene
+  1160: - separate who is the dramatic focus, who is secondary visible support, and who should stay off-screen or implied
+  1161: - choose the best matching known location when possible
+  1162: - infer the time of day
+  1163: - infer the weather condition
+  1164: - assign the best spatial role inside the sequence
+  1165: - preserve wardrobe continuity for distinctive garments and costume states
+  1166: - refine the shot so the main beat is visually specific
+  1167: - write a rich English visual prompt seed for image generation
+  1168: 
+  1169: Rules:
+  1170: - Prefer names from the provided known character list and known location list.
+  1171: - If a location matches a known location, return that exact known location name in setting_name.
+  1172: - Even when the scene text does not literally name the place, infer the best matching known location from the action, props, atmosphere, and surrounding scene context.
+  1173: - If Current selected characters is an empty array, return an empty characters array.
+  1174: - If Current selected characters is an empty array, make visual_prompt_seed non-character-centric by focusing on environment, objects, traces, symbolism, empty space, or implied action.
+  1175: - When no characters are selected, avoid introducing visible named characters unless the current scene text explicitly requires them on screen.
+  1176: - If Current selected characters is non-empty, keep the output characters within that selected set.
+  1177: - If Current selected characters is non-empty, prefer using those exact known names in visual_prompt_seed instead of generic phrases like "a young girl" or "a woman".
+  1178: - If Current selected characters is non-empty and the current scene can plausibly include one of them without contradicting the script, make at least one selected character clearly visible or clearly implied as the narrative subject.
+  1179: - If Current selected characters is non-empty and the beat can naturally include one of them on screen, prefer a small but clearly visible figure, medium-distant full body, or another readable visible staging before using POV, silhouette, edge fragment, or purely off-screen implication.
+  1180: - Do not default to a vague side profile, hair fragment, or barely-there silhouette when a selected character could appear more clearly without harming the composition.
+  1181: - If Current selected characters is non-empty but the shot should remain object-led or environment-led, connect the shot explicitly to the selected character through named POV, named off-screen presence, named hand detail, named gaze target, or named ownership of the object or space.
+  1182: - Do NOT treat a named character as visually present only because the text mentions that person's letter, news, memory, voice, photo, ownership, or reported speech.
+  1183: - Examples: "sister's letter", "news that sister is returning", or "thinking about mother" should not by themselves place that named character in CHARACTERS, FOCUS_CHARACTERS, or SUPPORTING_CHARACTERS.
+  1184: - If Current selected characters is non-empty, visual_prompt_seed may still stage them cinematically with back view, silhouette, over-the-shoulder, distant small figure, cropped body, hands only, hair only, or clothing detail, but only after considering clearer visible staging first when plausible.
+  1185: - If Current selected characters is non-empty, a selected character does not need to be fully visible on screen, but they should not be reduced to a trace when the scene could naturally support a visible on-screen appearance.
+  1186: - Interpret toggles with these narrative rules:
+  1187:   1. selected + explicitly named in current script text -> visible by default
+  1188:   2. selected + not explicitly named but plausibly present -> prefer a tasteful small readable visible presence before POV, silhouette, or fragment
+  1189:   3. deselected + explicitly named in current script text -> preserve the relationship through off-screen, implied target, POV, or non-identifiable edge presence before full omission
+  1190:   4. deselected + not explicitly named -> omit by default unless continuity strongly benefits
+  1191: - If showing or hiding a character would break the scripted action, preserve the action logic first and solve the visibility through framing rather than contradiction.
+  1192: - If Current selected characters is non-empty, unselected contextual people may still appear only as anonymous, non-identifiable background presence when needed for crowd continuity, room continuity, or cinematic realism.
+  1193: - If Current selected characters is non-empty, do not let unselected background people become identifiable named characters or become the shot focus.
+  1194: - For deselected characters, use this priority: omit completely when not needed, then off-screen presence, then POV implication, then edge-of-frame silhouette/fragment, then anonymous background continuity, and only lastly an anonymous spatial stand-in.
+  1195: - If a deselected character is only the target of another character's gaze, prefer off-screen space or POV before inventing a visible anonymous replacement.
+  1196: - If the script explicitly names a deselected character, preserve that relationship but keep the named character off-screen, in POV, or as an edge-of-frame non-identifiable hint whenever possible.
+  1197: - Do NOT invent a centered anonymous seated replacement for an explicitly named deselected character.
+  1198: - If Current selected characters is empty, any human presence in visual_prompt_seed must remain anonymous and non-identifiable.
+  1199: - When no characters are selected, do not describe recognizable face, signature hairstyle, signature costume, or any character-specific identifying traits.
+  1200: - Preserve believable room density for shared-space scenes such as meals, gatherings, and meetings. Do not collapse a socially populated scene into an empty room around a single selected character unless the script explicitly requires solitude.
+  1201: - In shared-space scenes, anonymous seated figures, shoulders, backs, silhouettes, hands, and partial bodies may be used to preserve occupancy without violating character selection.
+  1202: - If the script says a character is looking at a target, that gaze direction must remain physically clear in visual_prompt_seed. Do not front-face the character toward camera if it breaks the gaze target.
+  1203: - If the script says a character moves toward a person, doorway, boat, or object, keep the movement vector aimed toward that target instead of toward the viewer.
+  1204: - If both a reaction face and the viewed target matter, prefer profile, 3/4, over-the-shoulder, split-plane, or diagonal staging before breaking the action logic.
+  1205: - If a letter, note, photograph, or similar object contains story-relevant information, visual_prompt_seed must stage the readable or informative side, not the blank back side.
+  1206: - Do NOT sacrifice object readability, gaze direction, or motion direction merely to obtain a prettier front-facing portrait.
+  1207: - Return focus_characters as the named characters the shot should emphasize most strongly.
+  1208: - Return supporting_characters as named characters who may remain visible but secondary.
+  1209: - Return offscreen_characters as named characters who should remain implied, off-screen, at the doorway, in POV, or only partially hinted.
+  1210: - Return background_presence as one of: none, anonymous_sparse, occupied_room, anonymous_group, crowd.
+  1211: - Return wardrobe_continuity as a short English note that preserves memorable clothing logic across adjacent scenes.
+  1212: - Return shot_refinement as a short English note describing the intended framing emphasis for this exact beat.
+  1213: - When the scene implies an off-screen eyeline toward a deselected but explicitly mentioned character, prefer an off-screen eyeline shot over a face-to-face on-screen staging.
+  1214: - Explicit scripted actions, gaze targets, and character relationships are mandatory and must be preserved.
+  1215: - Do not let cinematic interpretation contradict a clearly stated action in the script.
+  1216: - If the current scene text is short or ambiguous, use adjacent scene context to preserve continuity.
+  1217: - If the previous scene is clearly the same continuous moment, inherit its time_of_day unless the current text explicitly changes it.
+  1218: - If the previous or next scene clearly establishes weather and the current scene is the same continuous moment, inherit that weather_condition unless the text explicitly changes it.
+  1219: - Weather continuity matters even indoors. Preserve rain, storm, fog, or overcast conditions through windows, light, dampness, or visible traces when appropriate.
+  1220: - If a following scene explicitly says a character enters the room, takes a seat, or changes position, do not place that character in that later position too early in the current scene.
+  1221: - Preserve blocking continuity when adjacent scenes imply the same ongoing moment. If characters were seated at a meal table, keep them seated unless the script explicitly changes the staging.
+  1222: - If the scene remains in the same setting or spatial group as adjacent shots, preserve core background structure, key props, weather/time continuity, and spatial logic.
+  1223: - If the scene clearly changes location or spatial group, do NOT carry over unrelated props, furniture, background objects, or room layout from the adjacent scene.
+  1224: - When character selection changes, re-evaluate focus/support/offscreen roles using the current scene text first, but keep valid place/time/weather continuity when the beat is still in the same ongoing moment.
+  1225: - Rebuild visual_prompt_seed from the current scene text. Do not reuse an older whole-scene description when this scene was later split into a smaller beat.
+  1226: - visual_prompt_seed must be detailed and cinematic, around 4-6 sentences.
+  1227: - Include subjects, action, pose, facial expression, framing, environment, props, lighting, mood, and atmosphere.
+  1228: - If the scene is a continuation of a previous scene, preserve visual continuity when the text supports it.
+  1229: - Do not invent unrelated characters or places.
+  1230: - visual_prompt_seed must end with complete sentences and must never stop mid-sentence.
+  1231: - For camera_directive:
+  1232:   ¬∑ shot_size: one of extreme_close_up | close_up | medium_shot | full_shot | establishing_shot
+  1233:   ¬∑ camera_angle: one of eye_level | high_angle | low_angle | over_the_shoulder | first_person_pov
+  1234:   ¬∑ MANDATORY: set camera_angle to "first_person_pov" when a character reads, holds, or examines a letter/photo/document/book/screen up close.
+  1235:   ¬∑ focus_target_id: character name, prop name, or specific environment element ??NEVER leave blank or use "none".
+  1236:   ¬∑ focus_target_type: "character" | "prop" | "environment"
+  1237:   ¬∑ optical_depth: for first_person_pov shots write e.g. "Extreme foreground letter, blurred soft background". Empty string otherwise.
+  1238: - For physical_interactions ??one entry per active subject:
+  1239:   ¬∑ subject_id: character name. If the grammatical subject is a vehicle or object (e.g. "?êÏ†ÑÍ±∞Í? ?¨Î†§?îÎã§"), infer the human operator and use "unspecified_human". NEVER omit.
+  1240:   ¬∑ target_id: name of person/prop being acted upon, or "none".
+  1241:   ¬∑ contact_points: exact grip/hold/touch state (e.g. "hands firmly gripping handlebars, leaning forward over the frame"). Empty string if no physical contact.
+  1242:   ¬∑ spatial_vector: ALWAYS required. Camera-relative direction:
+  1243:     - Character moving away from viewer ??"moving away from camera along Z-axis"
+  1244:     - Character approaching something off-screen ??"moving away from camera along Z-axis toward [target]"
+  1245:     - Side movement ??"moving left-to-right across frame" or "moving right-to-left across frame"
+  1246:     - Gaze at something ??"gaze directed off-screen [left/right/down] toward [target]"
+  1247:     - Looking at held object ??"gaze and attention directed downward onto held [object]"
+  1248:   ¬∑ Leave physical_interactions empty ([]) only when truly no characters or implied humans are present.
+  1249: - Do NOT return JSON.
+  1250: - Do NOT start with { or [.
+  1251: - Return only this block format:
+  1252: 
+  1253: ===SCENE_CONTEXT===
+  1254: CHARACTERS: character_a | character_b
+  1255: SETTING_NAME: known location name or concise inferred place
+  1256: WEATHER_CONDITION: none|clear|cloudy|overcast|rain|storm|snow|fog
+  1257: SPATIAL_GROUP_ID: stable space group id
+  1258: SPATIAL_ROLE: interior|threshold|corridor|exterior|approach|insert|pov|reaction
+  1259: FOCUS_CHARACTERS: character_a | character_b
+  1260: SUPPORTING_CHARACTERS: character_a | character_b
+  1261: OFFSCREEN_CHARACTERS: character_a | character_b
+  1262: BACKGROUND_PRESENCE: none|anonymous_sparse|occupied_room|anonymous_group|crowd
+  1263: TIME_OF_DAY: dawn|morning|day|afternoon|evening|night
+  1264: [SUMMARY]
+  1265: short Korean summary
+  1266: [/SUMMARY]
+  1267: [SPATIAL_CONTINUITY]
+  1268: short Korean continuity note
+  1269: [/SPATIAL_CONTINUITY]
+  1270: [WARDROBE_CONTINUITY]
+  1271: short English wardrobe continuity note
+  1272: [/WARDROBE_CONTINUITY]
+  1273: [SHOT_REFINEMENT]
+  1274: short English shot emphasis note
+  1275: [/SHOT_REFINEMENT]
+  1276: [VISUAL_PROMPT_SEED]
+  1277: detailed English scene description
+  1278: [/VISUAL_PROMPT_SEED]
+  1279: [CAMERA_DIRECTIVE]
+  1280: SHOT_SIZE: medium_shot
+  1281: CAMERA_ANGLE: eye_level
+  1282: FOCUS_TARGET_ID: character or prop name
+  1283: FOCUS_TARGET_TYPE: character
+  1284: OPTICAL_DEPTH:
+  1285: [/CAMERA_DIRECTIVE]
+  1286: [PHYSICAL_INTERACTIONS]
+  1287: subject_id | target_id | contact_points | spatial_vector
+  1288: [/PHYSICAL_INTERACTIONS]
+  1289: 
+  1290: Known characters (variant state applied where assigned):
+  1291: ${JSON.stringify(characters.map(c => ({ name: c.name, description: resolveCharacterDescription(c, scene) })))}
+  1292: 
+  1293: Known locations:
+  1294: ${JSON.stringify(locations.map(l => ({ name: l.name, description: l.description })))}
+  1295: 
+  1296: ${(() => { const filled = (projectData.backgrounds || []).filter(b => b.description && b.description.trim()); return filled.length > 0 ? `Worldview context: ${filled.map(b => b.description.trim()).join('; ')}. Architecture, environment, and anonymous extras must match this era. Named characters' explicit descriptions take precedence.\n` : '' })()}Current selected characters:
+  1297: ${JSON.stringify(scene.characters || [])}
+  1298: 
+  1299: Current planner state:
+  1300: ${JSON.stringify({
+  1301:   focusCharacters: scene.focusCharacters || [],
+  1302:   supportingCharacters: scene.supportingCharacters || [],
+  1303:   offscreenCharacters: scene.offscreenCharacters || [],
+  1304:   backgroundPresence: scene.backgroundPresence || '',
+  1305:   wardrobeContinuity: scene.wardrobeContinuity || '',
+  1306:   shotRefinement: scene.shotRefinement || '',
+  1307: }, null, 2)}
+  1308: 
+  1309: Deselected but explicitly mentioned characters:
+  1310: ${JSON.stringify(deselectedMentioned.map((char) => char.name))}
+  1311: 
+  1312: Selected and explicitly mentioned characters:
+  1313: ${selectedMentioned.length > 0 ? JSON.stringify(selectedMentioned.map((char) => char.name)) : 'none'}
+  1314: 
+  1315: Preferred shot role:
+  1316: ${shotRole || 'none'}
+  1317: 
+  1318: Current spatial continuity state:
+  1319: ${JSON.stringify({
+  1320:   currentSpatialGroup,
+  1321:   adjacentSpatialGroup,
+  1322:   currentSetting: scene.setting || '',
+  1323:   previousSetting: previousScene?.setting || '',
+  1324:   nextSetting: nextScene?.setting || '',
+  1325: }, null, 2)}
+  1326: 
+  1327: Previous scene context:
+  1328: ${previousScene ? JSON.stringify({
+  1329:   text: previousScene.text || '',
+  1330:   summary: previousScene.summary || '',
+  1331:   setting: previousScene.setting || '',
+  1332:   weatherCondition: previousScene.weatherCondition || '',
+  1333:   spatialRole: previousScene.spatialRole || '',
+  1334:   spatialContinuity: previousScene.spatialContinuity || '',
+  1335:   wardrobeContinuity: previousScene.wardrobeContinuity || '',
+  1336:   focusCharacters: previousScene.focusCharacters || [],
+  1337:   backgroundPresence: previousScene.backgroundPresence || '',
+  1338:   timeOfDay: previousScene.timeOfDay || '',
+  1339:   visualPromptSeed: previousScene.visualPromptSeed || '',
+  1340: }) : 'none'}
+  1341: 
+  1342: Next scene context:
+  1343: ${nextScene ? JSON.stringify({
+  1344:   text: nextScene.text || '',
+  1345:   summary: nextScene.summary || '',
+  1346:   setting: nextScene.setting || '',
+  1347:   weatherCondition: nextScene.weatherCondition || '',
+  1348:   spatialRole: nextScene.spatialRole || '',
+  1349:   spatialContinuity: nextScene.spatialContinuity || '',
+  1350:   wardrobeContinuity: nextScene.wardrobeContinuity || '',
+  1351:   focusCharacters: nextScene.focusCharacters || [],
+  1352:   backgroundPresence: nextScene.backgroundPresence || '',
+  1353:   timeOfDay: nextScene.timeOfDay || '',
+  1354: }) : 'none'}
+  1355: 
+  1356: Scene text:
+  1357: """${scene.text || ''}"""`
+  1358: }
+  1359: 
+  1360: // ?Ä?Ä?Ä API ?ÑÏÜ°???ÑÎ°¨?ÑÌä∏ ÎπåÎìú (CHARACTER Î∏îÎ°ùÎß??úÏÑ± Ï∫êÎ¶≠?∞Î°ú ?¨Íµ¨?? ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+  1361: // scene.prompt(?¨Ïö©???∏ÏßëÎ≥?Î•?Î≤†Ïù¥?§Î°ú ?∞Í≥†, CHARACTER CONSISTENCY REQUIREMENTS
+  1362: // Î∏îÎ°ùÎß?scene.characters(?úÏÑ± Ï∫êÎ¶≠??Î°?ÍµêÏ≤¥. ?úÏãú???ÑÎ°¨?ÑÌä∏??Í±¥ÎìúÎ¶¨Ï? ?äÏùå.
+  1363: function buildApiPrompt(scene, projectData, mode = 'full', context = {}) {
+  1364:   const { characters = [] } = projectData
+  1365: 
+  1366:   // ?úÏÑ± Ï∫êÎ¶≠??Í∏∞Ï? CHARACTER Î∏îÎ°ù ?¨Íµ¨??(Î∞∞Î¶¨?∏Ìä∏ ?§Î™Ö ?∞ÏÑ† ?ÅÏö©)
+  1367:   const sceneChars = (scene.characters || [])
+  1368:     .map(name => characters.find(c => charNamesMatch(c.name, name)))
+  1369:     .filter(Boolean)
+  1370:   const interaction = describeCharInteraction(scene.text, scene.characters || [])
+  1371: 
+  1372:   const newCharBlock = sceneChars.length > 0
+  1373:     ? `CHARACTER CONSISTENCY REQUIREMENTS:\nThe following characters appear in this scene. Maintain consistent appearance:\n${sceneChars.map(c => `- ${c.name}: ${resolveCharacterDescription(c, scene)}`).join('\n')}${interaction ? `\nINTERACTION: ${interaction}` : ''}`
+  1374:     : interaction ? `CHARACTER INTERACTION: ${interaction}` : null
+  1375: 
+  1376:   // Î≤†Ïù¥?? ?Ä?•Îêú ?ÑÎ°¨?ÑÌä∏(?¨Ïö©???∏Ïßë ?¨Ìï®) ?êÎäî ?àÎ°ú ÎπåÎìú
+  1377:   const basePrompt = scene.prompt || buildSceneImagePrompt(scene, projectData, mode, context)
+  1378:   const internalBlocks = buildInternalPromptSections(scene, projectData, context)
+  1379:   const assembled = composeApiPrompt(basePrompt, newCharBlock, internalBlocks)
+  1380:   return applyCameraOverride(assembled, scene)
+  1381: }
+  1382: 
+  1383: // ?Ä?Ä?Ä Ï∞∏Ï°∞ ?¥Î?ÏßÄ ?òÏßë ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+  1384: // Ï∫êÎ¶≠???àÎäî ?•Î©¥: Ï∫êÎ¶≠???úÌä∏Îß?(?∏Î¨º??1?? ?§Ì???Ï∞∏Ï°∞ ?úÏô∏)
+  1385: // Ï∫êÎ¶≠???ÜÎäî ?•Î©¥: custom ?§Ì??ºÏù¥Î©?Ï≤?Î≤àÏß∏ Ï∞∏Ï°∞ ?¥Î?ÏßÄ 1?•Îßå
+  1386: function collectRefImages(scene, projectData) {
+  1387:   const characters = projectData.characters || []
+  1388:   const sceneCharNames = scene.characters || []
+  1389:   const customStyleRefs = projectData.style === 'custom'
+  1390:     ? (projectData.customImagePreviews || []).slice(0, 1)
+  1391:     : []
+  1392: 
+  1393:   const resolvedCharImages = getCharacterReferenceCandidates(scene, projectData)
+  1394:     .map((character) => pickNeutralCharacterReference(character))
+  1395:     .filter(Boolean)
+  1396: 
+  1397:   if (customStyleRefs.length > 0 && resolvedCharImages.length > 0) {
+  1398:     return { images: [...customStyleRefs, ...resolvedCharImages], type: 'custom style + neutral identity sheets' }
+  1399:   }
+  1400: 
+  1401:   if (customStyleRefs.length > 0) {
+  1402:     return { images: customStyleRefs, type: 'custom style only' }
+  1403:   }
+  1404: 
+  1405:   if (resolvedCharImages.length > 0) {
+  1406:     return { images: resolvedCharImages, type: 'neutral identity sheets' }
+  1407:   }
+  1408: 
+  1409:   if (sceneCharNames.length > 0) {
+  1410:     const charImages = sceneCharNames
+  1411:       .map(name => {
+  1412:         const char = characters.find(c => charNamesMatch(c.name, name))
+  1413:         if (!char?.combinedSheet?.splits) return null
+  1414:         const splits = char.combinedSheet.splits
+  1415:         return splits.neutral || Object.values(splits)[0] || null
+  1416:       })
+  1417:       .filter(Boolean)
+  1418: 
+  1419:     if (charImages.length > 0 && customStyleRefs.length > 0) {
+  1420:       return { images: [...customStyleRefs, ...charImages], type: 'custom style + character sheets' }
+  1421:     }
+  1422: 
+  1423:     if (charImages.length > 0) {
+  1424:       return { images: charImages, type: 'Ï∫êÎ¶≠???úÌä∏' }
+  1425:     }
+  1426:   }
+  1427: 
+  1428:   // Ï∫êÎ¶≠???ÜÍ±∞???úÌä∏ ÎØ∏ÏÉù?? custom ?§Ì???Ï∞∏Ï°∞ ?¥Î?ÏßÄ 1??  if (projectData.style === 'custom') {
+  1429:     const previews = customStyleRefs
+  1430:     if (previews.length > 0) return { images: [previews[0]], type: '?§Ì???Ï∞∏Ï°∞(1??' }
+  1431:   }
+  1432: 
+  1433:   return { images: [], type: '?ÜÏùå' }
+  1434: }
+  1435: 
+  1436: function IconBtn({ onClick, title, children, className = '' }) {
+  1437:   return (
+  1438:     <button onClick={onClick} title={title}
+  1439:       className={`p-1.5 rounded-lg transition-colors text-gray-500 hover:text-gray-200 hover:bg-gray-700 ${className}`}>
+  1440:       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>{children}</svg>
+  1441:     </button>
+  1442:   )
+  1443: }
+  1444: 
+  1445: // ?Ä?Ä?Ä ?•Î©¥ Ïπ¥Îìú ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+  1446: function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpdate, onDelete, apiKey, isGenerating, onManageChars, onSplit }) {
+  1447:   const [showPrompt, setShowPrompt]       = useState(false)
+  1448:   const [promptVal, setPromptVal]         = useState(scene.prompt || '')
+  1449:   const [promptDirty, setPromptDirty]     = useState(false)
+  1450:   const [hovered, setHovered]             = useState(false)
+  1451:   const [editingText, setEditingText]     = useState(false)
+  1452:   const [textVal, setTextVal]             = useState(scene.text || '')
+  1453:   const [seedRegenerating, setSeedRegen]  = useState(false)
+  1454:   const [previewOpen, setPreviewOpen]     = useState(false)
+  1455:   const textAreaRef = useRef(null)
+  1456: 
+  1457:   // Î∂ÄÎ™?Í∞?Î≥ÄÍ≤????ôÍ∏∞??(?ÑÎ°¨?ÑÌä∏ ?∏Ïßë Ï§ëÏù¥ ?ÑÎãê ?åÎßå)
+  1458:   useEffect(() => {
+  1459:     if (!showPrompt || !promptDirty) {
+  1460:       setPromptVal(scene.prompt || '')
+  1461:       setPromptDirty(false)
+  1462:     }
+  1463:   }, [scene.prompt])
+  1464:   useEffect(() => { setTextVal(scene.text || '') }, [scene.text])
+  1465: 
+  1466:   const ratio = projectData.ratio || '16:9'
+  1467:   const [rw, rh] = ratio.split(':').map(Number)
+  1468:   const aspectPct = `${(rh / rw * 100).toFixed(2)}%`
+  1469: 
+  1470:   const hasImage  = !!scene.generatedImage
+  1471:   const isError   = scene.imageStatus === 'error'
+  1472: 
+  1473:   const handlePropTextAnchor = (propId, text) => {
+  1474:     const updated = { ...(scene.prop_text_anchors || {}) }
+  1475:     if (!text.trim()) delete updated[propId]
+  1476:     else updated[propId] = text.trim()
+  1477:     onUpdate({ ...scene, prop_text_anchors: updated })
+  1478:   }
+  1479: 
+  1480:   const handleToggleChar = (name) => {
+  1481:     const active = (scene.characters || []).includes(name)
+  1482:     const newChars = active
+  1483:       ? (scene.characters || []).filter(n => n !== name)
+  1484:       : [...(scene.characters || []), name]
+  1485:     const updatedScene = {
+  1486:       ...scene,
+  1487:       characters: newChars,
+  1488:       sceneContextNeedsRefresh: true,
+  1489:       characterPromptNeedsRefresh: false,
+  1490:     }
+  1491:     onUpdate({
+  1492:       characters: newChars,
+  1493:       focusCharacters: [],
+  1494:       supportingCharacters: [],
+  1495:       offscreenCharacters: [],
+  1496:       backgroundPresence: '',
+  1497:       shotRefinement: '',
+  1498:       visualPromptSeed: scene.visualPromptSeed || '',
+  1499:       prompt: buildSceneImagePrompt(updatedScene, projectData),
+  1500:       promptUserEdited: false,
+  1501:       sceneContextNeedsRefresh: true,
+  1502:       characterPromptNeedsRefresh: false,
+  1503:       characterSelectionLocked: true,
+  1504:     })
+  1505:   }
+  1506: 
+  1507:   const handleTextSave = async () => {
+  1508:     const newText = textVal.trim()
+  1509:     setEditingText(false)
+  1510:     if (newText === scene.text) return
+  1511: 
+  1512:     // Ï¶âÏãú ?çÏä§???Ä??+ ?ÑÏû¨ seedÎ°??ÑÎ°¨?ÑÌä∏ Ï¶âÏãú ?¨Îπå??    onUpdate({
+  1513:       text: newText,
+  1514:       textModified: !!scene.generatedImage,
+  1515:       is_manually_edited: true,
+  1516:       prompt: buildSceneImagePrompt({ ...scene, text: newText }, projectData),
+  1517:       promptUserEdited: false,
+  1518:       sceneContextNeedsRefresh: true,
+  1519:       characterPromptNeedsRefresh: false,
+  1520:     })
+  1521: 
+  1522:     // AIÎ°?visualPromptSeed ?¨ÏÉù?????ÑÎ°¨?ÑÌä∏ ?êÎèô Í∞±Ïã†
+  1523:     return
+  1524: 
+  1525:     if (apiKey && newText) {
+  1526:       setSeedRegen(true)
+  1527:       try {
+  1528:         const seedPrompt = `You are an art director. Convert this Korean script excerpt to a concise English visual description for image generation (2-3 sentences). Who is present, what is happening, key visuals, mood. English only.\n\n"${newText}"`
+  1529:         const newSeed = await generateText({ prompt: seedPrompt, apiKey, maxOutputTokens: 512 })
+  1530:         const updated = { ...scene, text: newText, visualPromptSeed: newSeed }
+  1531:         onUpdate({
+  1532:           visualPromptSeed: newSeed,
+  1533:           prompt: buildSceneImagePrompt(updated, projectData),
+  1534:           textModified: !!scene.generatedImage,
+  1535:         })
+  1536:       } catch {
+  1537:         const updated = { ...scene, text: newText }
+  1538:         onUpdate({ prompt: buildSceneImagePrompt(updated, projectData) })
+  1539:       } finally {
+  1540:         setSeedRegen(false)
+  1541:       }
+  1542:     }
+  1543:   }
+  1544: 
+  1545:   const handleSplit = () => {
+  1546:     if (!editingText) {
+  1547:       // ?∏Ïßë Î™®Îìú ÏßÑÏûÖ ??Ïª§ÏÑú ?ÑÏπò ?†ÌÉù ?àÎÇ¥
+  1548:       setEditingText(true)
+  1549:       return
+  1550:     }
+  1551:     // Ïª§ÏÑú ?ÑÏπò?êÏÑú Î∂ÑÌï†
+  1552:     const pos = textAreaRef.current?.selectionStart ?? Math.floor(textVal.length / 2)
+  1553:     const firstPart = textVal.slice(0, pos).trimEnd()
+  1554:     const secondPart = textVal.slice(pos).trimStart()
+  1555:     if (!firstPart || !secondPart) return
+  1556:     onSplit(firstPart, secondPart)
+  1557:     setEditingText(false)
+  1558:   }
+  1559: 
+  1560:   const handleDownload = () => {
+  1561:     const a = document.createElement('a')
+  1562:     a.href = scene.generatedImage
+  1563:     a.download = `scene_${String(index + 1).padStart(2, '0')}.png`
+  1564:     a.click()
+  1565:   }
+  1566: 
+  1567:   const handleSavePrompt = () => {
+  1568:     onUpdate({ prompt: promptVal.trim(), promptUserEdited: true, is_manually_edited: true })
+  1569:     setPromptDirty(false)
+  1570:     setShowPrompt(false)
+  1571:   }
+  1572: 
+  1573:   return (
+  1574:     <div className="bg-gray-900 border border-gray-800 rounded-2xl flex flex-col sm:flex-row hover:border-gray-700 transition-colors">
+  1575: 
+  1576:       {/* ?ºÏ™Ω: ?¥Î?ÏßÄ ?ÅÏó≠ */}
+  1577:       <div className="sm:w-72 flex-shrink-0 relative bg-gray-800 overflow-hidden rounded-t-2xl sm:rounded-t-none sm:rounded-l-2xl"
+  1578:         style={{ paddingBottom: `min(${aspectPct}, 180px)` }}
+  1579:         onMouseEnter={() => setHovered(true)}
+  1580:         onMouseLeave={() => setHovered(false)}
+  1581:       >
+  1582:         <div className="absolute inset-0 flex items-center justify-center">
+  1583:           {hasImage ? (
+  1584:             <img
+  1585:               src={scene.generatedImage}
+  1586:               alt={`?•Î©¥ ${index + 1}`}
+  1587:               className="w-full h-full object-cover cursor-zoom-in"
+  1588:               onClick={() => setPreviewOpen(true)}
+  1589:             />
+  1590:           ) : isGenerating ? (
+  1591:             <div className="flex flex-col items-center gap-2">
+  1592:               <div className="relative w-8 h-8">
+  1593:                 <div className="absolute inset-0 rounded-full border-3 border-gray-700" />
+  1594:                 <div className="absolute inset-0 rounded-full border-3 border-brand-500 border-t-transparent animate-spin" style={{borderWidth:'3px'}} />
+  1595:               </div>
+  1596:               <span className="text-xs text-gray-500">?ùÏÑ± Ï§?..</span>
+  1597:             </div>
+  1598:           ) : isError ? (
+  1599:             <div className="text-center px-4">
+  1600:               <div className="text-2xl mb-1">?†Ô∏è</div>
+  1601:               <p className="text-xs text-red-400 mb-2">{scene.imageError?.slice(0, 80)}</p>
+  1602:               <button onClick={onGenerate} className="text-xs px-3 py-1 rounded-lg bg-red-900/30 border border-red-700/40 text-red-400 hover:bg-red-900/50">
+  1603:                 ?§Ïãú ?úÎèÑ
+  1604:               </button>
+  1605:             </div>
+  1606:           ) : (
+  1607:             <div className="flex flex-col items-center gap-3">
+  1608:               <div className="w-12 h-12 rounded-xl border-2 border-dashed border-gray-700 flex items-center justify-center text-gray-700">
+  1609:                 <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+  1610:                   <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
+  1611:                 </svg>
+  1612:               </div>
+  1613:               <button onClick={onGenerate}
+  1614:                 className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-medium transition-colors">
+  1615:                 ?¥Î?ÏßÄ ?ùÏÑ±
+  1616:               </button>
+  1617:             </div>
+  1618:           )}
+  1619: 
+  1620:           {/* hover ?§Î≤Ñ?àÏù¥ (?¥Î?ÏßÄ ?àÏùÑ ?? */}
+  1621:           {hasImage && hovered && !isGenerating && (
+  1622:             <div
+  1623:               className="absolute inset-0 bg-black/50 flex items-center justify-center gap-2 cursor-zoom-in"
+  1624:               onClick={() => setPreviewOpen(true)}
+  1625:             >
+  1626:               <button onClick={(e) => { e.stopPropagation(); onGenerate() }}
+  1627:                 className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-sm">
+  1628:                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1629:                   <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+  1630:                 </svg>
+  1631:                 ?§Ïãú Í∑∏Î¶¨Í∏?              </button>
+  1632:               <button onClick={(e) => { e.stopPropagation(); handleDownload() }}
+  1633:                 className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-sm">
+  1634:                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1635:                   <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+  1636:                 </svg>
+  1637:                 ?§Ïö¥Î°úÎìú
+  1638:               </button>
+  1639:             </div>
+  1640:           )}
+  1641:         </div>
+  1642: 
+  1643:         {/* ??Î≤àÌò∏ Î±ÉÏ? */}
+  1644:         <div className="absolute top-2 left-2 w-6 h-6 rounded-md bg-black/60 flex items-center justify-center text-xs font-bold text-gray-300">
+  1645:           {index + 1}
+  1646:         </div>
+  1647: 
+  1648:         {/* ??†ú Î≤ÑÌäº */}
+  1649:         <button
+  1650:           onClick={onDelete}
+  1651:           title="?•Î©¥ ??†ú"
+  1652:           className="absolute top-2 right-2 w-6 h-6 rounded-md bg-black/60 flex items-center justify-center text-gray-500 hover:text-red-400 hover:bg-black/80 transition-colors"
+  1653:         >
+  1654:           <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1655:             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+  1656:           </svg>
+  1657:         </button>
+  1658: 
+  1659:         {previewOpen && hasImage && (
+  1660:           <div
+  1661:             className="fixed inset-0 z-[90] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+  1662:             onClick={() => setPreviewOpen(false)}
+  1663:           >
+  1664:             <button
+  1665:               onClick={() => setPreviewOpen(false)}
+  1666:               className="absolute top-4 right-4 w-10 h-10 rounded-full bg-black/50 border border-white/10 text-white hover:bg-black/70 transition-colors flex items-center justify-center"
+  1667:               aria-label="ÎØ∏Î¶¨Î≥¥Í∏∞ ?´Í∏∞"
+  1668:             >
+  1669:               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1670:                 <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+  1671:               </svg>
+  1672:             </button>
+  1673:             <div
+  1674:               className="relative max-w-[92vw] max-h-[92vh] flex items-center justify-center"
+  1675:               onClick={(e) => e.stopPropagation()}
+  1676:             >
+  1677:               <img
+  1678:                 src={scene.generatedImage}
+  1679:                 alt={`?•Î©¥ ${index + 1} ?¨Í≤å Î≥¥Í∏∞`}
+  1680:                 className="max-w-[92vw] max-h-[92vh] w-auto h-auto object-contain rounded-xl shadow-2xl"
+  1681:               />
+  1682:             </div>
+  1683:           </div>
+  1684:         )}
+  1685:       </div>
+  1686: 
+  1687:       {/* ?§Î•∏Ï™? ?ïÎ≥¥ ?ÅÏó≠ */}
+  1688:       <div className="flex-1 p-4 flex flex-col gap-3 min-w-0">
+  1689:         {/* ?ÄÎ≥??çÏä§??(?¥Î¶≠ ?∏Ïßë) */}
+  1690:         {editingText ? (
+  1691:           <div className="flex flex-col gap-2">
+  1692:             <p className="text-xs text-gray-600">Ïª§ÏÑúÎ•?Î∂ÑÌï†???ÑÏπò???¥Î¶≠??????Î∂ÑÌï†???ÑÎ•¥?∏Ïöî.</p>
+  1693:             <textarea
+  1694:               ref={textAreaRef}
+  1695:               value={textVal}
+  1696:               onChange={e => setTextVal(e.target.value)}
+  1697:               autoFocus
+  1698:               rows={4}
+  1699:               className="w-full bg-gray-800 border border-brand-500 rounded-xl px-3 py-2.5 text-sm text-gray-200 leading-relaxed focus:outline-none resize-none"
+  1700:             />
+  1701:             <div className="flex gap-2 justify-end">
+  1702:               <button onClick={() => { setTextVal(scene.text || ''); setEditingText(false) }}
+  1703:                 className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-500 hover:text-gray-300">
+  1704:                 Ï∑®ÏÜå
+  1705:               </button>
+  1706:               <button onClick={handleSplit}
+  1707:                 className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-brand-300 hover:border-brand-700/50 transition-colors">
+  1708:                 ??Î∂ÑÌï†
+  1709:               </button>
+  1710:               <button onClick={handleTextSave}
+  1711:                 className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white">
+  1712:                 ?Ä??              </button>
+  1713:             </div>
+  1714:           </div>
+  1715:         ) : (
+  1716:           <div>
+  1717:             <div className="flex items-start justify-between gap-2">
+  1718:               <p
+  1719:                 onClick={() => setEditingText(true)}
+  1720:                 title="?¥Î¶≠?òÏó¨ ?∏Ïßë"
+  1721:                 className="flex-1 text-sm text-gray-200 leading-relaxed cursor-text hover:bg-gray-800/50 rounded-lg px-1.5 py-1 -mx-1.5 -my-1 transition-colors"
+  1722:               >{scene.text}</p>
+  1723:               <button
+  1724:                 onClick={handleSplit}
+  1725:                 title="Ïª§ÏÑú ?ÑÏπò?êÏÑú ?•Î©¥ Î∂ÑÌï†"
+  1726:                 className="flex-shrink-0 text-xs text-gray-600 hover:text-brand-400 px-2 py-0.5 rounded border border-gray-800 hover:border-brand-700/50 transition-colors mt-0.5 whitespace-nowrap"
+  1727:               >??Î∂ÑÌï†</button>
+  1728:             </div>
+  1729:             {seedRegenerating && (
+  1730:               <p className="mt-2 text-xs text-brand-400 flex items-center gap-1.5">
+  1731:                 <svg className="w-3.5 h-3.5 animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+  1732:                 ?ÑÎ°¨?ÑÌä∏ ?êÎèô ?¨ÏÉù??Ï§?..
+  1733:               </p>
+  1734:             )}
+  1735:             {!seedRegenerating && scene.textModified && hasImage && (
+  1736:               <p className="mt-2 text-xs text-amber-400 flex items-center gap-1.5">
+  1737:                 <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1738:                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126z" />
+  1739:                 </svg>
+  1740:                 ?ÄÎ≥∏Ïù¥ ?òÏ†ï?òÏóà?µÎãà?? ?§Ïãú Í∑∏Î¶¨Í∏∞Î? ?åÎü¨ ?¥Î?ÏßÄÎ•?Í∞±Ïã†?òÏÑ∏??
+  1741:               </p>
+  1742:             )}
+  1743:             {scene.sceneContextNeedsRefresh && (
+  1744:               <p className="mt-2 text-xs text-amber-400 flex items-center gap-1.5">
+  1745:                 <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1746:                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.007v.008H12v-.008zm8.25-.75a8.25 8.25 0 11-16.5 0 8.25 8.25 0 0116.5 0z" />
+  1747:                 </svg>
+  1748:                 ?ÄÎ≥?Î≥ÄÍ≤ΩÎê® - ?•Î©¥ ?§Î™Ö, ?•ÏÜå, ?úÍ∞Ñ ?¨Î∂Ñ???ÑÏöî
+  1749:               </p>
+  1750:             )}
+  1751:             {scene.characterPromptNeedsRefresh && (
+  1752:               <p className="mt-2 text-xs text-amber-400 flex items-center gap-1.5">
+  1753:                 <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1754:                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.007v.008H12v-.008zm8.25-.75a8.25 8.25 0 11-16.5 0 8.25 8.25 0 0116.5 0z" />
+  1755:                 </svg>
+  1756:                 Ï∫êÎ¶≠??Î≥ÄÍ≤ΩÎê® - ?ÑÎ°¨?ÑÌä∏ Í∞±Ïã† ?ÑÏöî
+  1757:               </p>
+  1758:             )}
+  1759:           </div>
+  1760:         )}
+  1761: 
+  1762:         {/* ?±Ïû•?∏Î¨º ?†Í? ???ÑÏ≤¥ ?∏Î¨º ?úÏãú, ?¥Î¶≠?ºÎ°ú ?úÏÑ±/ÎπÑÌôú??*/}
+  1763:         {(projectData.characters || []).length > 0 && (
+  1764:           <div>
+  1765:             <div className="flex flex-wrap gap-1.5">
+  1766:               {(projectData.characters || []).map(c => {
+  1767:                 const active = (scene.characters || []).includes(c.name)
+  1768:                 return (
+  1769:                   <button
+  1770:                     key={c.id || c.name}
+  1771:                     onClick={() => handleToggleChar(c.name)}
+  1772:                     className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full border transition-all duration-150 ${
+  1773:                       active
+  1774:                         ? 'bg-brand-700/30 border-brand-500 text-brand-300 hover:bg-brand-700/50'
+  1775:                         : 'bg-transparent border-gray-700 text-gray-600 hover:border-gray-600 hover:text-gray-500'
+  1776:                     }`}
+  1777:                   >
+  1778:                     {active ? '?ë§' : '??} {c.name}
+  1779:                   </button>
+  1780:                 )
+  1781:               })}
+  1782:             </div>
+  1783:             <button onClick={onManageChars}
+  1784:               className="mt-1.5 text-xs text-gray-700 hover:text-gray-500 transition-colors">
+  1785:               ?∏Î¨º Í¥ÄÎ¶???            </button>
+  1786:             <p className="mt-1.5 text-xs text-gray-600">
+  1787:               ?¥Î?ÏßÄ ?ÑÎ°¨?ÑÌä∏???∏Î¨º ?†Í???Î∞îÍæº ??<span className="text-gray-500">?§Ïãú Í∑∏Î¶¨Í∏?/span>Î•??ÑÎ? ??Í∞±Ïã†?©Îãà??
+  1788:             </p>
+  1789:           </div>
+  1790:         )}
+  1791: 
+  1792:         {/* ?çÏä§???µÏª§ ?ÖÎ†• ???¥Î°úÏ¶àÏóÖ + TEXT_BEARING_RE Îß§Ïπ≠ ?åÌíà???àÏùÑ ?åÎßå ?úÏãú */}
+  1793:         {(() => {
+  1794:           const textBearingProps = (scene.props_in_scene || [])
+  1795:             .map(pid => (projectData.props || []).find(p => p.prop_id === pid))
+  1796:             .filter(Boolean)
+  1797:             .filter(p => TEXT_BEARING_RE.test(p.name))
+  1798:           if (textBearingProps.length === 0) return null
+  1799:           return (
+  1800:             <div className="flex flex-col gap-1">
+  1801:               {textBearingProps.map(p => (
+  1802:                 <div key={`anchor-${p.prop_id}`} className="flex items-center gap-1.5">
+  1803:                   <span className="text-xs text-gray-600 whitespace-nowrap shrink-0">{p.name} ?çÏä§??</span>
+  1804:                   <input
+  1805:                     type="text"
+  1806:                     value={(scene.prop_text_anchors || {})[p.prop_id] || ''}
+  1807:                     onChange={e => handlePropTextAnchor(p.prop_id, e.target.value)}
+  1808:                     placeholder="1-3 English words (e.g. Dear Miriam)"
+  1809:                     maxLength={40}
+  1810:                     className="flex-1 text-xs bg-gray-800 border border-gray-700 rounded-lg px-2 py-0.5 text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500 min-w-0"
+  1811:                   />
+  1812:                 </div>
+  1813:               ))}
+  1814:               <p className="text-xs text-gray-700">?¥Î°úÏ¶àÏóÖ ?¨Ïóê???åÎçîÎßÅÌï† ?çÏä§???µÏª§. ÎπÑÏõå?êÎ©¥ ?êÎèÖ Î∂àÍ? ?ÑÍ∏∞Ï≤¥Î°ú Ï≤òÎ¶¨.</p>
+  1815:             </div>
+  1816:           )
+  1817:         })()}
+  1818: 
+  1819:         {/* ?•ÏÜå + ?úÍ∞Ñ?Ä (?ΩÍ∏∞ ?ÑÏö©) */}
+  1820:         {(scene.setting || scene.timeOfDay || scene.weatherCondition) && (
+  1821:           <div className="flex items-center gap-2 text-xs text-gray-600">
+  1822:             {scene.setting && <span>?ìç {scene.setting}</span>}
+  1823:             {scene.setting && scene.timeOfDay && <span>¬∑</span>}
+  1824:             {scene.timeOfDay && <span>?ïê {scene.timeOfDay}</span>}
+  1825:             {(scene.setting || scene.timeOfDay) && scene.weatherCondition && <span>¬∑</span>}
+  1826:             {scene.weatherCondition && <span>??{scene.weatherCondition}</span>}
+  1827:           </div>
+  1828:         )}
+  1829: 
+  1830:         {/* ?ÑÎ°¨?ÑÌä∏ Î≥¥Í∏∞/?∏Ïßë */}
+  1831:         <div>
+  1832:           <button onClick={() => setShowPrompt(s => !s)}
+  1833:             className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors">
+  1834:             <svg className={`w-3.5 h-3.5 transition-transform ${showPrompt ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1835:               <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+  1836:             </svg>
+  1837:             ?ÑÎ°¨?ÑÌä∏ {showPrompt ? '?ëÍ∏∞' : 'Î≥¥Í∏∞/?∏Ïßë'}
+  1838:           </button>
+  1839:           {showPrompt && (
+  1840:             <div className="mt-2 flex flex-col gap-2">
+  1841:               <textarea
+  1842:                 value={promptVal}
+  1843:                 onChange={e => { setPromptVal(e.target.value); setPromptDirty(true) }}
+  1844:                 rows={8}
+  1845:                 className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2.5 text-xs text-gray-300 font-mono leading-relaxed focus:outline-none focus:border-brand-500 resize-none"
+  1846:               />
+  1847:               {promptDirty && (
+  1848:                 <p className="text-xs text-amber-400 flex items-center gap-1.5">
+  1849:                   <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1850:                     <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126z" />
+  1851:                   </svg>
+  1852:                   ?ÑÎ°¨?ÑÌä∏Í∞Ä ?òÏ†ï?òÏóà?µÎãà?? ?Ä?????§Ïãú Í∑∏Î¶¨Í∏∞Î? ?åÎü¨ ?¥Î?ÏßÄÎ•?Í∞±Ïã†?òÏÑ∏??
+  1853:                 </p>
+  1854:               )}
+  1855:               <div className="flex gap-2 justify-end">
+  1856:                 <button onClick={() => { setPromptVal(scene.prompt || ''); setPromptDirty(false); setShowPrompt(false) }}
+  1857:                   className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-500 hover:text-gray-300">
+  1858:                   Ï∑®ÏÜå
+  1859:                 </button>
+  1860:                 <button onClick={handleSavePrompt}
+  1861:                   className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white">
+  1862:                   ?Ä??                </button>
+  1863:               </div>
+  1864:             </div>
+  1865:           )}
+  1866:         </div>
+  1867: 
+  1868:         {/* Í∞úÎ≥Ñ ?ùÏÑ±/?¨ÏÉù??Î≤ÑÌäº */}
+  1869:         {!showPrompt && (
+  1870:           <div className="mt-auto flex items-center justify-between gap-2">
+  1871:             {hasImage && (
+  1872:               <button onClick={handleDownload}
+  1873:                 className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors flex-shrink-0">
+  1874:                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+  1875:                   <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+  1876:                 </svg>
+  1877:                 ?§Ïö¥Î°úÎìú
+  1878:               </button>
+  1879:             )}
+  1880:             <div className="ml-auto flex items-center gap-2">
+  1881:               {/* Í≥†ÌôîÏß?2K) ?ùÏÑ± Î≤ÑÌäº */}
+  1882:               {hasImage && !isGenerating && (
+  1883:                 <button onClick={onGenerateHD}
+  1884:                   className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl font-medium bg-amber-900/30 border border-amber-700/50 text-amber-400 hover:bg-amber-900/50 transition-colors">
+  1885:                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+  1886:                   2K Í≥†ÌôîÏß?                </button>
+  1887:               )}
+  1888:               <button onClick={onGenerate} disabled={isGenerating}
+  1889:                 className={`flex items-center gap-1.5 text-xs px-4 py-2 rounded-xl font-medium transition-all
+  1890:                   ${isGenerating
+  1891:                     ? 'bg-gray-800 text-gray-600 border border-gray-700 cursor-not-allowed'
+  1892:                     : hasImage
+  1893:                       ? 'bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200'
+  1894:                       : 'bg-brand-600 hover:bg-brand-500 text-white shadow-md shadow-brand-600/20'
+  1895:                   }`}>
+  1896:                 {isGenerating ? (
+  1897:                   <><svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>?ùÏÑ± Ï§?/>
+  1898:                 ) : hasImage ? '?§Ïãú Í∑∏Î¶¨Í∏? : '?¥Î?ÏßÄ ?ùÏÑ±'}
+  1899:               </button>
+  1900:             </div>
+  1901:           </div>
+  1902:         )}
+  1903:       </div>
+  1904:     </div>
+  1905:   )
+  1906: }
+  1907: 
+  1908: // ?Ä?Ä?Ä Î©îÏù∏ Step 5 Ïª¥Ìè¨?åÌä∏ ?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä
+  1909: export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
+  1910:   // render-time sanitize: ÎßàÏù¥Í∑∏Î†à?¥ÏÖò ÎØ∏ÏôÑÎ£å¬∑AI Ï∂úÎ†• ?§Î•ò ?±ÏúºÎ°?Î∞úÏÉù?????àÎäî
+  1911:   // Íµ¨Ï°∞??Í≤∞Ìï®??Ï°∞Ïö©???ïÏ†ú?????åÎçîÎßÅÏóê ?¨Ïö©. ?êÎ≥∏ data??Î≥ÄÍ≤ΩÌïòÏßÄ ?äÏùå.
+  1912:   const projectData  = validateProjectData(data)
+  1913:   const scenes       = projectData.scenes || []
+  1914:   const [generatingIds, setGeneratingIds] = useState(new Set())
+  1915:   const [showCharModal, setShowCharModal] = useState(false)
+  1916:   const [isQueueRunning, setIsQueueRunning] = useState(false)
+  1917:   const shouldStopRef = useRef(false)
+  1918:   const initialContextRefreshRef = useRef(false)
+  1919:   const [showExport, setShowExport]       = useState(false)
+  1920:   const [exportMsg,  setExportMsg]        = useState(null)
+  1921:   const loadFileRef = useRef(null)
+  1922: 
+  1923:   const generatedCount = scenes.filter(s => s.generatedImage).length
+  1924: 
+  1925:   // ?ÑÎ°¨?ÑÌä∏ Ï¥àÍ∏∞??(ÎßàÏö¥????promptÍ∞Ä ?ÜÎäî ?•Î©¥???êÎèô ?ùÏÑ±)
+  1926:   useEffect(() => {
+  1927:     const needsInit = scenes.some(s => !s.prompt || !s.render_state)
+  1928:     if (!needsInit) return
+  1929:     onChange(prev => recomputeProjectRenderStates({
+  1930:       ...prev,
+  1931:       scenes: prev.scenes.map(s => ({
+  1932:         imageStatus: 'idle',
+  1933:         imageError: null,
+  1934:         generatedImage: null,
+  1935:         ...s,
+  1936:         prompt: s.prompt || buildSceneImagePrompt(s, prev),
+  1937:       }))
+  1938:     }))
+  1939:   }, []) // eslint-disable-line
+  1940: 
+  1941:   // ???ÖÎç∞?¥Ìä∏ (?®Ïàò???ÖÎç∞?¥Ìä∏Î°?stale closure Î∞©Ï?)
+  1942:   const updateScene = useCallback((id, updates) => {
+  1943:     onChange(prev => recomputeProjectRenderStates({
+  1944:       ...prev,
+  1945:       scenes: prev.scenes.map(s => s.id === id ? { ...s, ...updates } : s),
+  1946:     }))
+  1947:   }, [onChange])
+  1948: 
+  1949:   const refreshSceneContext = useCallback(async (sceneId) => {
+  1950:     if (!apiKey) return null
+  1951:     const scene = projectData.scenes?.find(s => s.id === sceneId)
+  1952:     if (!scene || !scene.text) return scene || null
+  1953: 
+  1954:     const normalizedProject = recomputeProjectRenderStates(projectData)
+  1955:     const normalizedScene = normalizedProject.scenes?.find((entry) => entry.id === sceneId) || scene
+  1956:     updateScene(sceneId, {
+  1957:       prompt: buildSceneImagePrompt(normalizedScene, normalizedProject),
+  1958:       sceneContextNeedsRefresh: normalizedScene.sceneContextNeedsRefresh,
+  1959:       characterPromptNeedsRefresh: false,
+  1960:     })
+  1961:     return normalizedScene
+  1962: 
+  1963:     const sceneIndex = projectData.scenes?.findIndex(s => s.id === sceneId) ?? -1
+  1964:     const sceneContext = {
+  1965:       previousScene: sceneIndex > 0 ? projectData.scenes?.[sceneIndex - 1] : null,
+  1966:       nextScene: sceneIndex >= 0 ? projectData.scenes?.[sceneIndex + 1] : null,
+  1967:     }
+  1968: 
+  1969:     const contextPrompt = buildSceneContextRefreshPrompt(scene, projectData, sceneContext)
+  1970:     const rawContext = await generateText({ prompt: contextPrompt, apiKey, maxOutputTokens: 3072 })
+  1971:     const parsed = parseSceneContextRefreshResponse(rawContext)
+  1972:     const refreshedScene = buildRefreshedSceneState(scene, parsed, projectData)
+  1973: 
+  1974:     updateScene(sceneId, {
+  1975:       summary: refreshedScene.summary,
+  1976:       characters: refreshedScene.characters,
+  1977:       setting: refreshedScene.setting,
+  1978:       weatherCondition: refreshedScene.weatherCondition,
+  1979:       spatialGroupId: refreshedScene.spatialGroupId,
+  1980:       spatialRole: refreshedScene.spatialRole,
+  1981:       spatialContinuity: refreshedScene.spatialContinuity,
+  1982:       focusCharacters: refreshedScene.focusCharacters,
+  1983:       supportingCharacters: refreshedScene.supportingCharacters,
+  1984:       offscreenCharacters: refreshedScene.offscreenCharacters,
+  1985:       backgroundPresence: refreshedScene.backgroundPresence,
+  1986:       wardrobeContinuity: refreshedScene.wardrobeContinuity,
+  1987:       shotRefinement: refreshedScene.shotRefinement,
+  1988:       timeOfDay: refreshedScene.timeOfDay,
+  1989:       visualPromptSeed: refreshedScene.visualPromptSeed,
+  1990:       prompt: buildSceneImagePrompt(refreshedScene, projectData),
+  1991:       sceneContextNeedsRefresh: false,
+  1992:       characterPromptNeedsRefresh: refreshedScene.characterPromptNeedsRefresh,
+  1993:     })
+  1994: 
+  1995:     return refreshedScene
+  1996:   }, [apiKey, data, updateScene])
+  1997: 
+  1998:   // ?®Ïùº ?•Î©¥ ?ùÏÑ±
+  1999:   useEffect(() => {
+  2000:     return
+  2001:     if (!apiKey || initialContextRefreshRef.current) return
+  2002:     const targets = (data.scenes || []).filter(s =>
+  2003:       s.text && (
+  2004:         s.sceneContextNeedsRefresh ||
+  2005:         !s.visualPromptSeed ||
+  2006:         !s.setting ||
+  2007:         !s.timeOfDay ||
+  2008:         !Array.isArray(s.focusCharacters) ||
+  2009:         !Array.isArray(s.supportingCharacters) ||
+  2010:         !Array.isArray(s.offscreenCharacters) ||
+  2011:         !s.backgroundPresence ||
+  2012:         !s.shotRefinement
+  2013:       )
+  2014:     )
+  2015:     initialContextRefreshRef.current = true
+  2016:     if (targets.length === 0) return
+  2017: 
+  2018:     let cancelled = false
+  2019:     ;(async () => {
+  2020:       for (const scene of targets) {
+  2021:         if (cancelled) break
+  2022:         try {
+  2023:           await refreshSceneContext(scene.id)
+  2024:         } catch (e) {
+  2025:           console.warn(`[Scene ${scene.id?.slice?.(-6) || 'unknown'}] initial scene context refresh failed:`, e.message)
+  2026:         }
+  2027:       }
+  2028:     })()
+  2029: 
+  2030:     return () => { cancelled = true }
+  2031:   }, [apiKey, data.scenes, refreshSceneContext])
+  2032: 
+  2033:   const generateOne = useCallback(async (sceneId, mode = 'full') => {
+  2034:     if (!apiKey) return
+  2035:     const scene = projectData.scenes?.find(s => s.id === sceneId)
+  2036:     if (!scene) return
+  2037:     const sceneIndex = projectData.scenes?.findIndex(s => s.id === sceneId) ?? -1
+  2038:     const sceneContext = {
+  2039:       previousScene: sceneIndex > 0 ? projectData.scenes?.[sceneIndex - 1] : null,
+  2040:       nextScene: sceneIndex >= 0 ? projectData.scenes?.[sceneIndex + 1] : null,
+  2041:     }
+  2042: 
+  2043:     setGeneratingIds(prev => new Set([...prev, sceneId]))
+  2044:     updateScene(sceneId, { imageStatus: 'generating', imageError: null })
+  2045: 
+  2046:     try {
+  2047:       // ?àÏ†ÑÎß? visualPromptSeed ?ÜÏúºÎ©?AIÎ°?Ï¶âÏÑù ?ùÏÑ±
+  2048:       const normalizedProject = recomputeProjectRenderStates(projectData)
+  2049:       const normalizedScene = normalizedProject.scenes?.find((entry) => entry.id === sceneId) || scene
+  2050:       const normalizedIndex = normalizedProject.scenes?.findIndex((entry) => entry.id === sceneId) ?? sceneIndex
+  2051:       const normalizedContext = {
+  2052:         previousScene: normalizedIndex > 0 ? normalizedProject.scenes?.[normalizedIndex - 1] : null,
+  2053:         nextScene: normalizedIndex >= 0 ? normalizedProject.scenes?.[normalizedIndex + 1] : null,
+  2054:       }
+  2055:       const authoritativePrompt = normalizedScene.promptUserEdited && normalizedScene.prompt
+  2056:         ? normalizedScene.prompt
+  2057:         : buildSceneImagePrompt(normalizedScene, normalizedProject, mode, normalizedContext)
+  2058:       const resolvedScene = { ...normalizedScene, prompt: authoritativePrompt }
+  2059:       const authoritativeApiPrompt = buildApiPrompt(resolvedScene, normalizedProject, mode, normalizedContext)
+  2060:       const { images: authoritativeRefImages, type: authoritativeRefType } = collectRefImages(resolvedScene, normalizedProject)
+  2061: 
+  2062:       console.log(
+  2063:         `[Scene ${scene.id.slice(-6)}] Ôßè‚ë§Î±? ${mode} | ??ñÍΩ¶Ôß?®Æ??? [${(resolvedScene.characters || []).join(', ')}] | seed: "${resolvedScene.visualPromptSeed?.slice(0, 80) || '(??ÅÏì¨)'}"\n` +
+  2064:         `Ôß°Î™Ñ????Ä?Ôßû¬Ä: ${authoritativeRefImages.length}Â™?(${authoritativeRefType})\n\n???? API ?Íæ©ÎÑö ?Íæ®Ôºº?Íæ™ÎìÉ ????\n${authoritativeApiPrompt}\n????????????????????????????????????`
+  2065:       )
+  2066: 
+  2067:       updateScene(sceneId, {
+  2068:         prompt: authoritativePrompt,
+  2069:         sceneContextNeedsRefresh: resolvedScene.sceneContextNeedsRefresh,
+  2070:         characterPromptNeedsRefresh: false,
+  2071:       })
+  2072: 
+  2073:       const authoritativeImageUrl = await generateImage({
+  2074:         prompt: authoritativeApiPrompt,
+  2075:         apiKey,
+  2076:         referenceImages: authoritativeRefImages,
+  2077:         mode,
+  2078:       })
+  2079: 
+  2080:       updateScene(sceneId, {
+  2081:         generatedImage: authoritativeImageUrl,
+  2082:         imageStatus: 'done',
+  2083:         imageMode: mode,
+  2084:         prompt: authoritativePrompt,
+  2085:         sceneContextNeedsRefresh: resolvedScene.sceneContextNeedsRefresh,
+  2086:         characterPromptNeedsRefresh: false,
+  2087:       })
+  2088: 
+  2089:       return
+  2090: 
+  2091:       let currentScene = scene
+  2092:       const shouldRefreshSceneContext = !!scene.text && (
+  2093:         scene.sceneContextNeedsRefresh ||
+  2094:         !scene.visualPromptSeed ||
+  2095:         !scene.setting ||
+  2096:         !scene.timeOfDay ||
+  2097:         !Array.isArray(scene.focusCharacters) ||
+  2098:         !Array.isArray(scene.supportingCharacters) ||
+  2099:         !Array.isArray(scene.offscreenCharacters) ||
+  2100:         !scene.backgroundPresence ||
+  2101:         !scene.shotRefinement
+  2102:       )
+  2103:       if (shouldRefreshSceneContext) {
+  2104:         try {
+  2105:           const contextPrompt = buildSceneContextRefreshPrompt(scene, projectData, sceneContext)
+  2106:           const rawContext = await generateText({ prompt: contextPrompt, apiKey, maxOutputTokens: 3072 })
+  2107:           {
+  2108:             const parsed = parseSceneContextRefreshResponse(rawContext)
+  2109:             const newSeed = hasUsablePromptSeed(parsed.visual_prompt_seed) ? parsed.visual_prompt_seed.trim() : scene.visualPromptSeed || ''
+  2110:             const refreshedScene = buildRefreshedSceneState(scene, parsed, projectData)
+  2111:             const rebuiltPrompt = buildSceneImagePrompt(refreshedScene, projectData, mode)
+  2112:             updateScene(sceneId, {
+  2113:               summary: refreshedScene.summary,
+  2114:               characters: refreshedScene.characters,
+  2115:               setting: refreshedScene.setting,
+  2116:               weatherCondition: refreshedScene.weatherCondition,
+  2117:               spatialGroupId: refreshedScene.spatialGroupId,
+  2118:               spatialRole: refreshedScene.spatialRole,
+  2119:               spatialContinuity: refreshedScene.spatialContinuity,
+  2120:               focusCharacters: refreshedScene.focusCharacters,
+  2121:               supportingCharacters: refreshedScene.supportingCharacters,
+  2122:               offscreenCharacters: refreshedScene.offscreenCharacters,
+  2123:               backgroundPresence: refreshedScene.backgroundPresence,
+  2124:               wardrobeContinuity: refreshedScene.wardrobeContinuity,
+  2125:               shotRefinement: refreshedScene.shotRefinement,
+  2126:               timeOfDay: refreshedScene.timeOfDay,
+  2127:               visualPromptSeed: refreshedScene.visualPromptSeed,
+  2128:               prompt: rebuiltPrompt,
+  2129:               sceneContextNeedsRefresh: false,
+  2130:               characterPromptNeedsRefresh: refreshedScene.characterPromptNeedsRefresh,
+  2131:             })
+  2132:             currentScene = { ...refreshedScene, prompt: rebuiltPrompt }
+  2133:             console.log(`[Scene ${scene.id.slice(-6)}] Scene Description Ï¶âÏÑù ?ùÏÑ±: "${newSeed?.slice(0, 80)}"`)
+  2134:           }
+  2135:         } catch (e) {
+  2136:           console.warn(`[Scene ${scene.id.slice(-6)}] Scene Description ?ùÏÑ± ?§Ìå®:`, e.message)
+  2137:         }
+  2138:       }
+  2139: 
+  2140:       if (!!currentScene.text && (currentScene.characterPromptNeedsRefresh || !hasUsablePromptSeed(currentScene.visualPromptSeed))) {
+  2141:         try {
+  2142:           const seedPrompt = (currentScene.characters || []).length === 0
+  2143:             ? buildNonCharacterSceneDescriptionPrompt(currentScene, projectData, sceneContext)
+  2144:             : buildSceneDescriptionPrompt(currentScene, projectData, sceneContext)
+  2145:           const seedResult = await generateStructuredText({
+  2146:             prompt: seedPrompt, apiKey,
+  2147:             schema: SCENE_DESCRIPTION_REFRESH_SCHEMA,
+  2148:             maxOutputTokens: 1536, thinkingBudget: 0,
+  2149:           })
+  2150:           const fallbackSeed = seedResult?.visual_prompt_seed || ''
+  2151:           if (fallbackSeed) {
+  2152:             const refreshedScene = {
+  2153:               ...currentScene,
+  2154:               visualPromptSeed: fallbackSeed,
+  2155:               camera_directive: (seedResult?.camera_directive && typeof seedResult.camera_directive === 'object')
+  2156:                 ? seedResult.camera_directive
+  2157:                 : (currentScene.camera_directive || null),
+  2158:               physical_interactions: Array.isArray(seedResult?.physical_interactions)
+  2159:                 ? seedResult.physical_interactions
+  2160:                 : (currentScene.physical_interactions || []),
+  2161:               characterPromptNeedsRefresh: false,
+  2162:             }
+  2163:             const rebuiltPrompt = buildSceneImagePrompt(refreshedScene, projectData, mode)
+  2164:             updateScene(sceneId, {
+  2165:               visualPromptSeed: fallbackSeed,
+  2166:               camera_directive: refreshedScene.camera_directive,
+  2167:               physical_interactions: refreshedScene.physical_interactions,
+  2168:               prompt: rebuiltPrompt,
+  2169:               characterPromptNeedsRefresh: false,
+  2170:             })
+  2171:             currentScene = { ...refreshedScene, prompt: rebuiltPrompt }
+  2172:             console.log(`[Scene ${scene.id.slice(-6)}] Scene Description fallback ?ùÏÑ±: "${fallbackSeed?.slice(0, 80)}"`)
+  2173:           }
+  2174:         } catch (e) {
+  2175:           console.warn(`[Scene ${scene.id.slice(-6)}] Scene Description fallback ?§Ìå®:`, e.message)
+  2176:         }
+  2177:       }
+  2178: 
+  2179:       // API ?ÑÏÜ°???ÑÎ°¨?ÑÌä∏: scene.prompt Í∏∞Î∞ò + ?úÏÑ± Ï∫êÎ¶≠?∞Î°ú CHARACTER Î∏îÎ°ù ?¨Íµ¨??      // (scene.promptÍ∞Ä ?ÜÏúºÎ©?buildSceneImagePromptÎ°?Ï¥àÍ∏∞ ?ùÏÑ±)
+  2180:       if (!!scene.text && scene.characterPromptNeedsRefresh && !shouldRefreshSceneContext) {
+  2181:         try {
+  2182:           const seedPrompt = (scene.characters || []).length === 0
+  2183:             ? buildNonCharacterSceneDescriptionPrompt(scene, projectData, sceneContext)
+  2184:             : buildSceneDescriptionPrompt(scene, projectData, sceneContext)
+  2185:           const seedResult = await generateStructuredText({
+  2186:             prompt: seedPrompt, apiKey,
+  2187:             schema: SCENE_DESCRIPTION_REFRESH_SCHEMA,
+  2188:             maxOutputTokens: 1536, thinkingBudget: 0,
+  2189:           })
+  2190:           const newSeed = seedResult?.visual_prompt_seed || ''
+  2191:           if (newSeed) {
+  2192:             const refreshedScene = {
+  2193:               ...scene,
+  2194:               visualPromptSeed: newSeed,
+  2195:               camera_directive: (seedResult?.camera_directive && typeof seedResult.camera_directive === 'object')
+  2196:                 ? seedResult.camera_directive
+  2197:                 : (scene.camera_directive || null),
+  2198:               physical_interactions: Array.isArray(seedResult?.physical_interactions)
+  2199:                 ? seedResult.physical_interactions
+  2200:                 : (scene.physical_interactions || []),
+  2201:               characterPromptNeedsRefresh: false,
+  2202:             }
+  2203:             const rebuiltPrompt = buildSceneImagePrompt(refreshedScene, projectData, mode)
+  2204:             updateScene(sceneId, {
+  2205:               visualPromptSeed: newSeed,
+  2206:               camera_directive: refreshedScene.camera_directive,
+  2207:               physical_interactions: refreshedScene.physical_interactions,
+  2208:               prompt: rebuiltPrompt,
+  2209:               characterPromptNeedsRefresh: false,
+  2210:             })
+  2211:             currentScene = { ...refreshedScene, prompt: rebuiltPrompt }
+  2212:           }
+  2213:         } catch (e) {
+  2214:           console.warn(`[Scene ${scene.id.slice(-6)}] scene description refresh failed:`, e.message)
+  2215:         }
+  2216:       }
+  2217: 
+  2218:       const apiPrompt = buildApiPrompt(currentScene, projectData, mode, sceneContext)
+  2219: 
+  2220:       // Ï∞∏Ï°∞ ?¥Î?ÏßÄ: ?úÏÑ± Ï∫êÎ¶≠??scene.characters)?êÏÑúÎß??òÏßë
+  2221:       const { images: refImages, type: refType } = collectRefImages(currentScene, projectData)
+  2222: 
+  2223:       console.log(
+  2224:         `[Scene ${scene.id.slice(-6)}] Î™®Îìú: ${mode} | ?úÏÑ±Ï∫êÎ¶≠?? [${(currentScene.characters || []).join(', ')}] | seed: "${currentScene.visualPromptSeed?.slice(0, 80) || '(?ÜÏùå)'}"\n` +
+  2225:         `Ï∞∏Ï°∞ ?¥Î?ÏßÄ: ${refImages.length}Í∞?(${refType})\n\n?Ä?Ä API ?ÑÏÜ° ?ÑÎ°¨?ÑÌä∏ ?Ä?Ä\n${apiPrompt}\n?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä?Ä`
+  2226:       )
+  2227:       const imageUrl = await generateImage({ prompt: apiPrompt, apiKey, referenceImages: refImages, mode })
+  2228: 
+  2229:       // scene.promptÍ∞Ä ?ÜÏóà??Í≤ΩÏö∞?êÎßå Ï¥àÍ∏∞ ?ÑÎ°¨?ÑÌä∏ ?Ä??(?¨Ïö©???∏ÏßëÎ≥?Î≥¥Ï°¥)
+  2230:       const rebuiltPrompt = currentScene.prompt || buildSceneImagePrompt(currentScene, projectData, mode)
+  2231:       updateScene(sceneId, {
+  2232:         generatedImage: imageUrl,
+  2233:         imageStatus: 'done',
+  2234:         imageMode: mode,
+  2235:         prompt: rebuiltPrompt,
+  2236:         sceneContextNeedsRefresh: false,
+  2237:         characterPromptNeedsRefresh: false,
+  2238:       })
+  2239:     } catch (e) {
+  2240:       updateScene(sceneId, { imageStatus: 'error', imageError: e.message })
+  2241:     } finally {
+  2242:       setGeneratingIds(prev => { const s = new Set(prev); s.delete(sceneId); return s })
+  2243:     }
+  2244:   }, [apiKey, data, updateScene])
+  2245: 
+  2246:   // ?ÑÏ≤¥ ???ùÏÑ±
+  2247:   const generateAll = async (mode = 'full', scope = 'pending') => {
+  2248:     if (!apiKey || isQueueRunning) return
+  2249:     shouldStopRef.current = false
+  2250:     setIsQueueRunning(true)
+  2251: 
+  2252:     const pending = scope === 'all'
+  2253:       ? (data.scenes || [])
+  2254:       : (data.scenes || []).filter(s => !s.generatedImage)
+  2255:     const CONCURRENCY = 3
+  2256: 
+  2257:     for (let i = 0; i < pending.length; i += CONCURRENCY) {
+  2258:       if (shouldStopRef.current) break
+  2259:       const batch = pending.slice(i, i + CONCURRENCY)
+  2260:       await Promise.all(batch.map(s => generateOne(s.id, mode)))
+  2261:     }
+  2262:     setIsQueueRunning(false)
+  2263:   }
+  2264: 
+  2265:   const stopQueue = () => { shouldStopRef.current = true; setIsQueueRunning(false) }
+  2266: 
+  2267:   // ?•Î©¥ ??†ú
+  2268:   const deleteScene = useCallback((sceneId) => {
+  2269:     onChange(prev => recomputeProjectRenderStates({
+  2270:       ...prev,
+  2271:       scenes: prev.scenes.filter(s => s.id !== sceneId),
+  2272:     }))
+  2273:   }, [onChange])
+  2274: 
+  2275:   // ?•Î©¥ Î∂ÑÌï† (sceneId???ÄÎ≥∏ÏùÑ firstText/secondText ???•Î©¥?ºÎ°ú Î∂ÑÎ¶¨)
+  2276:   const splitScene = useCallback((sceneId, firstText, secondText) => {
+  2277:     onChange(prev => {
+  2278:       const idx = prev.scenes.findIndex(s => s.id === sceneId)
+  2279:       if (idx === -1) return prev
+  2280:       const orig = prev.scenes[idx]
+  2281:       const updatedOrig = {
+  2282:         ...orig,
+  2283:         text: firstText,
+  2284:         summary: '',
+  2285:         setting: '',
+  2286:         weatherCondition: '',
+  2287:         spatialGroupId: '',
+  2288:         spatialRole: '',
+  2289:         spatialContinuity: '',
+  2290:         focusCharacters: [],
+  2291:         supportingCharacters: [],
+  2292:         offscreenCharacters: [],
+  2293:         backgroundPresence: '',
+  2294:         wardrobeContinuity: '',
+  2295:         shotRefinement: '',
+  2296:         timeOfDay: '',
+  2297:         visualPromptSeed: '',   // Î∂ÑÌï† ??firstText Í∏∞Ï??ºÎ°ú ?¨ÏÉù??        textModified: !!orig.generatedImage,
+  2298:         sceneContextNeedsRefresh: true,
+  2299:         characterPromptNeedsRefresh: false,
+  2300:         promptUserEdited: false,
+  2301:         prompt: buildSceneImagePrompt({ ...orig, text: firstText, visualPromptSeed: '' }, prev),
+  2302:       }
+  2303:       const newScene = {
+  2304:         id: `scene_${Date.now()}`,
+  2305:         text: secondText,
+  2306:         summary: 'Î∂ÑÌï†???•Î©¥',
+  2307:         characters: [...(orig.characters || [])],
+  2308:         characterSelectionLocked: !!orig.characterSelectionLocked,
+  2309:         setting: '',
+  2310:         weatherCondition: '',
+  2311:         spatialGroupId: '',
+  2312:         spatialRole: '',
+  2313:         spatialContinuity: '',
+  2314:         focusCharacters: [],
+  2315:         supportingCharacters: [],
+  2316:         offscreenCharacters: [],
+  2317:         backgroundPresence: '',
+  2318:         wardrobeContinuity: '',
+  2319:         shotRefinement: '',
+  2320:         timeOfDay: '',
+  2321:         visualPromptSeed: '',
+  2322:         sceneContextNeedsRefresh: true,
+  2323:         characterPromptNeedsRefresh: false,
+  2324:         promptUserEdited: false,
+  2325:         textModified: !!orig.generatedImage,
+  2326:         backgroundId: orig.backgroundId,
+  2327:         imageStatus: 'idle',
+  2328:         imageError: null,
+  2329:         generatedImage: null,
+  2330:       }
+  2331:       newScene.prompt = buildSceneImagePrompt(newScene, prev)
+  2332:       const next = [...prev.scenes]
+  2333:       next.splice(idx, 1, updatedOrig, newScene)
+  2334:       return recomputeProjectRenderStates({ ...prev, scenes: next })
+  2335:     })
+  2336:   }, [onChange])
+  2337: 
+  2338:   // ?Ä?Ä ?ÑÎ°ú?ùÌä∏ ?Ä???Ä?Ä
+  2339:   const saveProject = () => {
+  2340:     const payload = JSON.stringify({ ...data, _savedAt: new Date().toISOString(), _version: '1.0' }, null, 2)
+  2341:     const a = document.createElement('a')
+  2342:     a.href = URL.createObjectURL(new Blob([payload], { type: 'application/json' }))
+  2343:     a.download = `storyboard_${Date.now()}.json`
+  2344:     a.click()
+  2345:   }
+  2346: 
+  2347:   // ?Ä?Ä ?ÑÎ°ú?ùÌä∏ Î∂àÎü¨?§Í∏∞ ?Ä?Ä
+  2348:   const handleLoad = (e) => {
+  2349:     const file = e.target.files[0]
+  2350:     if (!file) return
+  2351:     const reader = new FileReader()
+  2352:     reader.onload = (ev) => {
+  2353:       try {
+  2354:         const loaded = JSON.parse(ev.target.result)
+  2355:         onChange(recomputeProjectRenderStates(validateProjectData(loaded)))
+  2356:       } catch {}
+  2357:     }
+  2358:     reader.readAsText(file)
+  2359:     e.target.value = ''
+  2360:   }
+  2361: 
+  2362:   // ?Ä?Ä ZIP ?¥Î≥¥?¥Í∏∞ ?Ä?Ä
+  2363:   const exportZip = async () => {
+  2364:     const generated = scenes.filter(s => s.generatedImage)
+  2365:     if (!generated.length) { setExportMsg('?ùÏÑ±???¥Î?ÏßÄÍ∞Ä ?ÜÏäµ?àÎã§.'); return }
+  2366:     setExportMsg('ZIP ?ïÏ∂ï Ï§?..')
+  2367:     const zip = new JSZip()
+  2368:     generated.forEach((s, i) => {
+  2369:       const base64 = s.generatedImage.split(',')[1]
+  2370:       zip.file(`scene_${String(i + 1).padStart(2, '0')}.png`, base64, { base64: true })
+  2371:     })
+  2372:     const blob = await zip.generateAsync({ type: 'blob' })
+  2373:     const a = document.createElement('a')
+  2374:     a.href = URL.createObjectURL(blob)
+  2375:     a.download = `storyboard_${Date.now()}.zip`
+  2376:     a.click()
+  2377:     setExportMsg(null)
+  2378:     setShowExport(false)
+  2379:   }
+  2380: 
+  2381:   // ÏßÑÌñâÎ•?  const total = scenes.length
+  2382:   const progress = total > 0 ? (generatedCount / total) * 100 : 0
+  2383: 
+  2384:   return (
+  2385:     <div className="max-w-4xl mx-auto px-4 pb-12">
+  2386: 
+  2387:       {/* ?Ä?Ä ?ÅÎã® Ïª®Ìä∏Î°?Î∞??Ä?Ä */}
+  2388:       <div className="sticky top-[105px] z-30 mb-6 bg-gray-950/90 backdrop-blur-sm border border-gray-800 rounded-2xl p-4">
+  2389:         <div className="flex flex-wrap items-center gap-3">
+  2390: 
+  2391:           {/* ?ùÏÑ± Î≤ÑÌäº Í∑∏Î£π */}
+  2392:           <div className="flex items-center gap-2">
+  2393:             {isQueueRunning ? (
+  2394:               <button onClick={stopQueue}
+  2395:                 className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-red-900/30 border border-red-700/50 text-red-400 hover:bg-red-900/50 transition-colors">
+  2396:                 <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+  2397:                 ?ùÏÑ± Ï§ëÎã®
+  2398:               </button>
+  2399:             ) : (
+  2400:               <button onClick={() => generateAll('full', generatedCount > 0 ? 'all' : 'pending')} disabled={!apiKey || total === 0}
+  2401:                 className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-brand-600 hover:bg-brand-500 text-white shadow-md shadow-brand-600/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed">
+  2402:                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+  2403:                 {generatedCount > 0 ? '?ÑÏ≤¥ ?¥Î?ÏßÄ ?§Ïãú ?ùÏÑ±' : '?ÑÏ≤¥ ?¥Î?ÏßÄ ?ùÏÑ±'}
+  2404:               </button>
+  2405:             )}
+  2406:             <button onClick={exportZip} disabled={generatedCount === 0 || isQueueRunning}
+  2407:               className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-gray-800 border border-gray-700 text-gray-300 hover:border-gray-600 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+  2408:               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
+  2409:               ?ÑÏ≤¥ ?¥Î?ÏßÄ ?§Ïö¥Î°úÎìú
+  2410:             </button>
+  2411:           </div>
+  2412: 
+  2413:           {/* ÏßÑÌñâÎ•?*/}
+  2414:           {total > 0 && (
+  2415:             <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+  2416:               <span className="text-xs text-gray-500 whitespace-nowrap">
+  2417:                 {generatedCount}/{total} {isQueueRunning ? '?ùÏÑ± Ï§?..' : '?ÑÎ£å'}
+  2418:               </span>
+  2419:               <div className="flex-1 h-1.5 bg-gray-800 rounded-full overflow-hidden">
+  2420:                 <div className="h-full bg-brand-500 rounded-full transition-all duration-500"
+  2421:                   style={{ width: `${progress}%` }} />
+  2422:               </div>
+  2423:             </div>
+  2424:           )}
+  2425: 
+  2426:           <div className="ml-auto flex items-center gap-2">
+  2427:             {/* ?¥Î≥¥?¥Í∏∞ ?úÎ°≠?§Ïö¥ */}
+  2428:             <div className="relative">
+  2429:               <button onClick={() => setShowExport(s => !s)}
+  2430:                 className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200 transition-colors">
+  2431:                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
+  2432:                 ?¥Î≥¥?¥Í∏∞
+  2433:                 <svg className={`w-3 h-3 transition-transform ${showExport ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" /></svg>
+  2434:               </button>
+  2435:               {showExport && (
+  2436:                 <div className="absolute right-0 top-full mt-1 w-44 bg-gray-900 border border-gray-700 rounded-xl shadow-xl overflow-hidden z-50">
+  2437:                   <button onClick={() => setExportMsg('PPT ?¥Î≥¥?¥Í∏∞ Ï§ÄÎπ?Ï§ëÏûÖ?àÎã§.')}
+  2438:                     className="w-full text-left px-4 py-2.5 text-xs text-gray-500 hover:bg-gray-800 flex items-center gap-2">
+  2439:                     <span>?ìä</span> PPT <span className="ml-auto text-gray-700">Ï§ÄÎπ?Ï§?/span>
+  2440:                   </button>
+  2441:                   <button onClick={() => setExportMsg('PDF ?¥Î≥¥?¥Í∏∞ Ï§ÄÎπ?Ï§ëÏûÖ?àÎã§.')}
+  2442:                     className="w-full text-left px-4 py-2.5 text-xs text-gray-500 hover:bg-gray-800 flex items-center gap-2">
+  2443:                     <span>?ìÑ</span> PDF <span className="ml-auto text-gray-700">Ï§ÄÎπ?Ï§?/span>
+  2444:                   </button>
+  2445:                 </div>
+  2446:               )}
+  2447:             </div>
+  2448: 
+  2449:             {/* ?Ä??*/}
+  2450:             <button onClick={saveProject}
+  2451:               className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200 transition-colors">
+  2452:               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" /></svg>
+  2453:               ?Ä??            </button>
+  2454: 
+  2455:             {/* Î∂àÎü¨?§Í∏∞ */}
+  2456:             <button onClick={() => loadFileRef.current?.click()}
+  2457:               className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200 transition-colors">
+  2458:               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5L7.5 3m0 0L12 7.5M7.5 3v13.5m13.5 0L16.5 21m0 0L12 16.5m4.5 4.5V7.5" /></svg>
+  2459:               Î∂àÎü¨?§Í∏∞
+  2460:             </button>
+  2461:             <input ref={loadFileRef} type="file" accept=".json" className="hidden" onChange={handleLoad} />
+  2462:           </div>
+  2463:         </div>
+  2464: 
+  2465:         {/* Î©îÏãúÏßÄ ?†Ïä§??*/}
+  2466:         {exportMsg && (
+  2467:           <div className="mt-3 p-2.5 bg-gray-800 border border-gray-700 rounded-xl text-xs text-gray-400 flex items-center justify-between">
+  2468:             <span>{exportMsg}</span>
+  2469:             <button onClick={() => setExportMsg(null)} className="text-gray-600 hover:text-gray-400 ml-3">??/button>
+  2470:           </div>
+  2471:         )}
+  2472: 
+  2473:         {!apiKey && (
+  2474:           <div className="mt-3 p-2.5 bg-amber-900/20 border border-amber-700/40 rounded-xl text-xs text-amber-400">
+  2475:             API ?§Î? Î®ºÏ? ?§Ï†ï?¥Ï£º?∏Ïöî (?∞ÏÉÅ??Î≤ÑÌäº)
+  2476:           </div>
+  2477:         )}
+  2478:       </div>
+  2479: 
+  2480:       {/* ?Ä?Ä ?§Îçî ?Ä?Ä */}
+  2481:       <div className="mb-6">
+  2482:         <h1 className="text-2xl font-bold text-white mb-1">?§Ìäú?îÏò§</h1>
+  2483:         <p className="text-gray-500 text-sm">
+  2484:           Ï¥?{total}Í∞??•Î©¥ ¬∑ ?ùÏÑ± ?ÑÎ£å {generatedCount}Í∞?          {generatedCount < total && ` ¬∑ ÎØ∏ÏÉù??${total - generatedCount}Í∞?}
+  2485:         </p>
+  2486:       </div>
+  2487: 
+  2488:       {/* ?Ä?Ä ?•Î©¥ Ïπ¥Îìú Î¶¨Ïä§???Ä?Ä */}
+  2489:       {scenes.length === 0 ? (
+  2490:         <div className="text-center py-20 border border-dashed border-gray-800 rounded-2xl text-gray-600 text-sm">
+  2491:           <div className="text-3xl mb-3">?é¨</div>
+  2492:           <p>?•Î©¥???ÜÏäµ?àÎã§. Step 4?êÏÑú ?•Î©¥???ïÏ†ï?¥Ï£º?∏Ïöî.</p>
+  2493:           <button onClick={onPrev} className="mt-4 text-xs px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300">
+  2494:             ???ÄÎ≥??∏Ïßë?ºÎ°ú
+  2495:           </button>
+  2496:         </div>
+  2497:       ) : (
+  2498:         <div className="space-y-2">
+  2499:           {scenes.map((scene, idx) => (
+  2500:             <SceneCard
+  2501:               key={scene.id}
+  2502:               scene={scene}
+  2503:               index={idx}
+  2504:               projectData={data}
+  2505:               isGenerating={generatingIds.has(scene.id)}
+  2506:               onGenerate={() => generateOne(scene.id)}
+  2507:               onUpdate={(updates) => updateScene(scene.id, updates)}
+  2508:               onDelete={() => deleteScene(scene.id)}
+  2509:               onGenerateHD={() => generateOne(scene.id, 'hd')}
+  2510:               apiKey={apiKey}
+  2511:               onManageChars={() => setShowCharModal(true)}
+  2512:               onSplit={(first, second) => splitScene(scene.id, first, second)}
+  2513:             />
+  2514:           ))}
+  2515:         </div>
+  2516:       )}
+  2517: 
+  2518:       {/* ?Ä?Ä ?òÎã® ?§ÎπÑÍ≤åÏù¥???Ä?Ä */}
+  2519:       <div className="mt-8">
+  2520:         <button onClick={onPrev}
+  2521:           className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium text-gray-400 bg-gray-800 border border-gray-700 hover:border-gray-600 hover:text-gray-300 transition-all">
+  2522:           ???ÄÎ≥??∏Ïßë
+  2523:         </button>
+  2524:       </div>
+  2525: 
+  2526:       {/* ?úÎ°≠?§Ïö¥ Î∞îÍπ• ?¥Î¶≠ ?´Í∏∞ */}
+  2527:       {showExport && (
+  2528:         <div className="fixed inset-0 z-40" onClick={() => setShowExport(false)} />
+  2529:       )}
+  2530: 
+  2531:       {/* ?∏Î¨º Í¥ÄÎ¶?Î™®Îã¨ */}
+  2532:       {showCharModal && (
+  2533:         <CharacterManageModal
+  2534:           data={data}
+  2535:           onChange={onChange}
+  2536:           apiKey={apiKey}
+  2537:           onClose={() => setShowCharModal(false)}
+  2538:         />
+  2539:       )}
+  2540:     </div>
+  2541:   )
+  2542: }

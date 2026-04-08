@@ -1,62 +1,120 @@
-// ─── 캐릭터 전체 설명 조립 (biometric + styling 단순 결합) ───────────────────
+// ?????? 嶺?큔????熬곣뫕?????닿뎄 ?브퀗???(biometric + styling ??貫???롪퍒?ч뜮?) ??????????????????????????????????????
 /**
- * 배리언트 없는 일반 씬/캐릭터 시트용.
- * biometric_description + styling_description을 결합하여 완전한 캐릭터 묘사를 반환.
- * 구형 데이터(description 단일 필드)가 있으면 폴백으로 사용.
+ * ?꾩룄???筌뤿굝諭????⑸츎 ??怨쀫틮 ??嶺?큔??????ル콦??
+ * biometric_description + styling_description???롪퍒?ч뜮???琉우뿰 ?熬곣뫗???嶺?큔?????좉섭亦낆㏓ご??꾩룇瑗??
+ * ??뚮뿭援???⑥щ턄??description ??關逾??熬곣뫀援??띠럾? ???깅さ嶺????揶??怨쀬Ŧ ????
  */
+import {
+  getPromptRelevantPropEntries,
+  getPropFaceEntries as getResolvedPropFaceEntries,
+  getPropVisualContentEntries as getResolvedPropVisualContentEntries,
+  getResolvedCharacterPromptDescription as getResolvedCharacterStateDescription,
+} from './renderState'
+
+const NON_READABLE_VISIBLE_FACES = new Set(['away_from_camera', 'on_surface_face_down', 'edge_on'])
+
+function getSceneCharacterState(scene, char) {
+  const stateMap = scene?.render_state?.characters
+  if (!stateMap || typeof stateMap !== 'object') return null
+  return stateMap[char?.id]
+    || stateMap[char?.name]
+    || Object.values(stateMap).find((entry) => entry?.name === char?.name)
+    || null
+}
+
+function getScenePropStates(scene) {
+  const propMap = scene?.render_state?.props
+  return propMap && typeof propMap === 'object' ? Object.values(propMap) : []
+}
+
+function getResolvedCharacterPromptDescription(char, scene) {
+  const state = getSceneCharacterState(scene, char)
+  if (!state) return getFullDescription(char)
+
+  const lines = [
+    `[IDENTITY ANCHOR]: ${state.identityAnchor || char.biometric_description_en || char.description || ''}`,
+  ]
+
+  if (state.resolvedAppearanceState) {
+    lines.push(`[RESOLVED APPEARANCE STATE]: ${state.resolvedAppearanceState}`)
+  }
+
+  lines.push('[AUTHORITY RULE]: The identity anchor governs biometric identity only. Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and other mutable appearance MUST follow the resolved appearance state. If a sheet image is attached, ignore mutable styling from the sheet whenever it conflicts with the resolved appearance state.')
+  return lines.join('\n')
+}
+
+function getPropVisualContentEntries(scene, projectData) {
+  const props = projectData?.props || []
+  const propStates = getScenePropStates(scene)
+  return props
+    .map((prop) => {
+      const state = propStates.find((entry) => entry?.propId === prop.prop_id)
+      if (!state?.present || !state.visualContentKey) return null
+      return {
+        name: prop.name,
+        visualContentKey: state.visualContentKey,
+      }
+    })
+    .filter(Boolean)
+}
+
+function getPropFaceEntries(scene, projectData) {
+  const props = projectData?.props || []
+  const propStates = getScenePropStates(scene)
+  return props
+    .map((prop) => {
+      const state = propStates.find((entry) => entry?.propId === prop.prop_id)
+      if (!state?.present || !state.visibleFace) return null
+      return {
+        name: prop.name,
+        visibleFace: state.visibleFace,
+      }
+    })
+    .filter(Boolean)
+}
+
 export function getFullDescription(char) {
   const bio     = (char.biometric_description_en || '').trim()
   const styling = (char.styling_description_en   || '').trim()
   if (bio || styling) return [bio, styling].filter(Boolean).join(' ')
-  // v1.3.0 이전 구형 데이터 폴백 (단일 description 필드)
+  // v1.3.0 ??怨몄쓧 ??뚮뿭援???⑥щ턄?????揶?(??關逾?description ?熬곣뫀援?
   return (char.description || '').trim()
 }
 
-// ─── 배리언트 계층적 덮어쓰기 (Cascading Override) ──────────────────────────
+// ?????? ?꾩룄???筌뤿굝諭???ｌ뫒筌???????⑤슢??(Cascading Override) ????????????????????????????????????????????????????
 /**
- * 3단 계층 구조로 배리언트를 병합.
+ * 3????ｌ뫒筌???뚮벣??륁뿉??꾩룄???筌뤿굝諭???곌랜理묌뜮?.
  *
- * [BIOMETRIC IDENTITY]: 불변 생체 특성 앵커 (절대 변경 불가)
- * [BASE STYLING]:       기본 스타일링 (배리언트가 언급하지 않은 요소의 폴백)
- * [VARIANT OVERRIDE]:   이번 배리언트의 변경분 (부분 또는 전체)
- * [CRITICAL MERGE RULE]: 배리언트가 명시한 요소만 교체, 나머지는 BASE STYLING 유지.
- *                         참조 이미지의 의상·헤어는 텍스트 지시보다 낮은 우선순위.
+ * [BIOMETRIC IDENTITY]: ?釉띾쐞? ??諛댄뜢 ?獄??????臾?(??? ?곌떠????釉띾쐝?)
+ * [BASE STYLING]:       ?リ옇????????怨쀬땋 (?꾩룄???筌뤿굝諭쒏뤆?쎛 ?筌롫챸???? ??? ??븐슜爰?????揶?
+ * [VARIANT OVERRIDE]:   ??????꾩룄???筌뤿굝諭???곌떠??롪퍔???(?遊붋?????裕??熬곣뫕??
+ * [CRITICAL MERGE RULE]: ?꾩룄???筌뤿굝諭쒏뤆?쎛 嶺뚮ㅏ援?????븐슜爰뽫춯???흮?? ??濡?룫嶺뚯솘???BASE STYLING ???.
+ *                         嶺뚣볦굣??????嶺뚯솘?????琉얜쭜鸚???곗꽑?????⑸츩??嶺뚯솘???類ｊ텠????? ??⑥ろ맖??戮곕쭊.
  *
- * 엣지케이스 처리:
- * - 부분 변경 (선글라스 추가): BASE STYLING 의상·헤어 유지
- * - 전체 교체 (가디건→드레스): 드레스만 교체, 헤어는 BASE STYLING 유지
- * - 명시적 삭발: VARIANT OVERRIDE가 명시 → BASE STYLING 헤어 완전 교체
- * - 참조 이미지 의상 지배 방지: CRITICAL MERGE RULE에 명시적 무시 지시 포함
- */
+ * ?影???댟??怨룸츩 嶺뚳퐣瑗??
+ * - ?遊붋???곌떠???(?????源낅츩 ?怨뺣뼺?): BASE STYLING ??琉얜쭜鸚???곗꽑 ???
+ * - ?熬곣뫕????흮??(?띠럾???븐럡??沃섃뫖援???곕츩): ??類ㅼ읉???댁떳 ??흮?? ???곗꽑??BASE STYLING ???
+ * - 嶺뚮ㅏ援??????? VARIANT OVERRIDE?띠럾? 嶺뚮ㅏ援????BASE STYLING ???곗꽑 ?熬곣뫗????흮?? * - 嶺뚣볦굣??????嶺뚯솘? ??琉얜쭜 嶺뚯솘????꾩렮維?: CRITICAL MERGE RULE??嶺뚮ㅏ援?????쒕샍??嶺뚯솘??????? */
 export function buildVariantMergeBlock(biometricDescription, baseStylingDescription, variantDescription) {
   return [
     `[BIOMETRIC IDENTITY]: ${biometricDescription}`,
     `[BASE STYLING]: ${baseStylingDescription}`,
     `[VARIANT OVERRIDE]: ${variantDescription}`,
-    `[CRITICAL MERGE RULE]: The [VARIANT OVERRIDE] is a partial update. Apply it strictly for elements it explicitly mentions. [PRESERVATION RULE]: For any styling element (hair color, hairstyle, clothing item, accessory, makeup, body condition) NOT explicitly mentioned in the [VARIANT OVERRIDE], you MUST fallback to and retain the corresponding description from [BASE STYLING]. Silence in the [VARIANT OVERRIDE] means "keep as-is from BASE STYLING" — NOT "remove" or "leave undefined". Never render the character without clothing or hair unless the [VARIANT OVERRIDE] explicitly instructs complete removal. The [BIOMETRIC IDENTITY] is absolute and immutable regardless of any override. If a character reference image is provided, it governs art style only — clothing and hair in the reference image are IGNORED in favor of the text descriptions above.`,
+    `[CRITICAL MERGE RULE]: The [VARIANT OVERRIDE] is a partial update. Apply it strictly for elements it explicitly mentions. [PRESERVATION RULE]: For any styling element (hair color, hairstyle, clothing item, accessory, makeup, body condition) NOT explicitly mentioned in the [VARIANT OVERRIDE], you MUST fallback to and retain the corresponding description from [BASE STYLING]. Silence in the [VARIANT OVERRIDE] means "keep as-is from BASE STYLING" ??NOT "remove" or "leave undefined". Never render the character without clothing or hair unless the [VARIANT OVERRIDE] explicitly instructs complete removal. The [BIOMETRIC IDENTITY] is absolute and immutable regardless of any override. If a character reference image is provided, it governs art style only ??clothing and hair in the reference image are IGNORED in favor of the text descriptions above.`,
   ].join('\n')
 }
 
 /**
- * 씬 내 variant_assignments를 참조하여 캐릭터 설명을 조회.
- * - 배리언트 없음: biometric + styling 단순 결합 (getFullDescription)
- * - 배리언트 있음: 3단 계층 Cascading Override (buildVariantMergeBlock)
- * scene이 null이거나 배리언트 미지정이면 getFullDescription 반환.
+ * ????variant_assignments??嶺뚣볦굣???琉우뿰 嶺?큔??????닿뎄???브퀗???
+ * - ?꾩룄???筌뤿굝諭???怨몃쾳: biometric + styling ??貫???롪퍒?ч뜮? (getFullDescription)
+ * - ?꾩룄???筌뤿굝諭????깅쾳: 3????ｌ뫒筌?Cascading Override (buildVariantMergeBlock)
+ * scene??null???㏉깴???꾩룄???筌뤿굝諭?亦껋꼶梨??筌먦끉逾좂춯?getFullDescription ?꾩룇瑗??
  */
 export function resolveCharacterForPrompt(char, scene) {
-  const assignments = (scene && scene.variant_assignments) || {}
-  const variantId = assignments[char.id] || assignments[char.name]
-  if (!variantId) return getFullDescription(char)
-  const variant = (char.variants || []).find(v => v.variant_id === variantId)
-  if (!variant || !variant.description_en) return getFullDescription(char)
-  return buildVariantMergeBlock(
-    char.biometric_description_en || char.description || '',
-    char.styling_description_en   || '',
-    variant.description_en,
-  )
+  return getResolvedCharacterStateDescription(char, scene)
 }
 
-// ─── SceneRenderingSchema → 이미지 프롬프트 조립기 ────────────────────────────
+// ?????? SceneRenderingSchema ??????嶺뚯솘? ?熬곣뫅??熬곥굥諭??브퀗??寃쎈Ь?????????????????????????????????????????????????????????
 
 const SHOT_SIZE_LABELS = {
   extreme_close_up:  'Extreme close-up shot',
@@ -75,7 +133,7 @@ const CAMERA_ANGLE_LABELS = {
 }
 
 /**
- * physical_interactions 항목 하나를 문법적으로 완전한 영어 문장으로 직조.
+ * physical_interactions ??????濡る룎????쒖굡???⑤챷紐드슖??熬곣뫗?????⑤챶????쒖굣???怨쀬Ŧ 嶺뚯쉳???
  * e.g. "A young woman, both hands gripping a folded letter, moving rapidly away from
  *       camera along the Z-axis toward her sister."
  */
@@ -88,43 +146,40 @@ function weaveInteractionSentence(item) {
 
   const clauses = [subject]
 
-  // 물리적 접촉 상태 (쉼표 종속절)
+  // ??좊닑?????얜?寃???⑤객臾?(???멥걫 ??リ턂???
   if (item.contact_points) clauses.push(item.contact_points)
 
-  // 상호작용 대상 (전치사구)
+  // ??⑤?源??얜???????(?熬곣뫚?????
   if (item.target_id && item.target_id !== 'none') {
     const connector = item.contact_points ? 'directed toward' : 'interacting with'
     clauses.push(`${connector} ${item.target_id}`)
   }
 
-  // 공간 벡터 (마지막 이동/시선 방향 — 항상 포함)
+  // ??ㅻ????뺢껴?㎬땻?(嶺뚮씭??嶺????????戮?맖 ?꾩렮維싧젆?????疫?????
   if (item.spatial_vector) clauses.push(item.spatial_vector)
 
   return clauses.join(', ') + '.'
 }
 
 /**
- * SceneRenderingSchema 기반 결정론적 프롬프트 조립기.
- * camera_directive를 최우선 접두사로 배치하고, physical_interactions를 문장으로 직조.
+ * SceneRenderingSchema ?リ옇?↑??롪퍒???곸뿉?ル‘???熬곣뫅??熬곥굥諭??브퀗??寃쎈Ь?
+ * camera_directive??嶺뚣끉裕?????얜Ŧ???餓??꾩룄?????겶? physical_interactions????쒖굣???怨쀬Ŧ 嶺뚯쉳???
  *
- * - camera_directive 없으면 기존 visualPromptSeed 폴백
- * - 두 경로 모두 없으면 null 반환
- *
- * @param {object} scene  — scene 상태 객체 (camera_directive, physical_interactions, visualPromptSeed 포함)
- * @returns {string|null} — "Scene Description" 블록 전체 문자열
- */
+ * - camera_directive ??怨몃さ嶺??リ옇???visualPromptSeed ???揶? * - ???롪퍔?δ빳?嶺뚮ㅄ維筌???怨몃さ嶺?null ?꾩룇瑗?? *
+ * @param {object} scene  ??scene ??⑤객臾??띠룇鍮섊뙼?(camera_directive, physical_interactions, visualPromptSeed ????
+ * @returns {string|null} ??"Scene Description" ??곕?餓??熬곣뫕????쒖굣??? */
 export function buildFinalImagePrompt(scene) {
   const cd = scene.camera_directive
   const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
 
-  // ── 폴백: 신규 스키마 없는 구형 씬 ─────────────────────────────────────────
+  // ???? ???揶? ??ル맪?????꾪뀞嶺????⑸츎 ??뚮뿭援?????????????????????????????????????????????????????????????????????????????????????
   if (!cd) {
     return scene.visualPromptSeed
       ? `Scene Description: ${scene.visualPromptSeed}`
       : null
   }
 
-  // ── [CAMERA] 블록 ────────────────────────────────────────────────────────
+  // ???? [CAMERA] ??곕?餓?????????????????????????????????????????????????????????????????????????????????????????????????????????????????
   const shotLabel  = SHOT_SIZE_LABELS[cd.shot_size]   || cd.shot_size   || 'Medium shot'
   const angleLabel = CAMERA_ANGLE_LABELS[cd.camera_angle] || cd.camera_angle || 'eye level'
 
@@ -134,88 +189,86 @@ export function buildFinalImagePrompt(scene) {
 
   const cameraLine = `[CAMERA] ${shotLabel}, ${angleLabel}${focusPart}.`
   const depthLine  = cd.optical_depth
-    ? `Optical depth — ${cd.optical_depth}.`
+    ? `Optical depth ??${cd.optical_depth}.`
     : null
 
   const cameraBlock = [cameraLine, depthLine].filter(Boolean).join(' ')
 
-  // ── [PHYSICAL STAGING] 블록 ──────────────────────────────────────────────
+  // ???? [PHYSICAL STAGING] ??곕?餓?????????????????????????????????????????????????????????????????????????????????????????????
   const sentences = pi.map(weaveInteractionSentence).filter(Boolean)
   const stagingBlock = sentences.length > 0
     ? `[PHYSICAL STAGING]\n${sentences.join('\n')}`
     : null
 
-  // ── 보조 seed (구형 subject/action/lighting/mood — 맥락 참조용) ─────────────
+  // ???? ?곌랜???seed (??뚮뿭援?subject/action/lighting/mood ??嶺뚮쓽?대뎅 嶺뚣볦굣??? ??????????????????????????
   const seedBlock = scene.visualPromptSeed
     ? `Scene context: ${scene.visualPromptSeed}`
     : null
 
-  // ── 조립 ─────────────────────────────────────────────────────────────────
+  // ???? ?브퀗?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
   return [cameraBlock, stagingBlock, seedBlock].filter(Boolean).join('\n\n')
 }
 
-// ─── Issue 1: Prop Visual Content Identity Lock ───────────────────────────────
+// ?????? Issue 1: Prop Visual Content Identity Lock ??????????????????????????????????????????????????????????????
 /**
- * 씬에 등장하는 소품 중 visual_content가 설정된 것들의 내용물을 고정 주입.
- * 씬 레벨 override(prop_visual_content_overrides)가 기본값보다 우선.
+ * ?????繹먮냱???濡ル츎 ??怨? 繞?visual_content?띠럾? ???깆젧???롪퍒?볢キ????怨몃뮔??좊닔????μ쪠???낅슣???
+ * ?????뉖낵 override(prop_visual_content_overrides)?띠럾? ?リ옇???泥롨첋?멸텠????⑥ろ맖.
  *
- * visual_content가 빈 문자열인 소품은 포함하지 않음:
- * → AI가 내용물을 임의로 추측하지 않도록 프롬프트에서 침묵 처리
- *   (Visual Content Fallback: 빈 문자열 = "외형만 묘사, 내용물 추측 금지")
+ * visual_content?띠럾? ????쒖굣???怨몃데 ??怨??? ?????? ???곷쾳:
+ * ??AI?띠럾? ??怨몃뮔??좊닔???熬곣뫗踰ε슖??怨뺣뾼???? ???낆┣???熬곣뫅??熬곥굥諭??????곸굹維??嶺뚳퐣瑗?? *   (Visual Content Fallback: ????쒖굣???= "?筌뤿굞援①춯???좉섭亦? ??怨몃뮔???怨뺣뾼???ル??")
  */
 export function buildPropVisualContentBlock(scene, projectData) {
-  const allProps    = projectData?.props || []
-  const propsInScene = scene.props_in_scene || []
-  const overrides   = scene.prop_visual_content_overrides || {}
+  const propStateMap = new Map(
+    getPromptRelevantPropEntries(scene, projectData)
+      .map((entry) => [entry.propId, entry.state])
+  )
 
-  const lines = propsInScene
-    .map(pid => allProps.find(p => p.prop_id === pid))
-    .filter(Boolean)
-    .map(p => {
-      const content = (overrides[p.prop_id] || p.visual_content || '').trim()
+  const lines = getResolvedPropVisualContentEntries(scene, projectData)
+    .map((entry) => {
+      const content = (entry.visualContentKey || '').trim()
       if (!content) return null
-      return `- ${p.name}: The content/image displayed on or within this prop is FIXED as: "${content}". Do NOT alter, reinterpret, or substitute this content regardless of scene context.`
+
+      const propState = propStateMap.get(entry.propId)
+      if (NON_READABLE_VISIBLE_FACES.has(propState?.visibleFace)) {
+        return `- ${entry.name}: The front-face content/image for this prop is FIXED as: "${content}". This canonical content remains hidden in this shot because prop-face visibility authoritatively restricts the visible side. Do NOT reveal, hint at, or leak the hidden front content when the resolved face visibility says only the back, face-down surface, or edge is visible.`
+      }
+
+      return `- ${entry.name}: The content/image displayed on or within this prop is FIXED as: "${content}". Do NOT alter, reinterpret, or substitute this content regardless of scene context.`
     })
     .filter(Boolean)
 
   if (lines.length === 0) return null
-  return `[PROP VISUAL CONTENT — IDENTITY LOCK]\n${lines.join('\n')}`
+  return `[PROP VISUAL CONTENT ??IDENTITY LOCK]\n${lines.join('\n')}`
 }
 
-// ─── Issue 2: Prop Face Visibility (Physics Constraint) ───────────────────────
+// ?????? Issue 2: Prop Face Visibility (Physics Constraint) ??????????????????????????????????????????????
 /**
- * physical_interactions의 prop_face 값을 기반으로 소품 면 가시성 제약을 주입.
- * target_id가 props 목록에 매칭되는 경우에만 제약 생성.
- * prop_face가 빈 문자열이거나 target_id가 소품이 아니면 무시.
+ * physical_interactions??prop_face ?띠룆????リ옇?↑??怨쀬Ŧ ??怨? 嶺??띠럾???戮?뎽 ??戮?뒎???낅슣???
+ * target_id?띠럾? props 嶺뚮ㅄ維뽨빳??嶺뚮씞?됭눧??濡ル츎 ?롪퍔?????異???戮?뒎 ??諛댁뎽.
+ * prop_face?띠럾? ????쒖굣???怨몃턄濾곌쑨?→뤃?target_id?띠럾? ??怨????熬곣뫀鍮띸춯???쒕샍??
  */
 const PROP_FACE_RULES = {
   toward_camera:       (label) => `CRITICAL: The FRONT face of "${label}" is directly facing the camera. Its contents and design are clearly and fully visible.`,
-  away_from_camera:    (label) => `CRITICAL: Only the physical blank BACK surface of "${label}" is visible to the camera. The front contents are completely hidden — do NOT render or hint at any front-face imagery.`,
+  away_from_camera:    (label) => `CRITICAL: Only the physical blank BACK surface of "${label}" is visible to the camera. The front contents are completely hidden ??do NOT render or hint at any front-face imagery.`,
   on_surface_face_up:  (label) => `"${label}" is lying flat, face-up on a surface. Its front contents are visible from above.`,
   on_surface_face_down:(label) => `"${label}" is lying face-down. Only its blank back is visible.`,
-  edge_on:             (label) => `"${label}" is seen edge-on. Only the edge/thickness is visible — neither front nor back contents are shown.`,
+  edge_on:             (label) => `"${label}" is seen edge-on. Only the edge/thickness is visible ??neither front nor back contents are shown.`,
 }
 
 export function buildPropFaceVisibilityBlock(scene, projectData) {
-  const allProps = projectData?.props || []
-  const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
-
-  const lines = pi
-    .filter(item => item.prop_face && item.target_id && item.target_id !== 'none')
-    .map(item => {
-      const rule = PROP_FACE_RULES[item.prop_face]
+  const resolvedLines = getResolvedPropFaceEntries(scene, projectData)
+    .map((entry) => {
+      const rule = PROP_FACE_RULES[entry.visibleFace]
       if (!rule) return null
-      const prop = allProps.find(p =>
-        p.prop_id === item.target_id ||
-        p.name.toLowerCase() === item.target_id.toLowerCase()
-      )
-      if (!prop) return null // 소품 목록에 없는 target_id → 적용 안 함
-      return rule(prop.name)
+      return rule(entry.name)
     })
     .filter(Boolean)
 
-  if (lines.length === 0) return null
-  return `[PROP FACE VISIBILITY — PHYSICS CONSTRAINT]\n${lines.join('\n')}`
+  if (resolvedLines.length > 0) {
+    return `[PROP FACE VISIBILITY ??PHYSICS CONSTRAINT]\n${resolvedLines.join('\n')}`
+  }
+
+  return null
 }
 
 export function buildPaletteAnchors(projectData) {
@@ -233,7 +286,7 @@ export const BLOCK_INSERT_SENTINEL = '__BLOCK_INSERT__'
 export function insertPromptBlocks(basePrompt, blocks) {
   const filteredBlocks = (blocks || []).filter(Boolean)
 
-  // 센티넬 마커가 있으면 정확한 위치에 주입 (regex 취약점 완전 제거)
+  // ???몃폃??嶺뚮씭?녽뜮湲룹쾸? ???깅さ嶺??筌먐쇰꼪???熬곣뫚????낅슣???(regex ???쳛????熬곣뫗????蹂ㅽ깴)
   if (basePrompt.includes(BLOCK_INSERT_SENTINEL)) {
     if (filteredBlocks.length === 0) {
       return basePrompt.replace(`\n\n${BLOCK_INSERT_SENTINEL}`, '')
@@ -241,7 +294,7 @@ export function insertPromptBlocks(basePrompt, blocks) {
     return basePrompt.replace(BLOCK_INSERT_SENTINEL, filteredBlocks.join('\n\n'))
   }
 
-  // 센티넬 없는 구형 프롬프트(scene.prompt 저장본) 폴백: 끝에 추가
+  // ???몃폃?????⑸츎 ??뚮뿭援??熬곣뫅??熬곥굥諭?scene.prompt ???縕?? ???揶? ??諛명뱺 ?怨뺣뼺?
   if (filteredBlocks.length === 0) return basePrompt
   return `${basePrompt}\n\n${filteredBlocks.join('\n\n')}`
 }
@@ -263,20 +316,17 @@ export function composeApiPrompt(basePrompt, newCharBlock, internalBlocks) {
   return insertPromptBlocks(nextPrompt, internalBlocks)
 }
 
-// ─── Camera Override System (Multi-Plane Conflict Resolution) ─────────────────
+// ?????? Camera Override System (Multi-Plane Conflict Resolution) ??????????????????????????????????
 /**
- * 문제: camera_directive가 close-up/ECU를 지시하는데 scene description에
- *       전경(foreground) + 원경(background) 독립 피사체가 동시에 존재하면
- *       AI가 좁은 화각 안에 두 공간을 억지로 우겨넣어 공간 붕괴가 발생함.
+ * ??쒖굣?? camera_directive?띠럾? close-up/ECU??嶺뚯솘????ル┃??븐뼔??scene description?? *       ?熬곥룓??foreground) + ?????background) ???몃뎡 ??源껎뀬嶺뚳퐢?? ???덈뻣???브퀡????濡?듆
+ *       AI?띠럾? ??る궚? ??븐럩?????고뱺 ????ㅻ???????????⑤슡蹂?影??꽑 ??ㅻ????釉띾쿅??붿쾸? ?꾩룇裕뉑틦??
  *
- * 해결: multi-plane 씬이 감지되면 narrow shot을 deep-focus wide-angle shot으로
- *       강제 교체. shot label만 교체하고 angle/focus/optical_depth는 보존.
+ * ???㏉뜖: multi-plane ?????띠룆흮???濡?듆 narrow shot??deep-focus wide-angle shot??怨쀬Ŧ
+ *       ?띠룆踰????흮?? shot label嶺???흮????겶?angle/focus/optical_depth???곌랜???
  *
- * 제외:
- * - first_person_pov: 배경 피사체 포함이 의도적 선택이므로 override 금지
- * - medium_shot 이상: 충분히 넓은 화각이므로 개입 불필요
- * - camera_directive 없는 구형 씬: [CAMERA] 블록 자체가 없어 무해
- */
+ * ??戮곕뇶:
+ * - first_person_pov: ?꾩룄?쀧몭???源껎뀬嶺????????濡レ┣????ルㅎ臾??????override ?ル??
+ * - medium_shot ??怨대쭜: ?寃몃쳳????癰? ??븐럩????????띠룇裕???釉띾쐡??? * - camera_directive ???⑸츎 ??뚮뿭援??? [CAMERA] ??곕?餓?????ζ뤆?쎛 ??怨룹꽑 ??쒕샑?? */
 
 const OVERRIDE_ELIGIBLE_SHOTS = new Set(['extreme_close_up', 'close_up'])
 
@@ -286,22 +336,19 @@ const SHOT_LABEL_OVERRIDE_MAP = {
 }
 
 /**
- * Multi-plane 씬 감지: 전경과 원경에 독립 피사체가 동시에 존재하는지 판별.
- * 3개 경로 교차 확인:
- *   1. backgroundPresence — AI가 컨텍스트 리프레시 중 명시적으로 채운 배경 피사체 정보 (가장 신뢰)
- *   2. visualPromptSeed   — 공간 깊이 분리를 암시하는 키워드
- *   3. physical_interactions.spatial_vector — 피사체 간 전/후경 분리 벡터
- */
+ * Multi-plane ???띠룆흮?: ?熬곥룓????????????몃뎡 ??源껎뀬嶺뚳퐢?? ???덈뻣???브퀡????濡ル츎嶺뚯솘? ?????
+ * 3???롪퍔?δ빳???흮揶??筌먦끉逾?
+ *   1. backgroundPresence ??AI?띠럾? ???쳜????덈콦 ?洹먮뿫????곕뻣 繞?嶺뚮ㅏ援???⑤챷紐드슖?嶺?????꾩룄?쀧몭???源껎뀬嶺??筌먲퐢沅?(?띠럾?????ル뱴?
+ *   2. visualPromptSeed   ????ㅻ???濚밸Ŧ遊???釉뚯뫊?怨?ご???븐슜六??濡ル츎 ???깅쐳?? *   3. physical_interactions.spatial_vector ????源껎뀬嶺??????熬곥룓???釉뚯뫊???뺢껴?㎬땻? */
 function detectMultiPlaneScene(scene) {
-  // 1순위: backgroundPresence에 내용이 있으면 원경 독립 피사체 존재 확정
+  // 1??戮곕쭊: backgroundPresence????怨몃뮔?????깅さ嶺?????????몃뎡 ??源껎뀬嶺??브퀡????筌먦끉??
   if (scene.backgroundPresence && scene.backgroundPresence.trim()) return true
 
-  // 2순위: seed에서 배경 피사체 키워드 (단순 setting 배경 제외, 독립 피사체 한정)
+  // 2??戮곕쭊: seed??????꾩룄?쀧몭???源껎뀬嶺????깅쐳??(??貫??setting ?꾩룄?쀧몭???戮곕뇶, ???몃뎡 ??源껎뀬嶺???戮곗젧)
   const seed = (scene.visualPromptSeed || '').toLowerCase()
   if (/\b(in the (far )?background|approaching from|in the distance|from (the )?distance)\b/.test(seed)) return true
 
-  // 3순위: physical_interactions의 깊이 분리 벡터
-  const piVectors = (Array.isArray(scene.physical_interactions) ? scene.physical_interactions : [])
+  // 3??戮곕쭊: physical_interactions??濚밸Ŧ遊???釉뚯뫊???뺢껴?㎬땻?  const piVectors = (Array.isArray(scene.physical_interactions) ? scene.physical_interactions : [])
     .map(item => item.spatial_vector || '')
     .join(' ')
     .toLowerCase()
@@ -311,19 +358,19 @@ function detectMultiPlaneScene(scene) {
 }
 
 /**
- * 배경 피사체 타입 판별: named_character vs atmospheric
+ * ?꾩룄?쀧몭???源껎뀬嶺?????????? named_character vs atmospheric
  *
- * Branch A (named_character): scene.characters에 포함된 인물이 배경에 등장.
- *   → 좁은 화각을 넓혀야 스토리 포인트(인물 관계)를 보존할 수 있음.
+ * Branch A (named_character): scene.characters????????筌뤾벳???꾩룄?쀧몭???繹먮냱??
+ *   ????る궚? ??븐럩????癰??????덇퐛????????筌뤾벳???㉱?????곌랜?????????깅쾳.
  *
- * Branch B (atmospheric): 군중·사물·분위기적 배경.
- *   → 화각 유지 + shallow DoF로 전경 인물 집중.
+ * Branch B (atmospheric): ??욱ｅㅇ猷뱀???囹뷴ㅇ?り껀熬곣뫗留꾤뼨轅명???꾩룄?쀧몭?
+ *   ????븐럩????? + shallow DoF???熬곥룓???筌뤾벳?嶺뚯쉶理먨ㅇ?
  */
 function detectBackgroundSubjectType(scene) {
   const bgVectorRE = /\b(from the background|from (the )?distance|toward (the )?foreground|moving away from camera)\b/i
   const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
 
-  // physical_interactions에서 named character(unspecified_human 제외)가 배경 벡터를 가지면 → Branch A
+  // physical_interactions?????named character(unspecified_human ??戮곕뇶)?띠럾? ?꾩룄?쀧몭??뺢껴?㎬땻節뉖ご??띠럾?嶺뚯솘?嶺???Branch A
   const hasNamedInBackground = pi.some(item =>
     item.subject_id &&
     item.subject_id !== 'unspecified_human' &&
@@ -331,7 +378,7 @@ function detectBackgroundSubjectType(scene) {
   )
   if (hasNamedInBackground) return 'named_character'
 
-  // backgroundPresence가 enum 외 자유 텍스트이고 scene.characters 이름을 포함하면 → Branch A
+  // backgroundPresence?띠럾? enum ?????? ???⑸츩?筌뤾쑴逾??scene.characters ???藥???????濡?듆 ??Branch A
   const bp = (scene.backgroundPresence || '').trim()
   const anonymousEnumValues = new Set(['none', 'anonymous_sparse', 'occupied_room', 'anonymous_group', 'crowd'])
   if (bp && !anonymousEnumValues.has(bp.toLowerCase())) {
@@ -345,55 +392,47 @@ function detectBackgroundSubjectType(scene) {
 }
 
 /**
- * API 전송 직전의 조립된 프롬프트에 camera override를 적용.
- * scene.camera_directive 원본 데이터는 변경하지 않음 (저장본 보존).
+ * API ?熬곣뫖苑?嶺뚯쉳?????브퀗?????熬곣뫅??熬곥굥諭??camera override????⑤챷??
+ * scene.camera_directive ???沅???⑥щ턄??⑤베裕??곌떠??롪퍔???彛? ???곷쾳 (???縕???곌랜???.
  *
  * Branch A (named_character in background):
- *   close-up → Deep focus wide-angle shot (스토리 포인트 보존)
+ *   close-up ??Deep focus wide-angle shot (???덇퐛????????곌랜???
  *
  * Branch B (atmospheric background):
- *   화각 유지 + [DEPTH OF FIELD] shallow DoF 블록 주입
- */
+ *   ??븐럩????? + [DEPTH OF FIELD] shallow DoF ??곕?餓??낅슣??? */
 export function applyCameraOverride(prompt, scene) {
   const cd = scene.camera_directive
-  if (!cd) return prompt                                    // 구형 씬 — 패스
-  if (cd.camera_angle === 'first_person_pov') return prompt // POV — 패스
-  if (!OVERRIDE_ELIGIBLE_SHOTS.has(cd.shot_size)) return prompt // 이미 넓은 화각 — 패스
-  if (!detectMultiPlaneScene(scene)) return prompt          // single-plane — 패스
+  if (!cd) return prompt                                    // ??뚮뿭援???????貫裕?
+  if (cd.camera_angle === 'first_person_pov') return prompt // POV ????貫裕?
+  if (!OVERRIDE_ELIGIBLE_SHOTS.has(cd.shot_size)) return prompt // ???? ?癰? ??븐럩??????貫裕?
+  if (!detectMultiPlaneScene(scene)) return prompt          // single-plane ????貫裕?
 
   const subjectType = detectBackgroundSubjectType(scene)
 
   if (subjectType === 'named_character') {
-    // Branch A: 배경 인물이 named character → 화각 확대로 스토리 포인트 보존
-    let result = prompt
+    // Branch A: ?꾩룄?쀧몭??筌뤾벳??named character ????븐럩???筌??????덇퐛????????곌랜???    let result = prompt
     for (const [from, to] of Object.entries(SHOT_LABEL_OVERRIDE_MAP)) {
       if (result.includes(`[CAMERA] ${from}`)) {
         result = result.replace(`[CAMERA] ${from}`, `[CAMERA] ${to}`)
-        console.log(`[CameraOverride] Branch A: "${from}" → "${to}" | scene: ${scene.id?.slice(-6) || '?'}`)
+        console.log(`[CameraOverride] Branch A: "${from}" ??"${to}" | scene: ${scene.id?.slice(-6) || '?'}`)
         break
       }
     }
     return result
   }
 
-  // Branch B: 분위기적 배경 → 화각 유지 + shallow DoF 주입
-  const dofBlock = `[DEPTH OF FIELD] Shallow depth of field — foreground subject in razor-sharp focus, background deliberately blurred with smooth bokeh. Background presence serves as atmospheric context only and must not compete with the foreground subject for visual clarity.`
+  // Branch B: ?釉뚯뫒??꾨Ь?⑥ъ쓤 ?꾩룄?쀧몭?????븐럩????? + shallow DoF ?낅슣???  const dofBlock = `[DEPTH OF FIELD] Shallow depth of field ??foreground subject in razor-sharp focus, background deliberately blurred with smooth bokeh. Background presence serves as atmospheric context only and must not compete with the foreground subject for visual clarity.`
   console.log(`[CameraOverride] Branch B: shallow DoF injected | scene: ${scene.id?.slice(-6) || '?'}`)
   return `${prompt}\n\n${dofBlock}`
 }
 
-// ─── Controlled Text Rendering ────────────────────────────────────────────────
+// ?????? Controlled Text Rendering ????????????????????????????????????????????????????????????????????????????????????????????????
 /**
- * 텍스트가 쓰여 있는 소품(편지, 문서, 두루마리 등)을 클로즈업할 때
- * AI가 무작위 문자를 생성하는 것을 방지.
- * - UI 없이도 TEXT_BEARING_RE로 소품명을 자동 감지해 발동
- * - prop_text_anchors 값이 있으면 지정 단어만 렌더링
- * - 없으면 "판독 불가 필기체" 폴백으로 환각 차단
- *
- * 활성 조건:
- *   - camera_directive.shot_size가 close_up 또는 extreme_close_up
- *   - 소품 이름 또는 영문 설명이 TEXT_BEARING_RE 키워드에 매칭
- */
+ * ???⑸츩?筌? ??⑥レ뿰 ???덈츎 ??怨?(?筌?, ??쒖굣?? ????루춯?얜쐞?????????餓λ뜉彛??곗뵜???? * AI?띠럾? ??쒕샍?????쒖굣?袁ㅻご???諛댁뎽??濡ル츎 ?롪퍒????꾩렮維?.
+ * - UI ??怨몃턄??TEXT_BEARING_RE????怨?嶺뚮ㅏ援?????吏??띠룆흮????꾩룇裕녺뙴? * - prop_text_anchors ?띠룆??????깅さ嶺?嶺뚯솘?????貫?좂춯??????춯? * - ??怨몃さ嶺?"???利??釉띾쐝? ?熬곥룗?쏁춯? ???揶??怨쀬Ŧ ???욱뜜 嶺뚢뼰維?? *
+ * ??戮?뎽 ?브퀗?쀦뤃?
+ *   - camera_directive.shot_size?띠럾? close_up ???裕?extreme_close_up
+ *   - ??怨? ???藥????裕???⑤줎????닿뎄??TEXT_BEARING_RE ???깅쐳??戮?뱺 嶺뚮씞?됭눧? */
 export const TEXT_BEARING_RE = /\b(letter|letters|document|documents|book|books|scroll|scrolls|note|notes|notebook|notebooks|paper|papers|parchment|papyrus|manuscript|manuscripts|sign|signs|poster|posters|newspaper|newspapers|magazine|magazines|page|pages|tablet|tablets|screen|screens|bible|torah|scripture|scriptures|epistle|epistles|proclamation|proclamations|decree|decrees)\b/i
 
 export function buildTextAnchorBlock(scene, projectData) {
@@ -403,12 +442,32 @@ export function buildTextAnchorBlock(scene, projectData) {
   const eligibleShots = new Set(['close_up', 'extreme_close_up'])
   if (!eligibleShots.has(cd.shot_size)) return null
 
-  const allProps = (projectData?.props || [])
-  const propsInScene = scene.props_in_scene || []
+  const allPropEntries = getPromptRelevantPropEntries(scene, projectData)
   const propTextAnchors = scene.prop_text_anchors || {}
+  const visibleTextProps = allPropEntries
+    .filter(({ prop, state }) => {
+      const descriptor = `${prop?.name || ''} ${prop?.description_en || ''}`
+      if (!TEXT_BEARING_RE.test(descriptor)) return false
+      return !NON_READABLE_VISIBLE_FACES.has(state?.visibleFace)
+    })
+    .map(({ prop }) => prop)
 
-  // prop_orientations 제거 — 모든 소품을 front로 간주하고 TEXT_BEARING_RE 매칭만 체크
-  const textProps = propsInScene
+  if (visibleTextProps.length === 0) return null
+
+  const visibleTextLines = visibleTextProps.map((p) => {
+    const anchor = (propTextAnchors[p.prop_id] || '').trim()
+    if (anchor) {
+      return [
+        `- ${p.name}: Render ONLY these words in a single short line: "${anchor}". Use period-appropriate handwriting or letterform style matching the scene era. NO other words, no decorative borders or frames around the text area, no additional lines of text.`,
+        `  SURFACE FOCUS: The "${anchor}" text zone is rendered with razor-sharp optical precision. All adjacent written areas on the same surface ??margins, surrounding lines, other text ??are rendered with extreme shallow depth-of-field blur on the surface plane, appearing as illegible smudges. This is a lens macro effect localized to the paper/surface itself, independent of scene depth.`,
+      ].join('\n')
+    }
+    return `- ${p.name}: Any visible text on this surface must be rendered as intentionally illegible period-appropriate script. Use plausible cursive or letterform shapes without forming readable words or sentences. Maximum 1-2 short lines. No modern printed fonts.`
+  })
+
+  return `[TEXT ANCHOR ??CONTROLLED RENDERING]\nRules below override [CRITICAL RULE - NO TEXT] for the listed text-bearing props only:\n${visibleTextLines.join('\n')}`
+
+  // prop_orientations ??蹂ㅽ깴 ??嶺뚮ㅄ維獄???怨???front???띠룄?당쳥???겶?TEXT_BEARING_RE 嶺뚮씞?됭눧?곗춹?嶺뚳퐢?얍칰?  const textProps = propsInScene
     .map(pid => allProps.find(p => p.prop_id === pid))
     .filter(Boolean)
     .filter(p => TEXT_BEARING_RE.test(p.name) || TEXT_BEARING_RE.test(p.description_en || ''))
@@ -420,22 +479,21 @@ export function buildTextAnchorBlock(scene, projectData) {
     if (anchor) {
       return [
         `- ${p.name}: Render ONLY these words in a single short line: "${anchor}". Use period-appropriate handwriting or letterform style matching the scene era. NO other words, no decorative borders or frames around the text area, no additional lines of text.`,
-        `  SURFACE FOCUS: The "${anchor}" text zone is rendered with razor-sharp optical precision. All adjacent written areas on the same surface — margins, surrounding lines, other text — are rendered with extreme shallow depth-of-field blur on the surface plane, appearing as illegible smudges. This is a lens macro effect localized to the paper/surface itself, independent of scene depth.`,
+        `  SURFACE FOCUS: The "${anchor}" text zone is rendered with razor-sharp optical precision. All adjacent written areas on the same surface ??margins, surrounding lines, other text ??are rendered with extreme shallow depth-of-field blur on the surface plane, appearing as illegible smudges. This is a lens macro effect localized to the paper/surface itself, independent of scene depth.`,
       ].join('\n')
     }
     return `- ${p.name}: Any visible text on this surface must be rendered as intentionally illegible period-appropriate script. Use plausible cursive or letterform shapes without forming readable words or sentences. Maximum 1-2 short lines. No modern printed fonts.`
   })
 
-  return `[TEXT ANCHOR — CONTROLLED RENDERING]\nRules below override [CRITICAL RULE - NO TEXT] for the listed text-bearing props only:\n${lines.join('\n')}`
+  return `[TEXT ANCHOR ??CONTROLLED RENDERING]\nRules below override [CRITICAL RULE - NO TEXT] for the listed text-bearing props only:\n${lines.join('\n')}`
 }
 
-// ─── Prop Face Sanitizer ──────────────────────────────────────────────────────
+// ?????? Prop Face Sanitizer ????????????????????????????????????????????????????????????????????????????????????????????????????????????
 /**
- * physical_interactions에서 prop_face가 소품이 아닌 대상에 잘못 할당된 경우 정제.
+ * physical_interactions?????prop_face?띠럾? ??怨????熬곣뫀鍮?????⑤챶????濡?굘 ??ル봾堉???롪퍔????筌먦끉??
  *
- * 검증 방법: target_id가 projectData.props의 name 또는 prop_id와 매칭되지 않으면
- * prop_face를 빈 문자열로 초기화.
- * (prop_id 접두사 `prop_` 검사는 target_id가 name 형식이므로 사용 불가)
+ * ?롪틵?嶺??꾩렮維뽬떋? target_id?띠럾? projectData.props??name ???裕?prop_id?? 嶺뚮씞?됭눧??? ???곷さ嶺? * prop_face??????쒖굣????餓??貫?껆뵳??
+ * (prop_id ??얜Ŧ???`prop_` ?롪틵?????target_id?띠럾? name ?筌먦끇六???????????釉띾쐝?)
  */
 export function sanitizePhysicalInteractions(physicalInteractions, projectData) {
   if (!Array.isArray(physicalInteractions)) return []
@@ -451,23 +509,22 @@ export function sanitizePhysicalInteractions(physicalInteractions, projectData) 
   })
 }
 
-// ─── Confirm-Stage Structural Checker ────────────────────────────────────────
+// ?????? Confirm-Stage Structural Checker ????????????????????????????????????????????????????????????????????????????????
 /**
- * Step4 → Step5 전환 직전에 프로젝트 구조를 검사하고 경고 메시지 배열을 반환.
- * 데이터를 변경하지 않으며 렌더링을 차단하지도 않음.
- * 반환된 배열이 비어있으면 정상.
+ * Step4 ??Step5 ?熬곥굦??嶺뚯쉳?????熬곣뫁夷??釉띾콦 ??뚮벣??먮ご??롪틵????????롪퍔???嶺뚮∥???낆?? ?꾩룄?ｈ굢???꾩룇瑗??
+ * ??⑥щ턄??? ?곌떠??롪퍔???彛? ???곷さ嶺??????춯?삳궚??嶺뚢뼰維?????????곷쾳.
+ * ?꾩룇瑗????꾩룄?ｈ굢?????닷젆???깅さ嶺??筌먦끆留?
  *
- * 경고 항목 (4개 — 사용자가 실제 수정 가능한 항목만):
- * 1. 캐릭터 시트도 없고 설명 텍스트도 모두 비어있는 캐릭터
- * 2. variant_assignments가 존재하지 않는 variantId를 가리킴
- * 3. variant_assignments의 charKey가 characters에 없음
- * 4. prop_visual_content_overrides의 key가 props에 없음
+ * ?롪퍔???????(4?????????? ???깆젷 ??瑜곸젧 ?띠럾??繞③뇡?????듭춹?:
+ * 1. 嶺?큔??????ル콦?????㈑????닿뎄 ???⑸츩?筌뤾퍓利?嶺뚮ㅄ維筌????닷젆???덈츎 嶺?큔??? * 2. variant_assignments?띠럾? ?브퀡????? ???낅츎 variantId???띠럾??洹먮뿪?
+ * 3. variant_assignments??charKey?띠럾? characters????怨몃쾳
+ * 4. prop_visual_content_overrides??key?띠럾? props????怨몃쾳
  *
- * 제외된 항목 및 이유:
- * - scene.characters → characters 불일치: 관계형 호칭(언니/셀라 등)으로 인한 오판 경고 과다.
- *   aliases 없이는 구조적으로 해결 불가 — 별도 아키텍처 이슈로 분리.
- * - prop_face 잘못 할당: validateProjectData()가 render-time에 자동 sanitize.
- * - 씬에서 참조하는 소품 ID 불일치: 동일 이유로 제외.
+ * ??戮곕뇶??????????怨?:
+ * - scene.characters ??characters ?釉띾쐠??뉎럦? ??㉱??ｌ뫓???筌뤾쑬圭(?筌뤾퍓鍮?????????怨쀬Ŧ ?筌뤿굝由????덉냷 ?롪퍔?????λ닑??
+ *   aliases ??怨몃턄????뚮벣???⑤챷紐드슖????㏉뜖 ?釉띾쐝? ???곌랙?х뙴??熬곥굤????고뱱 ??怨룸????釉뚯뫊??
+ * - prop_face ??濡?굘 ??ル봾堉? validateProjectData()?띠럾? render-time?????吏?sanitize.
+ * - ?????嶺뚣볦굣???濡ル츎 ??怨? ID ?釉띾쐠??뉎럦? ???됰뎄 ??怨?????戮곕뇶.
  */
 export function validateDataStructure(projectData) {
   if (!projectData || typeof projectData !== 'object') return []
@@ -479,40 +536,40 @@ export function validateDataStructure(projectData) {
 
   const propIdSet = new Set(props.map(p => p.prop_id))
 
-  // 1. 캐릭터 시트도 없고 설명도 모두 비어있는 캐릭터
+  // 1. Character with no combined sheet and no description
   characters.forEach(c => {
     const hasSheet = !!c.combinedSheet
     const hasDesc  = (c.biometric_description_en || c.styling_description_en || c.description || '').trim()
     if (!hasSheet && !hasDesc) {
-      warnings.push(`"${c.name}"의 외형 정보가 비어 있어요. 인물관리에서 설명을 보완하거나 캐릭터 시트를 먼저 만들어 주세요.`)
+      warnings.push(`"${c.name}"???筌뤿굞援??筌먲퐢沅뽪뤆?쎛 ???닷젆????곗꽑?? ?筌뤾벳?녾슈??洹먮봾??????닿뎄???곌랜?????삵깴??嶺?큔??????ル콦???誘る닔? 嶺뚮씭??キ???낅슣?섋땻??`)
     }
   })
 
   scenes.forEach(s => {
-    const sceneLabel = s.scene_id || s.id || s.title || '(씬)'
+    const sceneLabel = s.scene_id || s.id || s.title || '(unnamed scene)'
     const assignments = s.variant_assignments || {}
 
     Object.entries(assignments).forEach(([charKey, variantId]) => {
       const char = characters.find(c => c.id === charKey || c.name === charKey)
 
-      // 3. charKey 자체가 characters에 없음
+      // 3. charKey ????ζ뤆?쎛 characters????怨몃쾳
       if (!char) {
-        warnings.push(`${sceneLabel} 장면에서 설정된 인물 "${charKey}"을 찾을 수 없어요. 인물관리에서 이름이 바뀌거나 삭제된 건 아닌지 확인해 주세요.`)
+        warnings.push(`${sceneLabel} ?縕?????????깆젧???筌뤾벳?"${charKey}"??嶺뚢돦堉??????怨룹꽑?? ?筌뤾벳?녾슈??洹먮봾??????藥???꾩룆????????????濾??熬곣뫀鍮믥춯?뼿 ?筌먦끉逾???낅슣?섋땻??`)
         return
       }
 
-      // 2. variantId가 해당 캐릭터의 variants에 없음
+      // 2. variantId?띠럾? ?????嶺?큔???⑥щ꺄 variants????怨몃쾳
       const found = (char.variants || []).some(v => v.variant_id === variantId)
       if (!found) {
-        warnings.push(`${sceneLabel} 장면에서 "${char.name}"에게 적용하려는 의상/상태 설정을 찾을 수 없어요. 인물관리에서 배리언트 목록을 확인해 주세요.`)
+        warnings.push(`${sceneLabel} ?縕??????"${char.name}"???????⑤챷???濡?졎????琉얜쭜/??⑤객臾????깆젧??嶺뚢돦堉??????怨룹꽑?? ?筌뤾벳?녾슈??洹먮봾????꾩룄???筌뤿굝諭?嶺뚮ㅄ維뽨빳???筌먦끉逾???낅슣?섋땻??`)
       }
     })
 
-    // 4. prop_visual_content_overrides의 key가 props에 없음
+    // 4. prop_visual_content_overrides??key?띠럾? props????怨몃쾳
     const overrides = s.prop_visual_content_overrides || {}
     Object.keys(overrides).forEach(pid => {
       if (!propIdSet.has(pid)) {
-        warnings.push(`${sceneLabel} 장면의 소품 내용 설정 중 연결되지 않은 항목이 있어요. 소품 이름이 변경됐거나 삭제된 건 아닌지 확인해 주세요.`)
+        warnings.push(`${sceneLabel} ?縕?????怨? ??怨몃뮔 ???깆젧 繞???⑤슡???? ??? ????????곗꽑?? ??怨? ???藥???곌떠??롪퍔?η뵳湲룹퀪?⑤벚???????濾??熬곣뫀鍮믥춯?뼿 ?筌먦끉逾???낅슣?섋땻??`)
       }
     })
   })
@@ -520,23 +577,20 @@ export function validateDataStructure(projectData) {
   return warnings
 }
 
-// ─── Project Data Validator (Render-time Sanitizer) ──────────────────────────
+// ?????? Project Data Validator (Render-time Sanitizer) ????????????????????????????????????????????????????
 /**
- * 렌더링 직전에 프로젝트 데이터의 구조적 무결성을 검증.
- * 마이그레이션 미완료나 AI 출력 오류로 발생할 수 있는 결함을 사전에 정제.
+ * ?????춯?嶺뚯쉳?????熬곣뫁夷??釉띾콦 ??⑥щ턄??⑥щ꺄 ??뚮벣?????쒕뼬??繹먮냱諭??롪틵?嶺?
+ * 嶺뚮씭??議용돥筌뤾퍔???怨력?亦껋꼶梨??쒕쇀????AI ?怨쀫츊?????댁쾼???꾩룇裕뉑틦???????덈츎 ?롪퍒?ч뇡????????筌먦끉??
  *
- * 검증 항목:
- * 1. character.biometric_description_en 누락 시 구형 description에서 이관
- * 2. prop_face가 소품이 아닌 대상에 할당된 경우 빈 문자열로 초기화
- * 3. prop.visual_content 누락 시 빈 문자열로 초기화
- * 4. scene.prop_visual_content_overrides 누락 시 빈 객체로 초기화
- */
+ * ?롪틵?嶺?????
+ * 1. character.biometric_description_en ?熬곣뫁逾?????뚮뿭援?description????????
+ * 2. prop_face?띠럾? ??怨????熬곣뫀鍮?????⑤챶????ル봾堉???롪퍔???????쒖굣????餓??貫?껆뵳?? * 3. prop.visual_content ?熬곣뫁逾???????쒖굣????餓??貫?껆뵳?? * 4. scene.prop_visual_content_overrides ?熬곣뫁逾??????띠룇鍮섊뙼?륁뿉??貫?껆뵳?? */
 export function validateProjectData(projectData) {
   if (!projectData || typeof projectData !== 'object') return projectData
 
   const characters = (projectData.characters || []).map(c => ({
     ...c,
-    // biometric 없으면 구형 description 이관, 그것도 없으면 빈 문자열
+    // Fall back to description when biometric text is missing.
     biometric_description_en: c.biometric_description_en || c.description || '',
     styling_description_en:   c.styling_description_en   || '',
   }))
@@ -548,6 +602,9 @@ export function validateProjectData(projectData) {
 
   const scenes = (projectData.scenes || []).map(s => ({
     ...s,
+    scenePropOverrides: (s.scenePropOverrides && typeof s.scenePropOverrides === 'object')
+      ? s.scenePropOverrides
+      : {},
     prop_visual_content_overrides: (s.prop_visual_content_overrides && typeof s.prop_visual_content_overrides === 'object')
       ? s.prop_visual_content_overrides
       : {},

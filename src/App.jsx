@@ -1,16 +1,18 @@
 ﻿import { useState } from 'react'
 import StepIndicator from './components/StepIndicator'
+import { useCallback } from 'react'
 import Step1StyleSelect from './components/Step1StyleSelect'
 import Step2ScriptInput from './components/Step2ScriptInputClean'
 import Step3Analysis from './components/Step3Analysis'
 import Step4ScriptEdit from './components/Step4ScriptEditFinal'
 import Step5Studio from './components/Step5Studio'
 import { validateDataStructure } from './utils/step5PromptComposer'
+import { recomputeProjectRenderStates } from './utils/renderState'
 
 const STEP_NAMES = ['스타일 선택', '대본 입력', '인물장소 분석', '대본 편집', '스튜디오']
 
 const initialProjectData = {
-  schema_version: '1.4.0',
+  schema_version: '1.5.0',
   style: null,
   ratio: '16:9',
   customImagePreviews: [],
@@ -30,7 +32,7 @@ const initialProjectData = {
 export function migrateProjectData(data) {
   if (!data || typeof data !== 'object') return initialProjectData
   const migrated = { ...initialProjectData, ...data }
-  migrated.schema_version = '1.4.0'
+  migrated.schema_version = '1.5.0'
 
   // ── Props: visual_content 신규 필드 ───────────────────────────────────────
   migrated.props = Array.isArray(data.props) ? data.props.map(p => ({
@@ -69,9 +71,12 @@ export function migrateProjectData(data) {
     prop_text_anchors: (s.prop_text_anchors && typeof s.prop_text_anchors === 'object') ? s.prop_text_anchors : {},
     // v1.4.0
     prop_visual_content_overrides: (s.prop_visual_content_overrides && typeof s.prop_visual_content_overrides === 'object') ? s.prop_visual_content_overrides : {},
+    scenePropOverrides: (s.scenePropOverrides && typeof s.scenePropOverrides === 'object') ? s.scenePropOverrides : {},
+    render_state: (s.render_state && typeof s.render_state === 'object') ? s.render_state : null,
+    promptUserEdited: s.promptUserEdited ?? false,
   }))
 
-  return migrated
+  return recomputeProjectRenderStates(migrated)
 }
 
 function PreflightWarningModal({ warnings, onProceed, onClose }) {
@@ -141,6 +146,15 @@ export default function App() {
     localStorage.setItem('gemini_api_key', key)
   }
 
+  const applyAuthoritativeProjectUpdate = useCallback((nextProjectData) => {
+    setProjectData((previousProjectData) => {
+      const candidate = typeof nextProjectData === 'function'
+        ? nextProjectData(previousProjectData)
+        : nextProjectData
+      return recomputeProjectRenderStates(candidate)
+    })
+  }, [])
+
   const handleStep4Next = () => {
     const warnings = validateDataStructure(projectData)
     if (warnings.length > 0) {
@@ -183,7 +197,7 @@ export default function App() {
         {currentStep === 2 && <Step2ScriptInput data={projectData} onChange={setProjectData} onNext={() => setCurrentStep(3)} onPrev={() => setCurrentStep(1)} apiKey={apiKey} />}
         {currentStep === 3 && <Step3Analysis data={projectData} onChange={setProjectData} onNext={() => setCurrentStep(4)} onPrev={() => setCurrentStep(2)} apiKey={apiKey} />}
         {currentStep === 4 && <Step4ScriptEdit data={projectData} onChange={setProjectData} onNext={handleStep4Next} onPrev={() => setCurrentStep(3)} apiKey={apiKey} />}
-        {currentStep === 5 && <Step5Studio data={projectData} onChange={setProjectData} onPrev={() => setCurrentStep(4)} apiKey={apiKey} />}
+        {currentStep === 5 && <Step5Studio data={projectData} onChange={applyAuthoritativeProjectUpdate} onPrev={() => setCurrentStep(4)} apiKey={apiKey} />}
       </main>
       <div className="h-px bg-gradient-to-r from-transparent via-brand-500/20 to-transparent" />
       {showApiModal && <ApiKeyModal apiKey={apiKey} onSave={saveApiKey} onClose={() => setShowApiModal(false)} />}

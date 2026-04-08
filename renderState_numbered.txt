@@ -1,0 +1,652 @@
+     1: const PROP_FACE_VALUES = new Set([
+     2:   'toward_camera',
+     3:   'away_from_camera',
+     4:   'on_surface_face_up',
+     5:   'on_surface_face_down',
+     6:   'edge_on',
+     7: ])
+     8: 
+     9: const MUTABLE_APPEARANCE_RE = /\b(outfit|clothing|dress|robe|cloak|hood|uniform|armor|coat|jacket|shirt|pants|skirt|boots|sandals|hair|hairstyle|hairline|braid|ponytail|bun|fringe|bangs|accessor(?:y|ies)|necklace|earring|bracelet|ring|hat|veil|makeup|mud|dirt|dust|wet|soaked|bloody|bloodstained|bandage|bruise|wound|scar|tear-stained|fatigue|tired|sweat|damage)\b/i
+    10: const PROP_CONTENT_RE = /\b(photo|photograph|portrait|picture|image|shows|depicts|displayed|content|lettering|written|text|headline|inscription)\b/i
+    11: const FACE_VISIBILITY_RE = /\b(front|back|face-up|face-down|toward camera|away from camera|facing the camera|blank back)\b/i
+    12: const SENTENCE_RE = /[^.!?]+[.!?]?/g
+    13: 
+    14: function asArray(value) {
+    15:   if (!value) return []
+    16:   return Array.isArray(value) ? value.filter(Boolean) : [value].filter(Boolean)
+    17: }
+    18: 
+    19: function normalizeText(value) {
+    20:   return typeof value === 'string' ? value.trim() : ''
+    21: }
+    22: 
+    23: function normalizeLowerSet(values) {
+    24:   return new Set(asArray(values).map((value) => normalizeText(value).toLowerCase()).filter(Boolean))
+    25: }
+    26: 
+    27: function getCharacterKey(char) {
+    28:   return char?.id || char?.name || ''
+    29: }
+    30: 
+    31: function getSceneRenderState(scene) {
+    32:   return scene?.render_state && typeof scene.render_state === 'object' ? scene.render_state : {}
+    33: }
+    34: 
+    35: function getCharacterStateMap(scene) {
+    36:   const characters = getSceneRenderState(scene).characters
+    37:   return characters && typeof characters === 'object' ? characters : {}
+    38: }
+    39: 
+    40: function getPropStateMap(scene) {
+    41:   const props = getSceneRenderState(scene).props
+    42:   return props && typeof props === 'object' ? props : {}
+    43: }
+    44: 
+    45: function getSceneManualOverrides(scene) {
+    46:   const manualOverrides = scene?.manualOverrides
+    47:   return manualOverrides && typeof manualOverrides === 'object' ? manualOverrides : {}
+    48: }
+    49: 
+    50: function getCharacterManualOverride(scene, charKey) {
+    51:   const overrides = getSceneManualOverrides(scene).characters
+    52:   if (!overrides || typeof overrides !== 'object') return {}
+    53:   return overrides[charKey] && typeof overrides[charKey] === 'object' ? overrides[charKey] : {}
+    54: }
+    55: 
+    56: function getScenePropOverrides(scene) {
+    57:   const overrides = scene?.scenePropOverrides
+    58:   if (overrides && typeof overrides === 'object') return overrides
+    59:   return {}
+    60: }
+    61: 
+    62: function getPropOverride(scene, propId) {
+    63:   const overrides = getScenePropOverrides(scene)
+    64:   if (overrides[propId] && typeof overrides[propId] === 'object') return overrides[propId]
+    65:   return {}
+    66: }
+    67: 
+    68: function pickVisibilityRole(scene, characterName) {
+    69:   if ((scene.focusCharacters || []).includes(characterName)) return 'focus'
+    70:   if ((scene.supportingCharacters || []).includes(characterName)) return 'supporting'
+    71:   if ((scene.offscreenCharacters || []).includes(characterName)) return 'offscreen'
+    72:   return 'present'
+    73: }
+    74: 
+    75: function getIdentityAnchor(char) {
+    76:   return normalizeText(char?.identityAnchor || char?.biometric_description_en || char?.description || '')
+    77: }
+    78: 
+    79: function getBaseAppearanceInit(char) {
+    80:   return normalizeText(char?.baseAppearanceInit || char?.styling_description_en || '')
+    81: }
+    82: 
+    83: function getVariantMetadata(variant) {
+    84:   const metadata = (variant?.metadata && typeof variant.metadata === 'object')
+    85:     ? variant.metadata
+    86:     : ((variant?.activation && typeof variant.activation === 'object') ? variant.activation : {})
+    87: 
+    88:   return {
+    89:     locationIds: normalizeLowerSet(metadata.locationIds || metadata.locations || metadata.location_names),
+    90:     timeOfDay: normalizeLowerSet(metadata.timeOfDay || metadata.time_of_day || metadata.times),
+    91:     keywords: normalizeLowerSet(metadata.keywords || metadata.textIncludes || metadata.text_includes),
+    92:     continuityModes: normalizeLowerSet(metadata.continuityModes || metadata.continuity_modes),
+    93:     priority: Number(variant?.priority ?? metadata.priority ?? 0) || 0,
+    94:   }
+    95: }
+    96: 
+    97: function evaluateHardActivation(variant, scene, environmentState) {
+    98:   const metadata = getVariantMetadata(variant)
+    99:   const sceneText = `${scene?.text || ''} ${scene?.summary || ''}`.toLowerCase()
+   100:   const locationId = normalizeText(environmentState?.locationId || scene?.setting).toLowerCase()
+   101:   const timeOfDay = normalizeText(environmentState?.timeOfDay || scene?.timeOfDay).toLowerCase()
+   102: 
+   103:   const checks = [
+   104:     metadata.locationIds.size > 0 ? metadata.locationIds.has(locationId) : null,
+   105:     metadata.timeOfDay.size > 0 ? metadata.timeOfDay.has(timeOfDay) : null,
+   106:     metadata.keywords.size > 0
+   107:       ? Array.from(metadata.keywords).some((keyword) => sceneText.includes(keyword))
+   108:       : null,
+   109:   ].filter((value) => value !== null)
+   110: 
+   111:   if (checks.length === 0) return false
+   112:   return checks.every(Boolean)
+   113: }
+   114: 
+   115: function scoreSoftHints(variant, scene) {
+   116:   const metadata = getVariantMetadata(variant)
+   117:   const haystack = `${scene?.continuityMode || ''} ${scene?.summary || ''} ${scene?.text || ''}`.toLowerCase()
+   118:   return Array.from(metadata.continuityModes).reduce((score, hint) => (
+   119:     haystack.includes(hint) ? score + 1 : score
+   120:   ), 0)
+   121: }
+   122: 
+   123: function sortVariantCandidates(candidates, scene) {
+   124:   return [...candidates].sort((left, right) => {
+   125:     const softDelta = scoreSoftHints(right, scene) - scoreSoftHints(left, scene)
+   126:     if (softDelta !== 0) return softDelta
+   127: 
+   128:     const priorityDelta = getVariantMetadata(right).priority - getVariantMetadata(left).priority
+   129:     if (priorityDelta !== 0) return priorityDelta
+   130: 
+   131:     return String(left?.variant_id || '').localeCompare(String(right?.variant_id || ''))
+   132:   })
+   133: }
+   134: 
+   135: function resolveActiveVariant(char, scene, previousCharacterState, environmentState) {
+   136:   const charKey = getCharacterKey(char)
+   137:   const manualOverride = getCharacterManualOverride(scene, charKey)
+   138:   const assignments = scene?.variant_assignments && typeof scene.variant_assignments === 'object'
+   139:     ? scene.variant_assignments
+   140:     : {}
+   141:   const assignedVariantId = assignments[char?.id] || assignments[char?.name]
+   142:   const variants = Array.isArray(char?.variants) ? char.variants : []
+   143: 
+   144:   if (manualOverride.explicitBreak || scene?.explicitBreak === true) {
+   145:     return { activeVariantId: null, reason: 'explicit-break' }
+   146:   }
+   147: 
+   148:   if (manualOverride.activeVariantId) {
+   149:     return { activeVariantId: manualOverride.activeVariantId, reason: 'manual-override' }
+   150:   }
+   151: 
+   152:   if (assignedVariantId) {
+   153:     return { activeVariantId: assignedVariantId, reason: 'user-assignment' }
+   154:   }
+   155: 
+   156:   const hardMatches = variants.filter((variant) => evaluateHardActivation(variant, scene, environmentState))
+   157:   if (hardMatches.length === 1) {
+   158:     return { activeVariantId: hardMatches[0].variant_id, reason: 'hard-match' }
+   159:   }
+   160: 
+   161:   if (hardMatches.length > 1) {
+   162:     const [winner] = sortVariantCandidates(hardMatches, scene)
+   163:     return { activeVariantId: winner?.variant_id || null, reason: 'hard-tiebreak' }
+   164:   }
+   165: 
+   166:   if (previousCharacterState?.activeVariantId) {
+   167:     return { activeVariantId: previousCharacterState.activeVariantId, reason: 'carry-forward' }
+   168:   }
+   169: 
+   170:   if (variants.length > 1) {
+   171:     const softEligible = sortVariantCandidates(variants, scene)
+   172:     if (softEligible.length > 0 && scoreSoftHints(softEligible[0], scene) > 0) {
+   173:       return { activeVariantId: softEligible[0].variant_id, reason: 'soft-tiebreak' }
+   174:     }
+   175:   }
+   176: 
+   177:   return { activeVariantId: null, reason: 'base' }
+   178: }
+   179: 
+   180: function buildResolvedAppearanceState(identityAnchor, baselineAppearance, variantDelta) {
+   181:   const baseline = normalizeText(baselineAppearance)
+   182:   const delta = normalizeText(variantDelta)
+   183:   if (!delta) return baseline
+   184: 
+   185:   const sections = []
+   186:   if (baseline) sections.push(`[CURRENT RESOLVED APPEARANCE]: ${baseline}`)
+   187:   sections.push(`[ACTIVE VARIANT DELTA]: ${delta}`)
+   188:   sections.push('[RESOLUTION RULE]: Apply the active variant as a delta-only override. Any mutable appearance element not explicitly changed by the active variant MUST stay exactly as already resolved in the current appearance state. Do NOT reset unstated outfit, hair, accessory, or body-condition details to the base sheet.')
+   189:   return sections.join('\n')
+   190: }
+   191: 
+   192: function hasMutableAppearanceOverride(characterState) {
+   193:   return Boolean(
+   194:     normalizeText(characterState?.activeVariantDelta) ||
+   195:     normalizeText(characterState?.resolvedAppearanceState) !== normalizeText(characterState?.baseAppearanceInit)
+   196:   )
+   197: }
+   198: 
+   199: function findCharacterState(scene, charKeyOrName) {
+   200:   const stateMap = getCharacterStateMap(scene)
+   201:   return stateMap[charKeyOrName]
+   202:     || Object.values(stateMap).find((entry) => entry?.name === charKeyOrName)
+   203:     || null
+   204: }
+   205: 
+   206: function findPropState(scene, propId) {
+   207:   const stateMap = getPropStateMap(scene)
+   208:   return stateMap[propId] || null
+   209: }
+   210: 
+   211: function extractLegacyPropFace(scene, propId, propName) {
+   212:   const physicalInteractions = Array.isArray(scene?.physical_interactions) ? scene.physical_interactions : []
+   213:   const match = physicalInteractions.find((entry) => {
+   214:     const targetId = normalizeText(entry?.target_id)
+   215:     if (!targetId || !entry?.prop_face) return false
+   216:     return targetId === propId || targetId.toLowerCase() === normalizeText(propName).toLowerCase()
+   217:   })
+   218:   return match?.prop_face && PROP_FACE_VALUES.has(match.prop_face) ? match.prop_face : ''
+   219: }
+   220: 
+   221: function mirrorPropFaceFromState(physicalInteractions, propStateMap, propsByName) {
+   222:   const base = Array.isArray(physicalInteractions) ? physicalInteractions : []
+   223:   const mirrored = base.map((entry) => {
+   224:     const targetId = normalizeText(entry?.target_id)
+   225:     const targetProp = propStateMap[targetId]
+   226:       || propsByName.get(targetId.toLowerCase())
+   227:       || null
+   228:     if (!targetProp) {
+   229:       return {
+   230:         ...entry,
+   231:         prop_face: '',
+   232:       }
+   233:     }
+   234: 
+   235:     return {
+   236:       ...entry,
+   237:       prop_face: targetProp.visibleFace || '',
+   238:     }
+   239:   })
+   240: 
+   241:   Object.values(propStateMap).forEach((propState) => {
+   242:     if (!propState.present || !propState.visibleFace) return
+   243:     const alreadyMirrored = mirrored.some((entry) => (
+   244:       normalizeText(entry?.target_id) === propState.propId
+   245:       || normalizeText(entry?.target_id).toLowerCase() === normalizeText(propState.name).toLowerCase()
+   246:     ))
+   247:     if (alreadyMirrored) return
+   248: 
+   249:     mirrored.push({
+   250:       subject_id: propState.holder || 'unspecified_human',
+   251:       target_id: propState.propId,
+   252:       contact_points: '',
+   253:       spatial_vector: '',
+   254:       prop_face: propState.visibleFace,
+   255:     })
+   256:   })
+   257: 
+   258:   return mirrored
+   259: }
+   260: 
+   261: function splitSentences(text) {
+   262:   return normalizeText(text).match(SENTENCE_RE) || []
+   263: }
+   264: 
+   265: function sentenceMentionsPropContent(sentence, propNames) {
+   266:   const lower = sentence.toLowerCase()
+   267:   return propNames.some((name) => lower.includes(name)) && PROP_CONTENT_RE.test(lower)
+   268: }
+   269: 
+   270: function sentenceMentionsFaceVisibility(sentence, propNames) {
+   271:   const lower = sentence.toLowerCase()
+   272:   return propNames.some((name) => lower.includes(name)) && FACE_VISIBILITY_RE.test(lower)
+   273: }
+   274: 
+   275: function sentenceMentionsNamedAppearance(sentence, characterNames) {
+   276:   const lower = sentence.toLowerCase()
+   277:   return characterNames.some((name) => lower.includes(name)) && MUTABLE_APPEARANCE_RE.test(lower)
+   278: }
+   279: 
+   280: function buildSafeDeterministicFallbackSeed(scene, renderState) {
+   281:   const focusNames = Object.values(renderState?.characters || {})
+   282:     .filter((entry) => entry.present && entry.visibilityRole !== 'offscreen')
+   283:     .map((entry) => entry.name)
+   284:     .filter(Boolean)
+   285: 
+   286:   const focusLabel = focusNames.length > 0
+   287:     ? focusNames.join(' and ')
+   288:     : 'the current dramatic beat'
+   289: 
+   290:   const settingLabel = normalizeText(scene?.setting) || 'the established setting'
+   291:   const timeLabel = normalizeText(scene?.timeOfDay) || 'the established time of day'
+   292:   const weatherLabel = normalizeText(scene?.weatherCondition) || 'the established weather'
+   293:   const shotLabel = normalizeText(scene?.shotRefinement) || 'the current framing emphasis'
+   294: 
+   295:   return [
+   296:     `A cinematic shot centered on ${focusLabel}, preserving the current action without restating clothing, hair, or prop contents.`,
+   297:     `The framing follows ${shotLabel}, with clear pose, emotion, gaze, and spatial readability.`,
+   298:     `The environment remains anchored to ${settingLabel} at ${timeLabel}, staying compatible with ${weatherLabel}.`,
+   299:     'Lighting, mood, and atmosphere should support the immediate dramatic beat while keeping the prompt appearance-neutral.',
+   300:   ].join(' ')
+   301: }
+   302: 
+   303: export function sanitizeVisualPromptSeed(seed, scene, renderState) {
+   304:   const sentences = splitSentences(seed)
+   305:   const characterNames = Object.values(renderState?.characters || {})
+   306:     .map((entry) => normalizeText(entry?.name).toLowerCase())
+   307:     .filter(Boolean)
+   308:   const propNames = Object.values(renderState?.props || {})
+   309:     .map((entry) => normalizeText(entry?.name).toLowerCase())
+   310:     .filter(Boolean)
+   311: 
+   312:   const kept = []
+   313:   const removed = []
+   314: 
+   315:   sentences.forEach((sentence) => {
+   316:     const trimmed = normalizeText(sentence)
+   317:     if (!trimmed) return
+   318: 
+   319:     if (sentenceMentionsNamedAppearance(trimmed, characterNames)) {
+   320:       removed.push({ sentence: trimmed, type: 'named-appearance' })
+   321:       return
+   322:     }
+   323: 
+   324:     if (sentenceMentionsPropContent(trimmed, propNames)) {
+   325:       removed.push({ sentence: trimmed, type: 'prop-content' })
+   326:       return
+   327:     }
+   328: 
+   329:     if (sentenceMentionsFaceVisibility(trimmed, propNames)) {
+   330:       removed.push({ sentence: trimmed, type: 'prop-face' })
+   331:       return
+   332:     }
+   333: 
+   334:     kept.push(trimmed)
+   335:   })
+   336: 
+   337:   const scrubbed = kept.join(' ').trim()
+   338:   if (scrubbed.length >= 60 && kept.length > 0) {
+   339:     return {
+   340:       seed: scrubbed,
+   341:       removed,
+   342:       invalid: false,
+   343:       usedFallback: false,
+   344:     }
+   345:   }
+   346: 
+   347:   return {
+   348:     seed: buildSafeDeterministicFallbackSeed(scene, renderState),
+   349:     removed,
+   350:     invalid: true,
+   351:     usedFallback: true,
+   352:   }
+   353: }
+   354: 
+   355: export function resolveEnvironmentState(scene, previousScene) {
+   356:   const previousEnvironment = getSceneRenderState(previousScene).environment || {}
+   357:   const manualOverrides = getSceneManualOverrides(scene).environment || {}
+   358: 
+   359:   return {
+   360:     locationId: normalizeText(manualOverrides.locationId || scene.setting || previousEnvironment.locationId || ''),
+   361:     timeOfDay: normalizeText(manualOverrides.timeOfDay || scene.timeOfDay || previousEnvironment.timeOfDay || ''),
+   362:     weatherCondition: normalizeText(manualOverrides.weatherCondition || scene.weatherCondition || previousEnvironment.weatherCondition || ''),
+   363:     spatialGroupId: normalizeText(manualOverrides.spatialGroupId || scene.spatialGroupId || previousEnvironment.spatialGroupId || ''),
+   364:     spatialRole: normalizeText(manualOverrides.spatialRole || scene.spatialRole || previousEnvironment.spatialRole || ''),
+   365:     continuityBreakFlags: {
+   366:       explicit: Boolean(scene?.explicitBreak || scene?.continuityBreak === true || manualOverrides.explicitBreak),
+   367:       location: Boolean(manualOverrides.locationBreak || scene?.locationBreak),
+   368:       time: Boolean(manualOverrides.timeBreak || scene?.timeBreak),
+   369:     },
+   370:   }
+   371: }
+   372: 
+   373: export function resolveCharacterState(scene, projectData, previousScene, environmentState) {
+   374:   const previousCharacterStates = getCharacterStateMap(previousScene)
+   375:   const selectedCharacters = new Set(scene?.characters || [])
+   376:   const allCharacters = Array.isArray(projectData?.characters) ? projectData.characters : []
+   377: 
+   378:   return allCharacters.reduce((acc, char) => {
+   379:     const charKey = getCharacterKey(char)
+   380:     const present = selectedCharacters.has(char.name)
+   381:     const previousState = previousCharacterStates[charKey] || previousCharacterStates[char.name] || null
+   382:     const variantResolution = resolveActiveVariant(char, scene, previousState, environmentState)
+   383:     const variants = Array.isArray(char.variants) ? char.variants : []
+   384:     const activeVariant = variants.find((variant) => variant.variant_id === variantResolution.activeVariantId) || null
+   385:     const identityAnchor = getIdentityAnchor(char)
+   386:     const baseAppearanceInit = getBaseAppearanceInit(char)
+   387:     const carryForwardBase = previousState?.resolvedAppearanceState
+   388:       ? previousState.resolvedAppearanceState
+   389:       : baseAppearanceInit
+   390:     const resolvedAppearanceState = buildResolvedAppearanceState(
+   391:       identityAnchor,
+   392:       carryForwardBase || baseAppearanceInit,
+   393:       activeVariant?.description_en || ''
+   394:     )
+   395: 
+   396:     acc[charKey] = {
+   397:       id: charKey,
+   398:       name: char.name,
+   399:       present,
+   400:       visibilityRole: present ? pickVisibilityRole(scene, char.name) : 'absent',
+   401:       activeVariantId: variantResolution.activeVariantId,
+   402:       variantResolverReason: variantResolution.reason,
+   403:       identityAnchor,
+   404:       baseAppearanceInit,
+   405:       activeVariantDelta: normalizeText(activeVariant?.description_en || ''),
+   406:       resolvedAppearanceState,
+   407:       hasMutableAppearanceOverride: hasMutableAppearanceOverride({
+   408:         baseAppearanceInit,
+   409:         activeVariantDelta: activeVariant?.description_en || '',
+   410:         resolvedAppearanceState,
+   411:       }),
+   412:     }
+   413: 
+   414:     return acc
+   415:   }, {})
+   416: }
+   417: 
+   418: export function resolvePropState(scene, projectData, previousScene) {
+   419:   const previousPropStates = getPropStateMap(previousScene)
+   420:   const presentPropIds = new Set(Array.isArray(scene?.props_in_scene) ? scene.props_in_scene : [])
+   421:   const allProps = Array.isArray(projectData?.props) ? projectData.props : []
+   422: 
+   423:   return allProps.reduce((acc, prop) => {
+   424:     const previousState = previousPropStates[prop.prop_id] || null
+   425:     const present = presentPropIds.has(prop.prop_id)
+   426:     const override = getPropOverride(scene, prop.prop_id)
+   427:     const legacyVisibleFace = extractLegacyPropFace(scene, prop.prop_id, prop.name)
+   428:     const visualContentKey = normalizeText(
+   429:       override.visualContentKey
+   430:       || override.contentOverride
+   431:       || override.visual_content
+   432:       || scene?.prop_visual_content_overrides?.[prop.prop_id]
+   433:       || previousState?.visualContentKey
+   434:       || prop.visualContentKey
+   435:       || prop.visual_content
+   436:       || ''
+   437:     )
+   438: 
+   439:     const visibleFace = normalizeText(
+   440:       override.visibleFace
+   441:       || previousState?.visibleFace
+   442:       || legacyVisibleFace
+   443:     )
+   444: 
+   445:     const condition = normalizeText(
+   446:       override.condition
+   447:       || previousState?.condition
+   448:       || prop.condition
+   449:       || ''
+   450:     )
+   451: 
+   452:     acc[prop.prop_id] = {
+   453:       propId: prop.prop_id,
+   454:       name: prop.name,
+   455:       present,
+   456:       holder: normalizeText(override.holder || previousState?.holder || ''),
+   457:       location: normalizeText(override.location || previousState?.location || ''),
+   458:       condition,
+   459:       appearanceState: {
+   460:         foldState: normalizeText(override.foldState || previousState?.appearanceState?.foldState || ''),
+   461:         wetness: normalizeText(override.wetness || previousState?.appearanceState?.wetness || ''),
+   462:         crease: normalizeText(override.crease || previousState?.appearanceState?.crease || ''),
+   463:         tear: normalizeText(override.tear || previousState?.appearanceState?.tear || ''),
+   464:         damage: normalizeText(override.damage || previousState?.appearanceState?.damage || ''),
+   465:       },
+   466:       visibleFace: PROP_FACE_VALUES.has(visibleFace) ? visibleFace : '',
+   467:       visualContentKey,
+   468:       legacyPropFace: legacyVisibleFace,
+   469:     }
+   470: 
+   471:     return acc
+   472:   }, {})
+   473: }
+   474: 
+   475: export function resolveRelationState(scene) {
+   476:   const physicalInteractions = Array.isArray(scene?.physical_interactions) ? scene.physical_interactions : []
+   477:   return {
+   478:     physicalInteractions: physicalInteractions.map((entry) => ({
+   479:       subject_id: normalizeText(entry?.subject_id),
+   480:       target_id: normalizeText(entry?.target_id || 'none') || 'none',
+   481:       contact_points: normalizeText(entry?.contact_points),
+   482:       spatial_vector: normalizeText(entry?.spatial_vector),
+   483:       prop_face: normalizeText(entry?.prop_face),
+   484:     })).filter((entry) => entry.subject_id || entry.target_id !== 'none'),
+   485:   }
+   486: }
+   487: 
+   488: export function buildDerivedPromptCaches(scene, renderState) {
+   489:   const propStateMap = renderState?.props || {}
+   490:   const propsByName = new Map(
+   491:     Object.values(propStateMap)
+   492:       .filter((entry) => normalizeText(entry?.name))
+   493:       .map((entry) => [normalizeText(entry.name).toLowerCase(), entry])
+   494:   )
+   495:   const sanitizedSeed = sanitizeVisualPromptSeed(
+   496:     scene?.visualPromptSeed || '',
+   497:     scene,
+   498:     renderState
+   499:   )
+   500: 
+   501:   return {
+   502:     visualPromptSeed: sanitizedSeed.seed,
+   503:     visualPromptSeedMeta: {
+   504:       invalid: sanitizedSeed.invalid,
+   505:       usedFallback: sanitizedSeed.usedFallback,
+   506:       removed: sanitizedSeed.removed,
+   507:     },
+   508:     camera_directive: scene?.camera_directive || null,
+   509:     physical_interactions: mirrorPropFaceFromState(
+   510:       scene?.physical_interactions,
+   511:       propStateMap,
+   512:       propsByName
+   513:     ),
+   514:   }
+   515: }
+   516: 
+   517: export function resolveSceneRenderState(scene, projectData, previousScene) {
+   518:   const environment = resolveEnvironmentState(scene, previousScene)
+   519:   const characters = resolveCharacterState(scene, projectData, previousScene, environment)
+   520:   const props = resolvePropState(scene, projectData, previousScene, environment, characters)
+   521:   const relations = resolveRelationState(scene, environment, characters, props)
+   522:   const renderState = {
+   523:     environment,
+   524:     characters,
+   525:     props,
+   526:     relations,
+   527:   }
+   528:   const derivedCaches = buildDerivedPromptCaches(scene, renderState)
+   529: 
+   530:   return {
+   531:     ...renderState,
+   532:     derivedCaches,
+   533:   }
+   534: }
+   535: 
+   536: export function normalizeSceneAuthoritativeState(scene, projectData, previousScene) {
+   537:   const render_state = resolveSceneRenderState(scene, projectData, previousScene)
+   538:   const derivedCaches = render_state.derivedCaches || {}
+   539: 
+   540:   return {
+   541:     ...scene,
+   542:     render_state,
+   543:     visualPromptSeed: derivedCaches.visualPromptSeed || scene.visualPromptSeed || '',
+   544:     camera_directive: derivedCaches.camera_directive || scene.camera_directive || null,
+   545:     physical_interactions: Array.isArray(derivedCaches.physical_interactions)
+   546:       ? derivedCaches.physical_interactions
+   547:       : (scene.physical_interactions || []),
+   548:     scenePropOverrides: getScenePropOverrides(scene),
+   549:     prop_visual_content_overrides: (scene.prop_visual_content_overrides && typeof scene.prop_visual_content_overrides === 'object')
+   550:       ? scene.prop_visual_content_overrides
+   551:       : {},
+   552:     promptUserEdited: Boolean(scene?.promptUserEdited),
+   553:   }
+   554: }
+   555: 
+   556: export function recomputeProjectRenderStates(projectData) {
+   557:   if (!projectData || typeof projectData !== 'object') return projectData
+   558:   const nextScenes = []
+   559:   const scenes = Array.isArray(projectData.scenes) ? projectData.scenes : []
+   560: 
+   561:   scenes.forEach((scene, index) => {
+   562:     const previousScene = index > 0 ? nextScenes[index - 1] : null
+   563:     nextScenes.push(normalizeSceneAuthoritativeState(scene, projectData, previousScene))
+   564:   })
+   565: 
+   566:   return {
+   567:     ...projectData,
+   568:     scenes: nextScenes,
+   569:   }
+   570: }
+   571: 
+   572: export function getResolvedCharacterPromptDescription(char, scene) {
+   573:   const charKey = getCharacterKey(char)
+   574:   const state = findCharacterState(scene, charKey) || findCharacterState(scene, char.name)
+   575:   if (!state) {
+   576:     const bio = getIdentityAnchor(char)
+   577:     const base = getBaseAppearanceInit(char)
+   578:     return [bio, base].filter(Boolean).join(' ').trim()
+   579:   }
+   580: 
+   581:   const lines = [
+   582:     `[IDENTITY ANCHOR]: ${state.identityAnchor || getIdentityAnchor(char)}`,
+   583:   ]
+   584: 
+   585:   if (state.resolvedAppearanceState) {
+   586:     lines.push(`[RESOLVED APPEARANCE STATE]: ${state.resolvedAppearanceState}`)
+   587:   }
+   588: 
+   589:   lines.push('[AUTHORITY RULE]: The identity anchor governs biometric identity only. Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and any other mutable appearance MUST follow the resolved appearance state. If a sheet image is attached, ignore mutable styling from the sheet whenever it conflicts with the resolved appearance state.')
+   590:   return lines.filter(Boolean).join('\n')
+   591: }
+   592: 
+   593: export function getCharacterReferenceCandidates(scene, projectData) {
+   594:   const characters = Array.isArray(projectData?.characters) ? projectData.characters : []
+   595:   const renderCharacters = Object.values(getCharacterStateMap(scene))
+   596:   const visibleNames = renderCharacters
+   597:     .filter((entry) => entry.present && entry.visibilityRole !== 'offscreen')
+   598:     .sort((left, right) => {
+   599:       const order = { focus: 0, supporting: 1, present: 2, offscreen: 3, absent: 4 }
+   600:       return (order[left.visibilityRole] ?? 9) - (order[right.visibilityRole] ?? 9)
+   601:     })
+   602:     .map((entry) => entry.name)
+   603: 
+   604:   return visibleNames
+   605:     .map((name) => characters.find((char) => char.name === name))
+   606:     .filter(Boolean)
+   607: }
+   608: 
+   609: export function pickNeutralCharacterReference(character) {
+   610:   const splits = character?.combinedSheet?.splits
+   611:   if (!splits || typeof splits !== 'object') return null
+   612:   if (splits.neutral) return splits.neutral
+   613: 
+   614:   const neutralLikeEntry = Object.entries(splits).find(([key, value]) => (
+   615:     value && /neutral|default|base|plain/i.test(key)
+   616:   ))
+   617:   if (neutralLikeEntry) return neutralLikeEntry[1]
+   618: 
+   619:   return Object.values(splits).find(Boolean) || null
+   620: }
+   621: 
+   622: export function getPropVisualContentEntries(scene, projectData) {
+   623:   const allProps = Array.isArray(projectData?.props) ? projectData.props : []
+   624:   const propStateMap = getPropStateMap(scene)
+   625:   return allProps
+   626:     .map((prop) => {
+   627:       const state = propStateMap[prop.prop_id]
+   628:       if (!state?.present || !state.visualContentKey) return null
+   629:       return {
+   630:         propId: prop.prop_id,
+   631:         name: prop.name,
+   632:         visualContentKey: state.visualContentKey,
+   633:       }
+   634:     })
+   635:     .filter(Boolean)
+   636: }
+   637: 
+   638: export function getPropFaceEntries(scene, projectData) {
+   639:   const allProps = Array.isArray(projectData?.props) ? projectData.props : []
+   640:   const propStateMap = getPropStateMap(scene)
+   641:   return allProps
+   642:     .map((prop) => {
+   643:       const state = propStateMap[prop.prop_id]
+   644:       if (!state?.present || !state.visibleFace) return null
+   645:       return {
+   646:         propId: prop.prop_id,
+   647:         name: prop.name,
+   648:         visibleFace: state.visibleFace,
+   649:       }
+   650:     })
+   651:     .filter(Boolean)
+   652: }

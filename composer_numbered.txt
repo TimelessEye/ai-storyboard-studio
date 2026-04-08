@@ -1,0 +1,604 @@
+     1: // ?€?€?€ ìºë¦­???„ì²´ ?¤ëª… ì¡°ë¦½ (biometric + styling ?¨ìˆœ ê²°í•©) ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+     2: /**
+     3:  * ë°°ë¦¬?¸íŠ¸ ?†ëŠ” ?¼ë°˜ ??ìºë¦­???œíŠ¸??
+     4:  * biometric_description + styling_description??ê²°í•©?˜ì—¬ ?„ì „??ìºë¦­??ë¬˜ì‚¬ë¥?ë°˜í™˜.
+     5:  * êµ¬í˜• ?°ì´??description ?¨ì¼ ?„ë“œ)ê°€ ?ˆìœ¼ë©??´ë°±?¼ë¡œ ?¬ìš©.
+     6:  */
+     7: function getSceneCharacterState(scene, char) {
+     8:   const stateMap = scene?.render_state?.characters
+     9:   if (!stateMap || typeof stateMap !== 'object') return null
+    10:   return stateMap[char?.id]
+    11:     || stateMap[char?.name]
+    12:     || Object.values(stateMap).find((entry) => entry?.name === char?.name)
+    13:     || null
+    14: }
+    15: 
+    16: function getScenePropStates(scene) {
+    17:   const propMap = scene?.render_state?.props
+    18:   return propMap && typeof propMap === 'object' ? Object.values(propMap) : []
+    19: }
+    20: 
+    21: function getResolvedCharacterPromptDescription(char, scene) {
+    22:   const state = getSceneCharacterState(scene, char)
+    23:   if (!state) return getFullDescription(char)
+    24: 
+    25:   const lines = [
+    26:     `[IDENTITY ANCHOR]: ${state.identityAnchor || char.biometric_description_en || char.description || ''}`,
+    27:   ]
+    28: 
+    29:   if (state.resolvedAppearanceState) {
+    30:     lines.push(`[RESOLVED APPEARANCE STATE]: ${state.resolvedAppearanceState}`)
+    31:   }
+    32: 
+    33:   lines.push('[AUTHORITY RULE]: The identity anchor governs biometric identity only. Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and other mutable appearance MUST follow the resolved appearance state. If a sheet image is attached, ignore mutable styling from the sheet whenever it conflicts with the resolved appearance state.')
+    34:   return lines.join('\n')
+    35: }
+    36: 
+    37: function getPropVisualContentEntries(scene, projectData) {
+    38:   const props = projectData?.props || []
+    39:   const propStates = getScenePropStates(scene)
+    40:   return props
+    41:     .map((prop) => {
+    42:       const state = propStates.find((entry) => entry?.propId === prop.prop_id)
+    43:       if (!state?.present || !state.visualContentKey) return null
+    44:       return {
+    45:         name: prop.name,
+    46:         visualContentKey: state.visualContentKey,
+    47:       }
+    48:     })
+    49:     .filter(Boolean)
+    50: }
+    51: 
+    52: function getPropFaceEntries(scene, projectData) {
+    53:   const props = projectData?.props || []
+    54:   const propStates = getScenePropStates(scene)
+    55:   return props
+    56:     .map((prop) => {
+    57:       const state = propStates.find((entry) => entry?.propId === prop.prop_id)
+    58:       if (!state?.present || !state.visibleFace) return null
+    59:       return {
+    60:         name: prop.name,
+    61:         visibleFace: state.visibleFace,
+    62:       }
+    63:     })
+    64:     .filter(Boolean)
+    65: }
+    66: 
+    67: export function getFullDescription(char) {
+    68:   const bio     = (char.biometric_description_en || '').trim()
+    69:   const styling = (char.styling_description_en   || '').trim()
+    70:   if (bio || styling) return [bio, styling].filter(Boolean).join(' ')
+    71:   // v1.3.0 ?´ì „ êµ¬í˜• ?°ì´???´ë°± (?¨ì¼ description ?„ë“œ)
+    72:   return (char.description || '').trim()
+    73: }
+    74: 
+    75: // ?€?€?€ ë°°ë¦¬?¸íŠ¸ ê³„ì¸µ????–´?°ê¸° (Cascading Override) ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+    76: /**
+    77:  * 3??ê³„ì¸µ êµ¬ì¡°ë¡?ë°°ë¦¬?¸íŠ¸ë¥?ë³‘í•©.
+    78:  *
+    79:  * [BIOMETRIC IDENTITY]: ë¶ˆë? ?ì²´ ?¹ì„± ?µì»¤ (?ˆë? ë³€ê²?ë¶ˆê?)
+    80:  * [BASE STYLING]:       ê¸°ë³¸ ?¤í??¼ë§ (ë°°ë¦¬?¸íŠ¸ê°€ ?¸ê¸‰?˜ì? ?Šì? ?”ì†Œ???´ë°±)
+    81:  * [VARIANT OVERRIDE]:   ?´ë²ˆ ë°°ë¦¬?¸íŠ¸??ë³€ê²½ë¶„ (ë¶€ë¶??ëŠ” ?„ì²´)
+    82:  * [CRITICAL MERGE RULE]: ë°°ë¦¬?¸íŠ¸ê°€ ëª…ì‹œ???”ì†Œë§?êµì²´, ?˜ë¨¸ì§€??BASE STYLING ? ì?.
+    83:  *                         ì°¸ì¡° ?´ë?ì§€???˜ìƒÂ·?¤ì–´???ìŠ¤??ì§€?œë³´????? ?°ì„ ?œìœ„.
+    84:  *
+    85:  * ?£ì?ì¼€?´ìŠ¤ ì²˜ë¦¬:
+    86:  * - ë¶€ë¶?ë³€ê²?(? ê??¼ìŠ¤ ì¶”ê?): BASE STYLING ?˜ìƒÂ·?¤ì–´ ? ì?
+    87:  * - ?„ì²´ êµì²´ (ê°€?”ê±´?’ë“œ?ˆìŠ¤): ?œë ˆ?¤ë§Œ êµì²´, ?¤ì–´??BASE STYLING ? ì?
+    88:  * - ëª…ì‹œ????°œ: VARIANT OVERRIDEê°€ ëª…ì‹œ ??BASE STYLING ?¤ì–´ ?„ì „ êµì²´
+    89:  * - ì°¸ì¡° ?´ë?ì§€ ?˜ìƒ ì§€ë°?ë°©ì?: CRITICAL MERGE RULE??ëª…ì‹œ??ë¬´ì‹œ ì§€???¬í•¨
+    90:  */
+    91: export function buildVariantMergeBlock(biometricDescription, baseStylingDescription, variantDescription) {
+    92:   return [
+    93:     `[BIOMETRIC IDENTITY]: ${biometricDescription}`,
+    94:     `[BASE STYLING]: ${baseStylingDescription}`,
+    95:     `[VARIANT OVERRIDE]: ${variantDescription}`,
+    96:     `[CRITICAL MERGE RULE]: The [VARIANT OVERRIDE] is a partial update. Apply it strictly for elements it explicitly mentions. [PRESERVATION RULE]: For any styling element (hair color, hairstyle, clothing item, accessory, makeup, body condition) NOT explicitly mentioned in the [VARIANT OVERRIDE], you MUST fallback to and retain the corresponding description from [BASE STYLING]. Silence in the [VARIANT OVERRIDE] means "keep as-is from BASE STYLING" ??NOT "remove" or "leave undefined". Never render the character without clothing or hair unless the [VARIANT OVERRIDE] explicitly instructs complete removal. The [BIOMETRIC IDENTITY] is absolute and immutable regardless of any override. If a character reference image is provided, it governs art style only ??clothing and hair in the reference image are IGNORED in favor of the text descriptions above.`,
+    97:   ].join('\n')
+    98: }
+    99: 
+   100: /**
+   101:  * ????variant_assignmentsë¥?ì°¸ì¡°?˜ì—¬ ìºë¦­???¤ëª…??ì¡°íšŒ.
+   102:  * - ë°°ë¦¬?¸íŠ¸ ?†ìŒ: biometric + styling ?¨ìˆœ ê²°í•© (getFullDescription)
+   103:  * - ë°°ë¦¬?¸íŠ¸ ?ˆìŒ: 3??ê³„ì¸µ Cascading Override (buildVariantMergeBlock)
+   104:  * scene??null?´ê±°??ë°°ë¦¬?¸íŠ¸ ë¯¸ì??•ì´ë©?getFullDescription ë°˜í™˜.
+   105:  */
+   106: export function resolveCharacterForPrompt(char, scene) {
+   107:   return getResolvedCharacterPromptDescription(char, scene)
+   108: }
+   109: 
+   110: // ?€?€?€ SceneRenderingSchema ???´ë?ì§€ ?„ë¡¬?„íŠ¸ ì¡°ë¦½ê¸??€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   111: 
+   112: const SHOT_SIZE_LABELS = {
+   113:   extreme_close_up:  'Extreme close-up shot',
+   114:   close_up:          'Close-up shot',
+   115:   medium_shot:       'Medium shot',
+   116:   full_shot:         'Full shot',
+   117:   establishing_shot: 'Establishing shot',
+   118: }
+   119: 
+   120: const CAMERA_ANGLE_LABELS = {
+   121:   eye_level:           'eye level',
+   122:   high_angle:          'high angle',
+   123:   low_angle:           'low angle',
+   124:   over_the_shoulder:   'over-the-shoulder',
+   125:   first_person_pov:    'first-person POV',
+   126: }
+   127: 
+   128: /**
+   129:  * physical_interactions ??ª© ?˜ë‚˜ë¥?ë¬¸ë²•?ìœ¼ë¡??„ì „???ì–´ ë¬¸ìž¥?¼ë¡œ ì§ì¡°.
+   130:  * e.g. "A young woman, both hands gripping a folded letter, moving rapidly away from
+   131:  *       camera along the Z-axis toward her sister."
+   132:  */
+   133: function weaveInteractionSentence(item) {
+   134:   if (!item || !item.subject_id) return null
+   135: 
+   136:   const subject = item.subject_id === 'unspecified_human'
+   137:     ? 'An unspecified person (implied by scene context)'
+   138:     : item.subject_id
+   139: 
+   140:   const clauses = [subject]
+   141: 
+   142:   // ë¬¼ë¦¬???‘ì´‰ ?íƒœ (?¼í‘œ ì¢…ì†??
+   143:   if (item.contact_points) clauses.push(item.contact_points)
+   144: 
+   145:   // ?í˜¸?‘ìš© ?€??(?„ì¹˜?¬êµ¬)
+   146:   if (item.target_id && item.target_id !== 'none') {
+   147:     const connector = item.contact_points ? 'directed toward' : 'interacting with'
+   148:     clauses.push(`${connector} ${item.target_id}`)
+   149:   }
+   150: 
+   151:   // ê³µê°„ ë²¡í„° (ë§ˆì?ë§??´ë™/?œì„  ë°©í–¥ ????ƒ ?¬í•¨)
+   152:   if (item.spatial_vector) clauses.push(item.spatial_vector)
+   153: 
+   154:   return clauses.join(', ') + '.'
+   155: }
+   156: 
+   157: /**
+   158:  * SceneRenderingSchema ê¸°ë°˜ ê²°ì •ë¡ ì  ?„ë¡¬?„íŠ¸ ì¡°ë¦½ê¸?
+   159:  * camera_directiveë¥?ìµœìš°???‘ë‘?¬ë¡œ ë°°ì¹˜?˜ê³ , physical_interactionsë¥?ë¬¸ìž¥?¼ë¡œ ì§ì¡°.
+   160:  *
+   161:  * - camera_directive ?†ìœ¼ë©?ê¸°ì¡´ visualPromptSeed ?´ë°±
+   162:  * - ??ê²½ë¡œ ëª¨ë‘ ?†ìœ¼ë©?null ë°˜í™˜
+   163:  *
+   164:  * @param {object} scene  ??scene ?íƒœ ê°ì²´ (camera_directive, physical_interactions, visualPromptSeed ?¬í•¨)
+   165:  * @returns {string|null} ??"Scene Description" ë¸”ë¡ ?„ì²´ ë¬¸ìž?? */
+   166: export function buildFinalImagePrompt(scene) {
+   167:   const cd = scene.camera_directive
+   168:   const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
+   169: 
+   170:   // ?€?€ ?´ë°±: ? ê·œ ?¤í‚¤ë§??†ëŠ” êµ¬í˜• ???€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   171:   if (!cd) {
+   172:     return scene.visualPromptSeed
+   173:       ? `Scene Description: ${scene.visualPromptSeed}`
+   174:       : null
+   175:   }
+   176: 
+   177:   // ?€?€ [CAMERA] ë¸”ë¡ ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   178:   const shotLabel  = SHOT_SIZE_LABELS[cd.shot_size]   || cd.shot_size   || 'Medium shot'
+   179:   const angleLabel = CAMERA_ANGLE_LABELS[cd.camera_angle] || cd.camera_angle || 'eye level'
+   180: 
+   181:   const focusPart = cd.focus_target_id
+   182:     ? `, focused on: ${cd.focus_target_id}${cd.focus_target_type ? ` [${cd.focus_target_type}]` : ''}`
+   183:     : ''
+   184: 
+   185:   const cameraLine = `[CAMERA] ${shotLabel}, ${angleLabel}${focusPart}.`
+   186:   const depthLine  = cd.optical_depth
+   187:     ? `Optical depth ??${cd.optical_depth}.`
+   188:     : null
+   189: 
+   190:   const cameraBlock = [cameraLine, depthLine].filter(Boolean).join(' ')
+   191: 
+   192:   // ?€?€ [PHYSICAL STAGING] ë¸”ë¡ ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   193:   const sentences = pi.map(weaveInteractionSentence).filter(Boolean)
+   194:   const stagingBlock = sentences.length > 0
+   195:     ? `[PHYSICAL STAGING]\n${sentences.join('\n')}`
+   196:     : null
+   197: 
+   198:   // ?€?€ ë³´ì¡° seed (êµ¬í˜• subject/action/lighting/mood ??ë§¥ë½ ì°¸ì¡°?? ?€?€?€?€?€?€?€?€?€?€?€?€?€
+   199:   const seedBlock = scene.visualPromptSeed
+   200:     ? `Scene context: ${scene.visualPromptSeed}`
+   201:     : null
+   202: 
+   203:   // ?€?€ ì¡°ë¦½ ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   204:   return [cameraBlock, stagingBlock, seedBlock].filter(Boolean).join('\n\n')
+   205: }
+   206: 
+   207: // ?€?€?€ Issue 1: Prop Visual Content Identity Lock ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   208: /**
+   209:  * ?¬ì— ?±ìž¥?˜ëŠ” ?Œí’ˆ ì¤?visual_contentê°€ ?¤ì •??ê²ƒë“¤???´ìš©ë¬¼ì„ ê³ ì • ì£¼ìž….
+   210:  * ???ˆë²¨ override(prop_visual_content_overrides)ê°€ ê¸°ë³¸ê°’ë³´???°ì„ .
+   211:  *
+   212:  * visual_contentê°€ ë¹?ë¬¸ìž?´ì¸ ?Œí’ˆ?€ ?¬í•¨?˜ì? ?ŠìŒ:
+   213:  * ??AIê°€ ?´ìš©ë¬¼ì„ ?„ì˜ë¡?ì¶”ì¸¡?˜ì? ?Šë„ë¡??„ë¡¬?„íŠ¸?ì„œ ì¹¨ë¬µ ì²˜ë¦¬
+   214:  *   (Visual Content Fallback: ë¹?ë¬¸ìž??= "?¸í˜•ë§?ë¬˜ì‚¬, ?´ìš©ë¬?ì¶”ì¸¡ ê¸ˆì?")
+   215:  */
+   216: export function buildPropVisualContentBlock(scene, projectData) {
+   217:   const lines = getPropVisualContentEntries(scene, projectData)
+   218:     .map((entry) => {
+   219:       const content = (entry.visualContentKey || '').trim()
+   220:       if (!content) return null
+   221:       return `- ${entry.name}: The content/image displayed on or within this prop is FIXED as: "${content}". Do NOT alter, reinterpret, or substitute this content regardless of scene context.`
+   222:     })
+   223:     .filter(Boolean)
+   224: 
+   225:   if (lines.length === 0) return null
+   226:   return `[PROP VISUAL CONTENT ??IDENTITY LOCK]\n${lines.join('\n')}`
+   227: }
+   228: 
+   229: // ?€?€?€ Issue 2: Prop Face Visibility (Physics Constraint) ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   230: /**
+   231:  * physical_interactions??prop_face ê°’ì„ ê¸°ë°˜?¼ë¡œ ?Œí’ˆ ë©?ê°€?œì„± ?œì•½??ì£¼ìž….
+   232:  * target_idê°€ props ëª©ë¡??ë§¤ì¹­?˜ëŠ” ê²½ìš°?ë§Œ ?œì•½ ?ì„±.
+   233:  * prop_faceê°€ ë¹?ë¬¸ìž?´ì´ê±°ë‚˜ target_idê°€ ?Œí’ˆ???„ë‹ˆë©?ë¬´ì‹œ.
+   234:  */
+   235: const PROP_FACE_RULES = {
+   236:   toward_camera:       (label) => `CRITICAL: The FRONT face of "${label}" is directly facing the camera. Its contents and design are clearly and fully visible.`,
+   237:   away_from_camera:    (label) => `CRITICAL: Only the physical blank BACK surface of "${label}" is visible to the camera. The front contents are completely hidden ??do NOT render or hint at any front-face imagery.`,
+   238:   on_surface_face_up:  (label) => `"${label}" is lying flat, face-up on a surface. Its front contents are visible from above.`,
+   239:   on_surface_face_down:(label) => `"${label}" is lying face-down. Only its blank back is visible.`,
+   240:   edge_on:             (label) => `"${label}" is seen edge-on. Only the edge/thickness is visible ??neither front nor back contents are shown.`,
+   241: }
+   242: 
+   243: export function buildPropFaceVisibilityBlock(scene, projectData) {
+   244:   const resolvedLines = getPropFaceEntries(scene, projectData)
+   245:     .map((entry) => {
+   246:       const rule = PROP_FACE_RULES[entry.visibleFace]
+   247:       if (!rule) return null
+   248:       return rule(entry.name)
+   249:     })
+   250:     .filter(Boolean)
+   251: 
+   252:   if (resolvedLines.length > 0) {
+   253:     return `[PROP FACE VISIBILITY ??PHYSICS CONSTRAINT]\n${resolvedLines.join('\n')}`
+   254:   }
+   255: 
+   256:   const allProps = projectData?.props || []
+   257:   const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
+   258: 
+   259:   const lines = pi
+   260:     .filter(item => item.prop_face && item.target_id && item.target_id !== 'none')
+   261:     .map(item => {
+   262:       const rule = PROP_FACE_RULES[item.prop_face]
+   263:       if (!rule) return null
+   264:       const prop = allProps.find(p =>
+   265:         p.prop_id === item.target_id ||
+   266:         p.name.toLowerCase() === item.target_id.toLowerCase()
+   267:       )
+   268:       if (!prop) return null // ?Œí’ˆ ëª©ë¡???†ëŠ” target_id ???ìš© ????      return rule(prop.name)
+   269:     })
+   270:     .filter(Boolean)
+   271: 
+   272:   if (lines.length === 0) return null
+   273:   return `[PROP FACE VISIBILITY ??PHYSICS CONSTRAINT]\n${lines.join('\n')}`
+   274: }
+   275: 
+   276: export function buildPaletteAnchors(projectData) {
+   277:   const palette = (projectData.customPalette || []).filter(Boolean)
+   278:   if (projectData.style !== 'custom' || palette.length === 0) return null
+   279: 
+   280:   return `PALETTE ANCHORS:
+   281: - Keep the scene color relationships anchored to these dominant palette colors from the primary custom reference image: ${palette.join(', ')}.
+   282: - Use them as overall palette guidance for dominant hues, saturation balance, accent colors, and mood.
+   283: - Do NOT force every color equally into the frame, but keep the final image clearly compatible with this palette family.`
+   284: }
+   285: 
+   286: export const BLOCK_INSERT_SENTINEL = '__BLOCK_INSERT__'
+   287: 
+   288: export function insertPromptBlocks(basePrompt, blocks) {
+   289:   const filteredBlocks = (blocks || []).filter(Boolean)
+   290: 
+   291:   // ?¼í‹°??ë§ˆì»¤ê°€ ?ˆìœ¼ë©??•í™•???„ì¹˜??ì£¼ìž… (regex ì·¨ì•½???„ì „ ?œê±°)
+   292:   if (basePrompt.includes(BLOCK_INSERT_SENTINEL)) {
+   293:     if (filteredBlocks.length === 0) {
+   294:       return basePrompt.replace(`\n\n${BLOCK_INSERT_SENTINEL}`, '')
+   295:     }
+   296:     return basePrompt.replace(BLOCK_INSERT_SENTINEL, filteredBlocks.join('\n\n'))
+   297:   }
+   298: 
+   299:   // ?¼í‹°???†ëŠ” êµ¬í˜• ?„ë¡¬?„íŠ¸(scene.prompt ?€?¥ë³¸) ?´ë°±: ?ì— ì¶”ê?
+   300:   if (filteredBlocks.length === 0) return basePrompt
+   301:   return `${basePrompt}\n\n${filteredBlocks.join('\n\n')}`
+   302: }
+   303: 
+   304: export function composeApiPrompt(basePrompt, newCharBlock, internalBlocks) {
+   305:   const blockRegex = /\n\nCHARACTER (?:CONSISTENCY REQUIREMENTS|INTERACTION):[\s\S]*?(?=\n\n[^\n]|\n*$)/
+   306:   let nextPrompt = basePrompt
+   307: 
+   308:   if (newCharBlock) {
+   309:     if (blockRegex.test(nextPrompt)) {
+   310:       nextPrompt = nextPrompt.replace(blockRegex, `\n\n${newCharBlock}`)
+   311:     } else {
+   312:       nextPrompt = insertPromptBlocks(nextPrompt, [newCharBlock])
+   313:     }
+   314:   } else {
+   315:     nextPrompt = nextPrompt.replace(blockRegex, '')
+   316:   }
+   317: 
+   318:   return insertPromptBlocks(nextPrompt, internalBlocks)
+   319: }
+   320: 
+   321: // ?€?€?€ Camera Override System (Multi-Plane Conflict Resolution) ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   322: /**
+   323:  * ë¬¸ì œ: camera_directiveê°€ close-up/ECUë¥?ì§€?œí•˜?”ë° scene description?? *       ?„ê²½(foreground) + ?ê²½(background) ?…ë¦½ ?¼ì‚¬ì²´ê? ?™ì‹œ??ì¡´ìž¬?˜ë©´
+   324:  *       AIê°€ ì¢ì? ?”ê° ?ˆì— ??ê³µê°„???µì?ë¡??°ê²¨?£ì–´ ê³µê°„ ë¶•ê´´ê°€ ë°œìƒ??
+   325:  *
+   326:  * ?´ê²°: multi-plane ?¬ì´ ê°ì??˜ë©´ narrow shot??deep-focus wide-angle shot?¼ë¡œ
+   327:  *       ê°•ì œ êµì²´. shot labelë§?êµì²´?˜ê³  angle/focus/optical_depth??ë³´ì¡´.
+   328:  *
+   329:  * ?œì™¸:
+   330:  * - first_person_pov: ë°°ê²½ ?¼ì‚¬ì²??¬í•¨???˜ë„??? íƒ?´ë?ë¡?override ê¸ˆì?
+   331:  * - medium_shot ?´ìƒ: ì¶©ë¶„???“ì? ?”ê°?´ë?ë¡?ê°œìž… ë¶ˆí•„?? * - camera_directive ?†ëŠ” êµ¬í˜• ?? [CAMERA] ë¸”ë¡ ?ì²´ê°€ ?†ì–´ ë¬´í•´
+   332:  */
+   333: 
+   334: const OVERRIDE_ELIGIBLE_SHOTS = new Set(['extreme_close_up', 'close_up'])
+   335: 
+   336: const SHOT_LABEL_OVERRIDE_MAP = {
+   337:   'Extreme close-up shot': 'Deep focus wide-angle shot',
+   338:   'Close-up shot':         'Deep focus wide-angle shot',
+   339: }
+   340: 
+   341: /**
+   342:  * Multi-plane ??ê°ì?: ?„ê²½ê³??ê²½???…ë¦½ ?¼ì‚¬ì²´ê? ?™ì‹œ??ì¡´ìž¬?˜ëŠ”ì§€ ?ë³„.
+   343:  * 3ê°?ê²½ë¡œ êµì°¨ ?•ì¸:
+   344:  *   1. backgroundPresence ??AIê°€ ì»¨í…?¤íŠ¸ ë¦¬í”„?ˆì‹œ ì¤?ëª…ì‹œ?ìœ¼ë¡?ì±„ìš´ ë°°ê²½ ?¼ì‚¬ì²??•ë³´ (ê°€??? ë¢°)
+   345:  *   2. visualPromptSeed   ??ê³µê°„ ê¹Šì´ ë¶„ë¦¬ë¥??”ì‹œ?˜ëŠ” ?¤ì›Œ?? *   3. physical_interactions.spatial_vector ???¼ì‚¬ì²?ê°????„ê²½ ë¶„ë¦¬ ë²¡í„°
+   346:  */
+   347: function detectMultiPlaneScene(scene) {
+   348:   // 1?œìœ„: backgroundPresence???´ìš©???ˆìœ¼ë©??ê²½ ?…ë¦½ ?¼ì‚¬ì²?ì¡´ìž¬ ?•ì •
+   349:   if (scene.backgroundPresence && scene.backgroundPresence.trim()) return true
+   350: 
+   351:   // 2?œìœ„: seed?ì„œ ë°°ê²½ ?¼ì‚¬ì²??¤ì›Œ??(?¨ìˆœ setting ë°°ê²½ ?œì™¸, ?…ë¦½ ?¼ì‚¬ì²??œì •)
+   352:   const seed = (scene.visualPromptSeed || '').toLowerCase()
+   353:   if (/\b(in the (far )?background|approaching from|in the distance|from (the )?distance)\b/.test(seed)) return true
+   354: 
+   355:   // 3?œìœ„: physical_interactions??ê¹Šì´ ë¶„ë¦¬ ë²¡í„°
+   356:   const piVectors = (Array.isArray(scene.physical_interactions) ? scene.physical_interactions : [])
+   357:     .map(item => item.spatial_vector || '')
+   358:     .join(' ')
+   359:     .toLowerCase()
+   360:   if (/\b(from the background|from (the )?distance|toward (the )?foreground|moving away from camera)\b/.test(piVectors)) return true
+   361: 
+   362:   return false
+   363: }
+   364: 
+   365: /**
+   366:  * ë°°ê²½ ?¼ì‚¬ì²??€???ë³„: named_character vs atmospheric
+   367:  *
+   368:  * Branch A (named_character): scene.characters???¬í•¨???¸ë¬¼??ë°°ê²½???±ìž¥.
+   369:  *   ??ì¢ì? ?”ê°???“í????¤í† ë¦??¬ì¸???¸ë¬¼ ê´€ê³?ë¥?ë³´ì¡´?????ˆìŒ.
+   370:  *
+   371:  * Branch B (atmospheric): êµ°ì¤‘Â·?¬ë¬¼Â·ë¶„ìœ„ê¸°ì  ë°°ê²½.
+   372:  *   ???”ê° ? ì? + shallow DoFë¡??„ê²½ ?¸ë¬¼ ì§‘ì¤‘.
+   373:  */
+   374: function detectBackgroundSubjectType(scene) {
+   375:   const bgVectorRE = /\b(from the background|from (the )?distance|toward (the )?foreground|moving away from camera)\b/i
+   376:   const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
+   377: 
+   378:   // physical_interactions?ì„œ named character(unspecified_human ?œì™¸)ê°€ ë°°ê²½ ë²¡í„°ë¥?ê°€ì§€ë©???Branch A
+   379:   const hasNamedInBackground = pi.some(item =>
+   380:     item.subject_id &&
+   381:     item.subject_id !== 'unspecified_human' &&
+   382:     bgVectorRE.test(item.spatial_vector || '')
+   383:   )
+   384:   if (hasNamedInBackground) return 'named_character'
+   385: 
+   386:   // backgroundPresenceê°€ enum ???ìœ  ?ìŠ¤?¸ì´ê³?scene.characters ?´ë¦„???¬í•¨?˜ë©´ ??Branch A
+   387:   const bp = (scene.backgroundPresence || '').trim()
+   388:   const anonymousEnumValues = new Set(['none', 'anonymous_sparse', 'occupied_room', 'anonymous_group', 'crowd'])
+   389:   if (bp && !anonymousEnumValues.has(bp.toLowerCase())) {
+   390:     const sceneCharNames = scene.characters || []
+   391:     if (sceneCharNames.some(name => bp.toLowerCase().includes(name.toLowerCase()))) {
+   392:       return 'named_character'
+   393:     }
+   394:   }
+   395: 
+   396:   return 'atmospheric'
+   397: }
+   398: 
+   399: /**
+   400:  * API ?„ì†¡ ì§ì „??ì¡°ë¦½???„ë¡¬?„íŠ¸??camera overrideë¥??ìš©.
+   401:  * scene.camera_directive ?ë³¸ ?°ì´?°ëŠ” ë³€ê²½í•˜ì§€ ?ŠìŒ (?€?¥ë³¸ ë³´ì¡´).
+   402:  *
+   403:  * Branch A (named_character in background):
+   404:  *   close-up ??Deep focus wide-angle shot (?¤í† ë¦??¬ì¸??ë³´ì¡´)
+   405:  *
+   406:  * Branch B (atmospheric background):
+   407:  *   ?”ê° ? ì? + [DEPTH OF FIELD] shallow DoF ë¸”ë¡ ì£¼ìž…
+   408:  */
+   409: export function applyCameraOverride(prompt, scene) {
+   410:   const cd = scene.camera_directive
+   411:   if (!cd) return prompt                                    // êµ¬í˜• ?????¨ìŠ¤
+   412:   if (cd.camera_angle === 'first_person_pov') return prompt // POV ???¨ìŠ¤
+   413:   if (!OVERRIDE_ELIGIBLE_SHOTS.has(cd.shot_size)) return prompt // ?´ë? ?“ì? ?”ê° ???¨ìŠ¤
+   414:   if (!detectMultiPlaneScene(scene)) return prompt          // single-plane ???¨ìŠ¤
+   415: 
+   416:   const subjectType = detectBackgroundSubjectType(scene)
+   417: 
+   418:   if (subjectType === 'named_character') {
+   419:     // Branch A: ë°°ê²½ ?¸ë¬¼??named character ???”ê° ?•ë?ë¡??¤í† ë¦??¬ì¸??ë³´ì¡´
+   420:     let result = prompt
+   421:     for (const [from, to] of Object.entries(SHOT_LABEL_OVERRIDE_MAP)) {
+   422:       if (result.includes(`[CAMERA] ${from}`)) {
+   423:         result = result.replace(`[CAMERA] ${from}`, `[CAMERA] ${to}`)
+   424:         console.log(`[CameraOverride] Branch A: "${from}" ??"${to}" | scene: ${scene.id?.slice(-6) || '?'}`)
+   425:         break
+   426:       }
+   427:     }
+   428:     return result
+   429:   }
+   430: 
+   431:   // Branch B: ë¶„ìœ„ê¸°ì  ë°°ê²½ ???”ê° ? ì? + shallow DoF ì£¼ìž…
+   432:   const dofBlock = `[DEPTH OF FIELD] Shallow depth of field ??foreground subject in razor-sharp focus, background deliberately blurred with smooth bokeh. Background presence serves as atmospheric context only and must not compete with the foreground subject for visual clarity.`
+   433:   console.log(`[CameraOverride] Branch B: shallow DoF injected | scene: ${scene.id?.slice(-6) || '?'}`)
+   434:   return `${prompt}\n\n${dofBlock}`
+   435: }
+   436: 
+   437: // ?€?€?€ Controlled Text Rendering ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   438: /**
+   439:  * ?ìŠ¤?¸ê? ?°ì—¬ ?ˆëŠ” ?Œí’ˆ(?¸ì?, ë¬¸ì„œ, ?ë£¨ë§ˆë¦¬ ?????´ë¡œì¦ˆì—…???? * AIê°€ ë¬´ìž‘??ë¬¸ìžë¥??ì„±?˜ëŠ” ê²ƒì„ ë°©ì?.
+   440:  * - UI ?†ì´??TEXT_BEARING_REë¡??Œí’ˆëª…ì„ ?ë™ ê°ì???ë°œë™
+   441:  * - prop_text_anchors ê°’ì´ ?ˆìœ¼ë©?ì§€???¨ì–´ë§??Œë”ë§? * - ?†ìœ¼ë©?"?ë… ë¶ˆê? ?„ê¸°ì²? ?´ë°±?¼ë¡œ ?˜ê° ì°¨ë‹¨
+   442:  *
+   443:  * ?œì„± ì¡°ê±´:
+   444:  *   - camera_directive.shot_sizeê°€ close_up ?ëŠ” extreme_close_up
+   445:  *   - ?Œí’ˆ ?´ë¦„ ?ëŠ” ?ë¬¸ ?¤ëª…??TEXT_BEARING_RE ?¤ì›Œ?œì— ë§¤ì¹­
+   446:  */
+   447: export const TEXT_BEARING_RE = /\b(letter|letters|document|documents|book|books|scroll|scrolls|note|notes|notebook|notebooks|paper|papers|parchment|papyrus|manuscript|manuscripts|sign|signs|poster|posters|newspaper|newspapers|magazine|magazines|page|pages|tablet|tablets|screen|screens|bible|torah|scripture|scriptures|epistle|epistles|proclamation|proclamations|decree|decrees)\b/i
+   448: 
+   449: export function buildTextAnchorBlock(scene, projectData) {
+   450:   const cd = scene.camera_directive
+   451:   if (!cd) return null
+   452: 
+   453:   const eligibleShots = new Set(['close_up', 'extreme_close_up'])
+   454:   if (!eligibleShots.has(cd.shot_size)) return null
+   455: 
+   456:   const allProps = (projectData?.props || [])
+   457:   const propsInScene = scene.props_in_scene || []
+   458:   const propTextAnchors = scene.prop_text_anchors || {}
+   459: 
+   460:   // prop_orientations ?œê±° ??ëª¨ë“  ?Œí’ˆ??frontë¡?ê°„ì£¼?˜ê³  TEXT_BEARING_RE ë§¤ì¹­ë§?ì²´í¬
+   461:   const textProps = propsInScene
+   462:     .map(pid => allProps.find(p => p.prop_id === pid))
+   463:     .filter(Boolean)
+   464:     .filter(p => TEXT_BEARING_RE.test(p.name) || TEXT_BEARING_RE.test(p.description_en || ''))
+   465: 
+   466:   if (textProps.length === 0) return null
+   467: 
+   468:   const lines = textProps.map(p => {
+   469:     const anchor = (propTextAnchors[p.prop_id] || '').trim()
+   470:     if (anchor) {
+   471:       return [
+   472:         `- ${p.name}: Render ONLY these words in a single short line: "${anchor}". Use period-appropriate handwriting or letterform style matching the scene era. NO other words, no decorative borders or frames around the text area, no additional lines of text.`,
+   473:         `  SURFACE FOCUS: The "${anchor}" text zone is rendered with razor-sharp optical precision. All adjacent written areas on the same surface ??margins, surrounding lines, other text ??are rendered with extreme shallow depth-of-field blur on the surface plane, appearing as illegible smudges. This is a lens macro effect localized to the paper/surface itself, independent of scene depth.`,
+   474:       ].join('\n')
+   475:     }
+   476:     return `- ${p.name}: Any visible text on this surface must be rendered as intentionally illegible period-appropriate script. Use plausible cursive or letterform shapes without forming readable words or sentences. Maximum 1-2 short lines. No modern printed fonts.`
+   477:   })
+   478: 
+   479:   return `[TEXT ANCHOR ??CONTROLLED RENDERING]\nRules below override [CRITICAL RULE - NO TEXT] for the listed text-bearing props only:\n${lines.join('\n')}`
+   480: }
+   481: 
+   482: // ?€?€?€ Prop Face Sanitizer ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   483: /**
+   484:  * physical_interactions?ì„œ prop_faceê°€ ?Œí’ˆ???„ë‹Œ ?€?ì— ?˜ëª» ? ë‹¹??ê²½ìš° ?•ì œ.
+   485:  *
+   486:  * ê²€ì¦?ë°©ë²•: target_idê°€ projectData.props??name ?ëŠ” prop_id?€ ë§¤ì¹­?˜ì? ?Šìœ¼ë©? * prop_faceë¥?ë¹?ë¬¸ìž?´ë¡œ ì´ˆê¸°??
+   487:  * (prop_id ?‘ë‘??`prop_` ê²€?¬ëŠ” target_idê°€ name ?•ì‹?´ë?ë¡??¬ìš© ë¶ˆê?)
+   488:  */
+   489: export function sanitizePhysicalInteractions(physicalInteractions, projectData) {
+   490:   if (!Array.isArray(physicalInteractions)) return []
+   491:   const allProps = projectData?.props || []
+   492:   return physicalInteractions.map(pi => {
+   493:     if (!pi.prop_face) return pi
+   494:     const targetIsProp = allProps.some(p =>
+   495:       p.prop_id === pi.target_id ||
+   496:       p.name.toLowerCase() === (pi.target_id || '').toLowerCase()
+   497:     )
+   498:     if (!targetIsProp) return { ...pi, prop_face: '' }
+   499:     return pi
+   500:   })
+   501: }
+   502: 
+   503: // ?€?€?€ Confirm-Stage Structural Checker ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   504: /**
+   505:  * Step4 ??Step5 ?„í™˜ ì§ì „???„ë¡œ?íŠ¸ êµ¬ì¡°ë¥?ê²€?¬í•˜ê³?ê²½ê³  ë©”ì‹œì§€ ë°°ì—´??ë°˜í™˜.
+   506:  * ?°ì´?°ë? ë³€ê²½í•˜ì§€ ?Šìœ¼ë©??Œë”ë§ì„ ì°¨ë‹¨?˜ì????ŠìŒ.
+   507:  * ë°˜í™˜??ë°°ì—´??ë¹„ì–´?ˆìœ¼ë©??•ìƒ.
+   508:  *
+   509:  * ê²½ê³  ??ª© (4ê°????¬ìš©?ê? ?¤ì œ ?˜ì • ê°€?¥í•œ ??ª©ë§?:
+   510:  * 1. ìºë¦­???œíŠ¸???†ê³  ?¤ëª… ?ìŠ¤?¸ë„ ëª¨ë‘ ë¹„ì–´?ˆëŠ” ìºë¦­?? * 2. variant_assignmentsê°€ ì¡´ìž¬?˜ì? ?ŠëŠ” variantIdë¥?ê°€ë¦¬í‚´
+   511:  * 3. variant_assignments??charKeyê°€ characters???†ìŒ
+   512:  * 4. prop_visual_content_overrides??keyê°€ props???†ìŒ
+   513:  *
+   514:  * ?œì™¸????ª© ë°??´ìœ :
+   515:  * - scene.characters ??characters ë¶ˆì¼ì¹? ê´€ê³„í˜• ?¸ì¹­(?¸ë‹ˆ/?€?????¼ë¡œ ?¸í•œ ?¤íŒ ê²½ê³  ê³¼ë‹¤.
+   516:  *   aliases ?†ì´??êµ¬ì¡°?ìœ¼ë¡??´ê²° ë¶ˆê? ??ë³„ë„ ?„í‚¤?ì²˜ ?´ìŠˆë¡?ë¶„ë¦¬.
+   517:  * - prop_face ?˜ëª» ? ë‹¹: validateProjectData()ê°€ render-time???ë™ sanitize.
+   518:  * - ?¬ì—??ì°¸ì¡°?˜ëŠ” ?Œí’ˆ ID ë¶ˆì¼ì¹? ?™ì¼ ?´ìœ ë¡??œì™¸.
+   519:  */
+   520: export function validateDataStructure(projectData) {
+   521:   if (!projectData || typeof projectData !== 'object') return []
+   522: 
+   523:   const warnings = []
+   524:   const characters = projectData.characters || []
+   525:   const props      = projectData.props      || []
+   526:   const scenes     = projectData.scenes     || []
+   527: 
+   528:   const propIdSet = new Set(props.map(p => p.prop_id))
+   529: 
+   530:   // 1. ìºë¦­???œíŠ¸???†ê³  ?¤ëª…??ëª¨ë‘ ë¹„ì–´?ˆëŠ” ìºë¦­??  characters.forEach(c => {
+   531:     const hasSheet = !!c.combinedSheet
+   532:     const hasDesc  = (c.biometric_description_en || c.styling_description_en || c.description || '').trim()
+   533:     if (!hasSheet && !hasDesc) {
+   534:       warnings.push(`"${c.name}"???¸í˜• ?•ë³´ê°€ ë¹„ì–´ ?ˆì–´?? ?¸ë¬¼ê´€ë¦¬ì—???¤ëª…??ë³´ì™„?˜ê±°??ìºë¦­???œíŠ¸ë¥?ë¨¼ì? ë§Œë“¤??ì£¼ì„¸??`)
+   535:     }
+   536:   })
+   537: 
+   538:   scenes.forEach(s => {
+   539:     const sceneLabel = s.scene_id || s.id || s.title || '(??'
+   540:     const assignments = s.variant_assignments || {}
+   541: 
+   542:     Object.entries(assignments).forEach(([charKey, variantId]) => {
+   543:       const char = characters.find(c => c.id === charKey || c.name === charKey)
+   544: 
+   545:       // 3. charKey ?ì²´ê°€ characters???†ìŒ
+   546:       if (!char) {
+   547:         warnings.push(`${sceneLabel} ?¥ë©´?ì„œ ?¤ì •???¸ë¬¼ "${charKey}"??ì°¾ì„ ???†ì–´?? ?¸ë¬¼ê´€ë¦¬ì—???´ë¦„??ë°”ë€Œê±°???? œ??ê±??„ë‹Œì§€ ?•ì¸??ì£¼ì„¸??`)
+   548:         return
+   549:       }
+   550: 
+   551:       // 2. variantIdê°€ ?´ë‹¹ ìºë¦­?°ì˜ variants???†ìŒ
+   552:       const found = (char.variants || []).some(v => v.variant_id === variantId)
+   553:       if (!found) {
+   554:         warnings.push(`${sceneLabel} ?¥ë©´?ì„œ "${char.name}"?ê²Œ ?ìš©?˜ë ¤???˜ìƒ/?íƒœ ?¤ì •??ì°¾ì„ ???†ì–´?? ?¸ë¬¼ê´€ë¦¬ì—??ë°°ë¦¬?¸íŠ¸ ëª©ë¡???•ì¸??ì£¼ì„¸??`)
+   555:       }
+   556:     })
+   557: 
+   558:     // 4. prop_visual_content_overrides??keyê°€ props???†ìŒ
+   559:     const overrides = s.prop_visual_content_overrides || {}
+   560:     Object.keys(overrides).forEach(pid => {
+   561:       if (!propIdSet.has(pid)) {
+   562:         warnings.push(`${sceneLabel} ?¥ë©´???Œí’ˆ ?´ìš© ?¤ì • ì¤??°ê²°?˜ì? ?Šì? ??ª©???ˆì–´?? ?Œí’ˆ ?´ë¦„??ë³€ê²½ëê±°ë‚˜ ?? œ??ê±??„ë‹Œì§€ ?•ì¸??ì£¼ì„¸??`)
+   563:       }
+   564:     })
+   565:   })
+   566: 
+   567:   return warnings
+   568: }
+   569: 
+   570: // ?€?€?€ Project Data Validator (Render-time Sanitizer) ?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€?€
+   571: /**
+   572:  * ?Œë”ë§?ì§ì „???„ë¡œ?íŠ¸ ?°ì´?°ì˜ êµ¬ì¡°??ë¬´ê²°?±ì„ ê²€ì¦?
+   573:  * ë§ˆì´ê·¸ë ˆ?´ì…˜ ë¯¸ì™„ë£Œë‚˜ AI ì¶œë ¥ ?¤ë¥˜ë¡?ë°œìƒ?????ˆëŠ” ê²°í•¨???¬ì „???•ì œ.
+   574:  *
+   575:  * ê²€ì¦???ª©:
+   576:  * 1. character.biometric_description_en ?„ë½ ??êµ¬í˜• description?ì„œ ?´ê?
+   577:  * 2. prop_faceê°€ ?Œí’ˆ???„ë‹Œ ?€?ì— ? ë‹¹??ê²½ìš° ë¹?ë¬¸ìž?´ë¡œ ì´ˆê¸°?? * 3. prop.visual_content ?„ë½ ??ë¹?ë¬¸ìž?´ë¡œ ì´ˆê¸°?? * 4. scene.prop_visual_content_overrides ?„ë½ ??ë¹?ê°ì²´ë¡?ì´ˆê¸°?? */
+   578: export function validateProjectData(projectData) {
+   579:   if (!projectData || typeof projectData !== 'object') return projectData
+   580: 
+   581:   const characters = (projectData.characters || []).map(c => ({
+   582:     ...c,
+   583:     // biometric ?†ìœ¼ë©?êµ¬í˜• description ?´ê?, ê·¸ê²ƒ???†ìœ¼ë©?ë¹?ë¬¸ìž??    biometric_description_en: c.biometric_description_en || c.description || '',
+   584:     styling_description_en:   c.styling_description_en   || '',
+   585:   }))
+   586: 
+   587:   const props = (projectData.props || []).map(p => ({
+   588:     ...p,
+   589:     visual_content: p.visual_content ?? '',
+   590:   }))
+   591: 
+   592:   const scenes = (projectData.scenes || []).map(s => ({
+   593:     ...s,
+   594:     scenePropOverrides: (s.scenePropOverrides && typeof s.scenePropOverrides === 'object')
+   595:       ? s.scenePropOverrides
+   596:       : {},
+   597:     prop_visual_content_overrides: (s.prop_visual_content_overrides && typeof s.prop_visual_content_overrides === 'object')
+   598:       ? s.prop_visual_content_overrides
+   599:       : {},
+   600:     physical_interactions: sanitizePhysicalInteractions(s.physical_interactions, { props }),
+   601:   }))
+   602: 
+   603:   return { ...projectData, characters, props, scenes }
+   604: }

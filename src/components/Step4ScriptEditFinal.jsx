@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { generateText } from '../utils/gemini'
+import { recomputeProjectRenderStates } from '../utils/renderState'
 
 function markSceneContextDirty(scene, overrides = {}) {
   return {
@@ -20,6 +21,8 @@ function markSceneContextDirty(scene, overrides = {}) {
     timeOfDay: overrides.timeOfDay ?? '',
     visualPromptSeed: undefined,
     prompt: undefined,
+    render_state: null,
+    promptUserEdited: false,
     sceneContextNeedsRefresh: true,
     characterPromptNeedsRefresh: false,
   }
@@ -588,6 +591,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
     )
 
     if (!apiKey || refreshTargets.length === 0) {
+      onChange(recomputeProjectRenderStates({ ...data, scenes }))
       onNext()
       return
     }
@@ -650,7 +654,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
           shotRefinement: refreshed.shot_refinement || scene.shotRefinement || '',
           timeOfDay: refreshed.time_of_day || scene.timeOfDay || '',
           visualPromptSeed: nextVisualPromptSeed,
-          prompt: protectedSeed ? scene.prompt : undefined,
+          prompt: scene.promptUserEdited ? scene.prompt : undefined,
           sceneContextNeedsRefresh: false,
           characterPromptNeedsRefresh: false,
         }
@@ -671,12 +675,12 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
           : { ...scene, props_in_scene: merged }
       })
 
-      onChange({
+      onChange(recomputeProjectRenderStates({
         ...data,
         inferredLocations: mergedInferredLocations,
         spatialGroups,
         scenes: finalScenes,
-      })
+      }))
       onNext()
     } catch (error) {
       console.error('final scene context refresh failed:', error)

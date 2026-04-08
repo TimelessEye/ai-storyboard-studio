@@ -1,0 +1,203 @@
+     1: import { useState } from 'react'
+     2: import StepIndicator from './components/StepIndicator'
+     3: import Step1StyleSelect from './components/Step1StyleSelect'
+     4: import Step2ScriptInput from './components/Step2ScriptInputClean'
+     5: import Step3Analysis from './components/Step3Analysis'
+     6: import Step4ScriptEdit from './components/Step4ScriptEditFinal'
+     7: import Step5Studio from './components/Step5Studio'
+     8: import { validateDataStructure } from './utils/step5PromptComposer'
+     9: import { recomputeProjectRenderStates } from './utils/renderState'
+    10: 
+    11: const STEP_NAMES = ['스타일 선택', '대본 입력', '인물장소 분석', '대본 편집', '스튜디오']
+    12: 
+    13: const initialProjectData = {
+    14:   schema_version: '1.5.0',
+    15:   style: null,
+    16:   ratio: '16:9',
+    17:   customImagePreviews: [],
+    18:   customPalette: [],
+    19:   customStyleDescription: '',
+    20:   script: '',
+    21:   backgrounds: [{ id: 'bg_1', description: '' }],
+    22:   characters: [],
+    23:   locations: [],
+    24:   inferredLocations: [],
+    25:   spatialGroups: [],
+    26:   props: [],
+    27:   scenes: [],
+    28: }
+    29: 
+    30: // 구버전 JSON 로드 시 새 필드를 초기화하는 마이그레이션 함수
+    31: export function migrateProjectData(data) {
+    32:   if (!data || typeof data !== 'object') return initialProjectData
+    33:   const migrated = { ...initialProjectData, ...data }
+    34:   migrated.schema_version = '1.5.0'
+    35: 
+    36:   // ── Props: visual_content 신규 필드 ───────────────────────────────────────
+    37:   migrated.props = Array.isArray(data.props) ? data.props.map(p => ({
+    38:     ...p,
+    39:     asset_type:     p.asset_type     || 'prop',
+    40:     visual_content: p.visual_content ?? '',
+    41:     variants: Array.isArray(p.variants) ? p.variants : [],
+    42:   })) : []
+    43: 
+    44:   // ── Characters: biometric/styling 분리 마이그레이션 ───────────────────────
+    45:   // v1.3.0 이전: description 단일 필드 → biometric_description_en에 전체 이관.
+    46:   // styling_description_en은 빈 문자열로 초기화 (Step 3 재분석 권장).
+    47:   // getFullDescription()이 구형 description을 폴백으로 지원하므로 하위호환 보장.
+    48:   migrated.characters = (Array.isArray(data.characters) ? data.characters : []).map(c => ({
+    49:     ...c,
+    50:     biometric_description_en: c.biometric_description_en ?? (c.description || ''),
+    51:     styling_description_en:   c.styling_description_en   ?? '',
+    52:     variants: Array.isArray(c.variants) ? c.variants : [],
+    53:   }))
+    54: 
+    55:   // ── Scenes: 신규 필드 초기화 ─────────────────────────────────────────────
+    56:   migrated.scenes = (Array.isArray(data.scenes) ? data.scenes : []).map(s => ({
+    57:     ...s,
+    58:     is_manually_edited: s.is_manually_edited ?? false,
+    59:     props_in_scene:     Array.isArray(s.props_in_scene) ? s.props_in_scene : [],
+    60:     variant_assignments: (s.variant_assignments && typeof s.variant_assignments === 'object') ? s.variant_assignments : {},
+    61:     // v1.2.0
+    62:     camera_directive:     (s.camera_directive && typeof s.camera_directive === 'object') ? s.camera_directive : null,
+    63:     physical_interactions: Array.isArray(s.physical_interactions)
+    64:       ? s.physical_interactions.map(pi => ({
+    65:           ...pi,
+    66:           prop_face: pi.prop_face ?? '', // v1.4.0: 소품 면 방향
+    67:         }))
+    68:       : [],
+    69:     // v1.3.0
+    70:     prop_text_anchors: (s.prop_text_anchors && typeof s.prop_text_anchors === 'object') ? s.prop_text_anchors : {},
+    71:     // v1.4.0
+    72:     prop_visual_content_overrides: (s.prop_visual_content_overrides && typeof s.prop_visual_content_overrides === 'object') ? s.prop_visual_content_overrides : {},
+    73:     scenePropOverrides: (s.scenePropOverrides && typeof s.scenePropOverrides === 'object') ? s.scenePropOverrides : {},
+    74:     render_state: (s.render_state && typeof s.render_state === 'object') ? s.render_state : null,
+    75:     promptUserEdited: s.promptUserEdited ?? false,
+    76:   }))
+    77: 
+    78:   return recomputeProjectRenderStates(migrated)
+    79: }
+    80: 
+    81: function PreflightWarningModal({ warnings, onProceed, onClose }) {
+    82:   return (
+    83:     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
+    84:       <div className="bg-gray-900 border border-amber-700/50 rounded-2xl p-6 w-full max-w-lg mx-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    85:         <div className="flex items-center gap-2 mb-1">
+    86:           <svg className="w-4 h-4 text-amber-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+    87:             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+    88:           </svg>
+    89:           <h2 className="text-sm font-semibold text-amber-300">스튜디오 진입 전 확인 사항</h2>
+    90:         </div>
+    91:         <p className="text-xs text-gray-500 mb-4">아래 항목을 수정하면 이미지 생성 결과가 더 안정적입니다. 그대로 진행할 수도 있습니다.</p>
+    92:         <ul className="space-y-2 mb-5 max-h-56 overflow-y-auto pr-1">
+    93:           {warnings.map((w, i) => (
+    94:             <li key={i} className="flex items-start gap-2 text-xs text-amber-200/80 bg-amber-900/20 border border-amber-700/30 rounded-lg px-3 py-2">
+    95:               <span className="text-amber-500 mt-0.5 flex-shrink-0">?</span>
+    96:               <span>{w}</span>
+    97:             </li>
+    98:           ))}
+    99:         </ul>
+   100:         <div className="flex gap-2 justify-end">
+   101:           <button onClick={onClose} className="text-sm px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 transition-colors">돌아가기</button>
+   102:           <button onClick={onProceed} className="text-sm px-5 py-2 rounded-xl bg-amber-700 hover:bg-amber-600 text-white font-medium transition-colors">그래도 진행</button>
+   103:         </div>
+   104:       </div>
+   105:     </div>
+   106:   )
+   107: }
+   108: 
+   109: function ApiKeyModal({ apiKey, onSave, onClose }) {
+   110:   const [val, setVal] = useState(apiKey)
+   111:   const [show, setShow] = useState(false)
+   112: 
+   113:   return (
+   114:     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
+   115:       <div className="bg-gray-900 border border-gray-700 rounded-2xl p-6 w-full max-w-sm mx-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+   116:         <h2 className="text-base font-semibold text-white mb-1">Gemini API 키 설정</h2>
+   117:         <p className="text-xs text-gray-500 mb-4">
+   118:           Google AI Studio에서 발급받은 API 키를 입력하세요.
+   119:           <br />
+   120:           키는 브라우저에만 저장되며 서버로 전송되지 않습니다.
+   121:         </p>
+   122:         <div className="relative">
+   123:           <input type={show ? 'text' : 'password'} value={val} onChange={(e) => setVal(e.target.value)} placeholder="AIza..." className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-brand-500 pr-20" />
+   124:           <button onClick={() => setShow((s) => !s)} className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-gray-500 hover:text-gray-300 px-2 py-1">{show ? '숨기기' : '보기'}</button>
+   125:         </div>
+   126:         <div className="flex gap-2 mt-4 justify-end">
+   127:           <button onClick={onClose} className="text-sm px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300">취소</button>
+   128:           <button onClick={() => { onSave(val.trim()); onClose() }} className="text-sm px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-medium">저장</button>
+   129:         </div>
+   130:       </div>
+   131:     </div>
+   132:   )
+   133: }
+   134: 
+   135: export default function App() {
+   136:   const [currentStep, setCurrentStep] = useState(1)
+   137:   const [projectData, setProjectData] = useState(initialProjectData)
+   138:   const [apiKey, setApiKey] = useState(() => localStorage.getItem('gemini_api_key') || '')
+   139:   const [showApiModal, setShowApiModal] = useState(false)
+   140:   const [preflightWarnings, setPreflightWarnings] = useState([])
+   141:   const [showPreflightModal, setShowPreflightModal] = useState(false)
+   142: 
+   143:   const saveApiKey = (key) => {
+   144:     setApiKey(key)
+   145:     localStorage.setItem('gemini_api_key', key)
+   146:   }
+   147: 
+   148:   const handleStep4Next = () => {
+   149:     const warnings = validateDataStructure(projectData)
+   150:     if (warnings.length > 0) {
+   151:       setPreflightWarnings(warnings)
+   152:       setShowPreflightModal(true)
+   153:     } else {
+   154:       setCurrentStep(5)
+   155:     }
+   156:   }
+   157: 
+   158:   return (
+   159:     <div className="min-h-screen bg-gray-950 text-gray-100 flex flex-col">
+   160:       <header className="border-b border-gray-800 bg-gray-950/80 backdrop-blur-sm sticky top-0 z-40">
+   161:         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+   162:           <div className="flex items-center gap-3">
+   163:             <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-brand-500 to-purple-600 flex items-center justify-center">
+   164:               <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+   165:                 <path strokeLinecap="round" strokeLinejoin="round" d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
+   166:               </svg>
+   167:             </div>
+   168:             <span className="font-bold text-sm text-white tracking-tight">AI Storyboard Studio</span>
+   169:           </div>
+   170:           <div className="flex items-center gap-2">
+   171:             <span className="text-xs text-gray-600 hidden sm:inline">Step {currentStep} ? {STEP_NAMES[currentStep - 1]}</span>
+   172:             <button onClick={() => setShowApiModal(true)} className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border transition-colors ${apiKey ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-400 hover:bg-emerald-900/50' : 'bg-amber-900/30 border-amber-700/50 text-amber-400 hover:bg-amber-900/50 animate-pulse'}`}>
+   173:               <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+   174:                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+   175:               </svg>
+   176:               {apiKey ? 'API 연결됨' : 'API 키 필요'}
+   177:             </button>
+   178:             <button onClick={() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...projectData, _savedAt: new Date().toISOString() }, null, 2)], { type: 'application/json' })); a.download = `storyboard_${Date.now()}.json`; a.click() }} className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors">프로젝트 저장</button>
+   179:           </div>
+   180:         </div>
+   181:       </header>
+   182:       <div className="border-b border-gray-800/60 bg-gray-950">
+   183:         <StepIndicator currentStep={currentStep} />
+   184:       </div>
+   185:       <main className="flex-1 py-8">
+   186:         {currentStep === 1 && <Step1StyleSelect data={projectData} onChange={setProjectData} onNext={() => setCurrentStep(2)} />}
+   187:         {currentStep === 2 && <Step2ScriptInput data={projectData} onChange={setProjectData} onNext={() => setCurrentStep(3)} onPrev={() => setCurrentStep(1)} apiKey={apiKey} />}
+   188:         {currentStep === 3 && <Step3Analysis data={projectData} onChange={setProjectData} onNext={() => setCurrentStep(4)} onPrev={() => setCurrentStep(2)} apiKey={apiKey} />}
+   189:         {currentStep === 4 && <Step4ScriptEdit data={projectData} onChange={setProjectData} onNext={handleStep4Next} onPrev={() => setCurrentStep(3)} apiKey={apiKey} />}
+   190:         {currentStep === 5 && <Step5Studio data={projectData} onChange={setProjectData} onPrev={() => setCurrentStep(4)} apiKey={apiKey} />}
+   191:       </main>
+   192:       <div className="h-px bg-gradient-to-r from-transparent via-brand-500/20 to-transparent" />
+   193:       {showApiModal && <ApiKeyModal apiKey={apiKey} onSave={saveApiKey} onClose={() => setShowApiModal(false)} />}
+   194:       {showPreflightModal && (
+   195:         <PreflightWarningModal
+   196:           warnings={preflightWarnings}
+   197:           onProceed={() => { setShowPreflightModal(false); setCurrentStep(5) }}
+   198:           onClose={() => setShowPreflightModal(false)}
+   199:         />
+   200:       )}
+   201:     </div>
+   202:   )
+   203: }
