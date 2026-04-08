@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+.env.*
+*.log
+*.zip
+*.pptx
+*.pdf
+
+backups/
+project_backups/
+generated/
+exports/
+private_assets/
+temp/
