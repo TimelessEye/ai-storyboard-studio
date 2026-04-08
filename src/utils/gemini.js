@@ -1,0 +1,566 @@
+const BASE_V1BETA = 'https://generativelanguage.googleapis.com/v1beta'
+const BASE_V1     = 'https://generativelanguage.googleapis.com/v1'
+
+// ─── 장면 이미지 생성용 전체 스타일 프롬프트 (SPEC 8.2.2) ─────────────────────
+export const STYLE_PROMPTS_FULL = {
+  webtoon:    'Style: Premium Korean webtoon illustration. Bold, clean black linework with consistent line weight (thick outlines for characters, thin for details). High-contrast cel shading with sharp shadow edges, no gradient blending. Vibrant saturated color palette with strong highlights. Character proportions: semi-realistic with slightly enlarged eyes and refined facial features. Digital painting finish with smooth, clean surfaces. No visible brushstrokes or paper texture. Backgrounds rendered with atmospheric perspective and clean architectural lines.',
+  anime:      'Style: Studio Ghibli-inspired theatrical 2D animation. Soft, rounded linework with gentle line weight variation. Watercolor-influenced color palette with warm, muted tones and pastel highlights. Soft gradient shading with smooth transitions between light and shadow. Character proportions: naturalistic with gentle, expressive features and rounded forms. Backgrounds painted in lush, detailed watercolor style with visible soft brushwork. Atmospheric lighting with god rays, dappled sunlight, or warm interior glow. Overall feeling of hand-painted warmth and nostalgic beauty.',
+  claymation: 'Style: Claymation stop-motion animation. Characters and objects must look like real plasticine clay with visible thumbprints, fingerprint impressions, and material imperfections on surfaces. Clothing should look like felt, fabric, or knitted material. Eyes are bead-like or button-like. Lighting mimics a miniature physical studio set with soft, cinematic three-point lighting. Background is a miniature diorama with physical materials (cardboard, wood, fabric). Slight depth-of-field blur to enhance miniature scale. Color palette is warm and tactile with slightly desaturated tones.',
+  custom:     'Style: Mimic the art style of the provided reference image exactly. Analyze and replicate: (1) line quality — thickness, consistency, and edge treatment, (2) color palette — exact hue ranges, saturation levels, and dominant colors, (3) shading method — cel shading, gradient, hatching, or flat color, (4) texture — smooth digital, brushstroke, grain, or paper texture, (5) character proportions and facial style, (6) background rendering approach. Maintain perfect visual consistency with the reference across all generated images.',
+}
+
+// ─── 텍스트 생성 스키마 ──────────────────────────────────────────────────────
+export const SCRIPT_ANALYSIS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    characters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name:                    { type: 'STRING' },
+          biometric_description_en:{ type: 'STRING' }, // 불변 생체 특성 (골격·이목구비·인종·기본 피부톤·눈동자 색·나이대·골격 크기와 키). ※ 머리카락 속성 전체(색·길이·모질·스타일) 절대 포함 금지. ※ 체중·근육량 등 가변 신체 상태도 제외
+          styling_description_en:  { type: 'STRING' }, // 가변 스타일링 전체: 기본 의상·악세서리·메이크업 + 모든 헤어 속성(색·기장·모질·스타일) + 현재 체중·체형 상태(야위었음·근육질 등 배리언트로 교체 가능한 신체 상태 포함)
+          emotions_detected:       { type: 'ARRAY', items: { type: 'STRING' } },
+        },
+        required: ['name', 'biometric_description_en', 'styling_description_en', 'emotions_detected'],
+      },
+    },
+    places: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name:           { type: 'STRING' },
+          description_en: { type: 'STRING' },
+        },
+        required: ['name', 'description_en'],
+      },
+    },
+    props: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          prop_id:        { type: 'STRING' },
+          name:           { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          asset_type:     { type: 'STRING' },
+          visual_content: { type: 'STRING' }, // 액자식 소품(사진·거울·책·편지 등)의 내부 콘텐츠 고정 묘사. 해당 없으면 빈 문자열
+        },
+        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content'],
+      },
+    },
+  },
+  required: ['characters', 'places', 'props'],
+}
+
+// ─── 개별 캐릭터 설명 생성·재생성용 스키마 ────────────────────────────────────
+// buildDescriptionPrompt와 함께 generateStructuredText에서 사용.
+// biometric: 불변 생체 특성 (얼굴 골격·이목구비·인종·기본 피부톤·눈동자 색·나이대·골격 크기와 키)
+//   ※ 머리카락 속성 전체(색·길이·모질·스타일)와 체중·근육량 등 가변 상태 완전 제외
+// styling: 가변 스타일링 전체 (기본 의상·악세서리·메이크업 + 모든 헤어 속성 + 체중·체형 상태)
+//   ※ 씬/배리언트에 따라 교체될 수 있는 모든 요소
+export const CHARACTER_DESCRIPTION_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    biometric_description_en: { type: 'STRING' }, // 불변 생체 특성 (얼굴 골격·이목구비·인종·피부톤·눈동자 색·나이대·골격 크기와 키). 머리카락·체중 완전 제외
+    styling_description_en:   { type: 'STRING' }, // 가변 스타일링 전체 (의상·악세서리·메이크업 + 모든 헤어 속성 + 체중/체형 상태)
+  },
+  required: ['biometric_description_en', 'styling_description_en'],
+}
+
+// ─── Step5 장면 설명 재생성용 스키마 (fallback seed 경로에서 사용) ──────────────
+export const SCENE_DESCRIPTION_REFRESH_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    visual_prompt_seed: { type: 'STRING' }, // 4-6 sentence English cinematic description
+    camera_directive: {
+      type: 'OBJECT',
+      properties: {
+        shot_size:         { type: 'STRING' }, // extreme_close_up | close_up | medium_shot | full_shot | establishing_shot
+        camera_angle:      { type: 'STRING' }, // eye_level | high_angle | low_angle | over_the_shoulder | first_person_pov
+        focus_target_id:   { type: 'STRING' }, // character name / prop name / environment element — NEVER empty
+        focus_target_type: { type: 'STRING' }, // "character" | "prop" | "environment"
+        optical_depth:     { type: 'STRING' }, // depth description or empty string
+      },
+      required: ['shot_size', 'camera_angle', 'focus_target_id', 'focus_target_type', 'optical_depth'],
+    },
+    physical_interactions: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          subject_id:     { type: 'STRING' }, // character name or "unspecified_human"
+          target_id:      { type: 'STRING' }, // character/prop name or "none"
+          contact_points: { type: 'STRING' }, // physical grip/hold/touch state or ""
+          spatial_vector: { type: 'STRING' }, // geometric movement/gaze direction — always required
+          prop_face:      { type: 'STRING' }, // target_id가 등록된 소품(Prop)일 때만 카메라 기준 면 방향을 기록. target_id가 인물이거나 소품이 아닐 경우 반드시 ""
+        },
+        required: ['subject_id', 'target_id', 'spatial_vector', 'prop_face'],
+      },
+    },
+  },
+  required: ['visual_prompt_seed', 'camera_directive', 'physical_interactions'],
+}
+
+export const SCENE_SPLIT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    scenes: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          scene_id:          { type: 'STRING' },
+          characters:        { type: 'ARRAY', items: { type: 'STRING' } },
+          setting_name:      { type: 'STRING' },
+          time_of_day:       { type: 'STRING' },
+          weather_condition: { type: 'STRING' },
+          spatial_group_id:  { type: 'STRING' },
+          spatial_role:      { type: 'STRING' },
+          spatial_continuity:{ type: 'STRING' },
+          start_block_index: { type: 'INTEGER' },
+          end_block_index:   { type: 'INTEGER' },
+          summary:           { type: 'STRING' },
+          visual_prompt_seed: { type: 'STRING' }, // 4-6 sentence English cinematic description: subject, action, lighting, composition, mood
+        },
+        required: ['scene_id', 'characters', 'setting_name', 'start_block_index', 'end_block_index', 'summary', 'visual_prompt_seed'],
+      },
+    },
+  },
+  required: ['scenes'],
+}
+
+// ─── 텍스트 생성 (인물 설명 등) ──────────────────────────────────────────────
+export async function generateText({ prompt, apiKey, maxOutputTokens = 2048 }) {
+  let lastError = null
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const res = await fetch(
+      `${BASE_V1BETA}/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.7, maxOutputTokens },
+        }),
+      }
+    )
+
+    if (res.ok) {
+      const data = await res.json()
+      return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? ''
+    }
+
+    const err = await res.json().catch(() => ({}))
+    const message = err.error?.message || `API 오류 ${res.status}`
+    lastError = new Error(message)
+
+    const retriable = res.status >= 500 || /internal error|overloaded|unavailable/i.test(message)
+    if (!retriable || attempt === 2) break
+
+    const delayMs = 700 * (attempt + 1)
+    await new Promise((resolve) => setTimeout(resolve, delayMs))
+  }
+
+  throw lastError || new Error('텍스트 생성에 실패했습니다.')
+}
+
+// ─── 구조화된 JSON 생성 (responseSchema 강제) ────────────────────────────────
+// thinkingBudget: 0이면 thinking 비활성화 (단순 출력 용도), null이면 모델 기본값 사용
+export async function generateStructuredText({ prompt, apiKey, schema, maxOutputTokens = 8192, thinkingBudget = null }) {
+  let lastError = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const generationConfig = {
+      temperature: 0.7,
+      maxOutputTokens,
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+    }
+    if (thinkingBudget !== null) {
+      generationConfig.thinkingConfig = { thinkingBudget }
+    }
+    const res = await fetch(
+      `${BASE_V1BETA}/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig,
+        }),
+      }
+    )
+    if (res.ok) {
+      const data = await res.json()
+      const parts = data.candidates?.[0]?.content?.parts ?? []
+      // Gemini 2.5 Flash는 thought 파트를 먼저 출력하고 실제 JSON을 마지막에 넣음.
+      // thought가 아닌 파트 중 마지막 것이 실제 응답.
+      const responsePart = [...parts].reverse().find(p => !p.thought && p.text) ?? {}
+      const text = (responsePart.text ?? '').trim()
+      try {
+        return JSON.parse(text)
+      } catch {
+        throw new Error(`JSON 파싱 실패 — finishReason: ${data.candidates?.[0]?.finishReason}, 응답 미리보기: "${text.slice(0, 80)}"`)
+      }
+    }
+    const err = await res.json().catch(() => ({}))
+    const message = err.error?.message || `API 오류 ${res.status}`
+    lastError = new Error(message)
+    const retriable = res.status >= 500 || /internal error|overloaded|unavailable/i.test(message)
+    if (!retriable || attempt === 2) break
+    await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)))
+  }
+  throw lastError || new Error('구조화 텍스트 생성에 실패했습니다.')
+}
+
+// ─── 이미지 생성 (캐릭터 시트 / 장면 이미지) ─────────────────────────────────
+// referenceImages: base64 data URL 배열 (캐릭터 시트 등 참조 이미지)
+export async function generateImage({ prompt, apiKey, referenceImages = [], mode = 'full' }) {
+  const MODEL = 'gemini-3.1-flash-image-preview'
+  // 모델은 해상도 파라미터를 지원하지 않음. temperature로 품질 차이를 적용.
+  // preview: temperature 1.0 (빠른 생성), full: temperature 0.7 (안정적 고품질)
+  const temperature = mode === 'preview' ? 1.0 : 0.7
+  console.log(`[generateImage] 모델: ${MODEL} | 모드: ${mode} | temperature: ${temperature} | 참조이미지: ${referenceImages.length}개`)
+
+  const refParts = referenceImages.slice(0, 14).map(dataUrl => {
+    const mimeType = dataUrl.match(/data:(.*?);/)?.[1] || 'image/png'
+    const data = dataUrl.split(',')[1]
+    return { inlineData: { mimeType, data } }
+  })
+
+  // gemini-3.1-flash-image-preview는 Gemini 모델 계열이므로 generationConfig.negativePrompt 미지원
+  // (Imagen API 전용 파라미터) — 네거티브 제어는 텍스트 프롬프트 내 [NEGATIVE / AVOID] 블록으로 처리
+  const generationConfig = {
+    responseModalities: ['IMAGE', 'TEXT'],
+    temperature,
+  }
+
+  const res = await fetch(
+    `${BASE_V1BETA}/models/${MODEL}:generateContent?key=${apiKey}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [...refParts, { text: prompt }] }],
+        generationConfig,
+      }),
+    }
+  )
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error?.message || `API 오류 ${res.status}`)
+  }
+  const data = await res.json()
+  const imagePart = data.candidates?.[0]?.content?.parts?.find(p => p.inlineData)
+  if (!imagePart) {
+    throw new Error('이미지가 응답에 포함되지 않았습니다. API 키 또는 모델을 확인하세요.')
+  }
+  return `data:${imagePart.inlineData.mimeType};base64,${imagePart.inlineData.data}`
+}
+
+// ─── 캐릭터 설명 생성 프롬프트 ───────────────────────────────────────────────
+function extractCharacterShapeLanguage(customStyleDescription = '') {
+  const line = (customStyleDescription || '')
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .find((entry) => /^CHARACTER_SHAPE_LANGUAGE:/i.test(entry))
+
+  return line
+    ? line.replace(/^CHARACTER_SHAPE_LANGUAGE:\s*/i, '').trim()
+    : ''
+}
+
+export function buildDescriptionPrompt(name, scriptContext, customStyleDescription = '', backgrounds = []) {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `
+Reference character design language hint:
+- Use this as inspiration for face design, proportions, hair massing, silhouette language, and clothing shape treatment only.
+- Do NOT copy a specific person or exact costume from the reference.
+- Character shape language: ${characterShapeLanguage}
+`
+    : ''
+  const filledBgs = (backgrounds || []).filter(b => b.description && b.description.trim())
+  const eraBlock = filledBgs.length > 0
+    ? `
+Era and Setting Context: ${filledBgs.map(b => b.description.trim()).join('; ')}. Infer clothing, materials, and accessories appropriate for this era and setting.
+`
+    : ''
+
+  return `You are an art director for an animated production. Based on the following Korean script excerpt, describe the character "${name}"'s physical appearance in English, split into two strictly separated fields.
+
+FIELD 1 — biometric_description_en (immutable biological traits, 1-2 sentences):
+- Include ONLY: facial bone structure, facial features (eye/nose/lip shape), race/ethnicity, base skin tone, eye color, approximate age range, skeletal frame size and height, and overall visual impression.
+- STRICTLY EXCLUDE: any hair attributes (color, length, texture, style), body weight/muscle mass, clothing, accessories.
+
+FIELD 2 — styling_description_en (mutable styling, 1-2 sentences):
+- Include: ALL hair attributes (color, length, texture, style) + default clothing + accessories + makeup + default body condition (slim, muscular, etc.).
+- Describe all as the character's DEFAULT state. These are variant-replaceable elements — they can be overridden or changed per scene via variant.
+
+Rules for BOTH fields:
+- DIRECTOR'S CALL: If the script gives few details, you as the director MUST commit to ONE specific, definitive visual choice. State it with certainty. NEVER use hedging words: "or", "maybe", "either", "could be", "possibly", "perhaps". (Wrong: "bob or long hair". Right: "shoulder-length bob".)
+- Do NOT describe scene-specific actions or momentary states.
+- Do NOT use vague phrases like "a male figure", "a female figure", "a person", or "someone".
+- Each character must have a visually distinct identity point.
+- Infer a plausible, period-appropriate appearance from role, era, tone, and story context when explicit details are missing.
+${shapeHintBlock}${eraBlock}
+Script excerpt:
+"""
+${scriptContext}
+"""`
+}
+
+// ─── 대본 전체 분석 프롬프트 (인물 + 장소 추출) ──────────────────────────────
+export function buildScriptAnalysisPrompt(script, customStyleDescription = '') {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\n\n[참조 스타일의 캐릭터 조형 힌트]\n- 아래 캐릭터 스타일 힌트는 얼굴형, 눈매, 머리 덩어리 처리, 비율감, 실루엣, 의상 형태감에만 참고해라.\n- 특정 인물이나 특정 의상을 그대로 복제하지는 마라.\n- 캐릭터 스타일 힌트: ${characterShapeLanguage}`
+    : ''
+
+  return `다음 대본을 분석하여 등장인물, 장소, 주요 소품을 추출해줘.
+
+규칙:
+- 대본에 명시적으로 나오는 인물만 추출. 추측으로 추가하지 마.
+- 개인 이름뿐 아니라 중요한 집단이나 무명 인물(이스라엘 백성, 제자들, 엄마 등)도 추출.
+- 단, 대본에 전혀 언급되지 않은 인물은 절대 추가하지 마.
+- 각 인물의 외형을 두 필드로 엄격히 분리하여 영문으로 묘사해줘:
+  · biometric_description_en — 불변 생체 특성만 (1~2문장):
+    얼굴 골격, 이목구비(눈·코·입 형태), 인종, 기본 피부톤, 눈동자 색, 나이대, 골격 크기와 키, 전반적 인상.
+    ※ 머리카락(색·길이·모질·스타일) 절대 포함 금지.
+    ※ 체중·근육량 등 가변 신체 상태, 의상, 악세서리 절대 포함 금지.
+  · styling_description_en — 가변 스타일링 전체 (1~2문장):
+    모든 헤어 속성(머리색·기장·모질·스타일) + 기본 의상·악세서리·메이크업 + 기본 체형 상태(날씬함·근육질 등).
+    ※ 이 필드의 모든 요소는 캐릭터의 기본(default) 상태이며, 장면에 따라 배리언트(Variant)로 교체될 수 있는 연출 대상이어야 한다.
+  · 두 필드 모두 특정 장면의 행동(타고 있다, 들고 있다 등)은 절대 포함하지 마라.
+  · 캐릭터 시트는 어떤 장면에서든 재사용 가능한 범용 외형이어야 한다.
+  · 대본에 직접 외형 단서가 적더라도, 시대/역할/분위기/맥락에 맞춰 구체적이고 일관된 외형을 합리적으로 추론해라.
+  · "a male figure", "a female figure", "a person"처럼 모호한 표현으로 끝내지 마라.
+  · 인물마다 서로 구분되는 외형 포인트가 반드시 있어야 한다.
+  · [DIRECTOR'S CALL] 대본에 정보가 부족할 경우, 감독으로서 단 하나의 확정적 형태를 결정하고 단언하라. "or", "maybe", "either", "could be", "possibly"처럼 모호한 단어나 선택지 표현을 절대 사용하지 마라. (예: "bob or long hair" (X) → "shoulder-length bob hair" (O))
+- emotions_detected: 인물이 대본에서 표현하는 감정 배열. neutral은 항상 포함. 다음 값만 허용: neutral, happy, sad, surprised, angry, serene, worried, tense
+- places: 대본의 장면이 벌어지는 장소. 이름이 없으면 상황 묘사 형태로 (예: 도넛가게 내부). description_en에 영문 시각적 묘사.
+- props: 이야기 전개상 중요도가 높거나 여러 장면에 반복 등장하는 사물만 추출:
+  · 손에 드는 소품(성경, 편지, 지팡이, 잔 등), 이동수단(배, 마차, 기차), 상징 구조물(언덕의 집, 마을 시계탑 등) 포함.
+  · 배경의 일반 테이블, 길, 하늘 같은 공통 환경 요소는 제외.
+  · prop_id는 prop_001, prop_002 형식. asset_type은 "prop" / "vehicle" / "structure" 중 하나.
+  · description_en: 소품의 외형을 영문으로 구체적으로 묘사. [DIRECTOR'S CALL] 정보가 부족하면 맥락에 맞게 확정적으로 결정하라. "or", "maybe", "could be" 등 모호한 선택지 표현 절대 금지.
+  · visual_content: 사진, 거울, 편지 등 내부 이미지/텍스트를 가지는 액자식 소품의 경우 그 내용을 영문으로 단언하여 묘사 (예: "A portrait photo of an elderly woman in her 60s, black-and-white"). 해당 없으면 빈 문자열.
+  · 소품이 없으면 빈 배열 반환.${shapeHintBlock}
+
+대본:
+${script}`
+}
+
+// ─── 장면 분할 프롬프트 ───────────────────────────────────────────────────────
+export function buildSceneSplitPrompt(blocks, characters, locations, backgrounds = []) {
+  const numberedBlocks = blocks.map((b, i) => `[${i}] ${b}`).join('\n')
+  const filledBgs = (backgrounds || []).filter(b => b.description && b.description.trim())
+  const worldviewBlock = filledBgs.length > 0
+    ? `\n[WORLDVIEW CONTEXT]: ${filledBgs.map(b => b.description.trim()).join('; ')}. visual_prompt_seed를 작성할 때 건축물, 환경, 무명 엑스트라의 복장은 이 세계관에 반드시 맞춰야 한다. 단, 아래 인물 목록에 명시된 Named Character의 복장 설명은 항상 이 세계관 컨텍스트에 우선한다.\n`
+    : ''
+  return `다음 대본(블록 번호가 매겨진 형태)을 이미지 1장으로 표현 가능한 장면 단위로 분할해줘.
+
+[블록 인덱스 규칙]
+- 대본은 아래와 같이 [0], [1], [2]... 번호로 나뉜 블록 배열로 제공된다.
+- 각 장면에 start_block_index와 end_block_index(포함)를 정수로 반환하라.
+- 모든 블록이 정확히 하나의 장면에 속해야 한다. 누락이나 중복 없이 0부터 ${blocks.length - 1}까지 빠짐없이 커버하라.
+- 첫 장면의 start_block_index는 반드시 0이어야 한다.
+- 마지막 장면의 end_block_index는 반드시 ${blocks.length - 1}이어야 한다.
+
+[시네마틱 장면 분할 4원칙]
+1. 시각적 초점 전환: 피사체(Subject)나 공간(Setting)이 달라지면 새 장면.
+2. 액션 비트(Action Beat): 단일 이미지로 포착되는 행동·사건 단위로 분할. 한 컷에 너무 많은 사건이 겹치면 분할.
+3. 단일 프레임 정보량: 한 이미지로 이해 불가능한 서술은 나눠라. 단, 불필요하게 잘게 쪼개지 마라.
+4. 맥락 보존: 연속된 블록이 같은 장소·시간·분위기면 굳이 분할하지 말고 하나의 장면으로 통합하라.
+
+[유령 캐릭터(Ghost Character) 렌더링 방지]
+- characters 배열에는 이 장면에서 물리적으로 화면 공간을 실제 차지하며 직접 행동하는 Named Character만 포함하라.
+- 다음은 무조건 제외한다: 누군가의 대사 속에 단순 언급된 인물, 소식의 대상, 기억/생각 속에만 존재하는 인물.
+- 사진, TV 화면, 스마트폰, 포스터, 조각상, 홀로그램 등 극 중 매체나 사물(In-universe media/Props)의 형태로 등장하는 인물도 characters에서 제외하라. 대신 해당 객체를 props로 처리하거나, visual_prompt_seed의 subject/action에 "A framed photo of [인물] on the wall", "A TV screen showing [인물]" 형태로 묘사하라.
+
+[회상(Flashback) 및 상상(Imagination) 연출]
+- 대본에 회상·상상이 등장할 경우 말풍선·자막 합성 같은 만화적 방식은 절대 금지.
+- Track A (회상 내용이 방대한 경우): "현재 생각하는 컷"과 "회상 속 과거의 컷"으로 Scene을 완전히 분할하라. 회상 컷은 별도 장면으로 분리한다.
+- Track B (감정적 임팩트를 한 컷에 담는 경우): 분할하지 않고, visual_prompt_seed에 다음 시네마틱 기법을 적용하라:
+  · composition: "Double exposure effect, [현재 인물] in sharp foreground focus"
+  · lighting: "Background memory rendered in desaturated monochrome tones, present moment in full color"
+  · mood: 현재와 과거의 감정적 긴장을 반영한 묘사
+
+[1인칭 시점(1st-person POV) 연출]
+- 인물이 편지·책·소품·화면 등을 가까이서 들여다보는 장면은 다음을 강제하라:
+  · composition: "1st-person POV" 명시
+  · subject: 인물의 얼굴이 아닌 '손에 들린 사물 자체'가 화면 중심이 되도록 구성 (예: "A handwritten letter held in two hands, close-up, ink slightly smeared")
+
+[visual_prompt_seed 작성 원칙 - 이미지 생성에 직접 사용되므로 구체적으로]
+영문 4~6문장으로 작성. subject(주인공/핵심 대상), action(동작·자세·표정), lighting(조명·색온도), composition(앵글·프레이밍), mood(감정적 분위기)를 자연스러운 영문 단락으로 기술하라.
+예: "A weathered fisherman in a torn blue robe kneels on wet sand, head bowed, hands clasped in prayer. Soft golden dawn light from the right casts long warm shadows across the shore. Low-angle medium shot with the figure centered, calm lake and reeds behind. Humble and reverent atmosphere, quiet morning stillness."
+
+추가 원칙:
+1. "이 장면의 주인공은 누구이고 핵심 행동은 무엇인가"를 먼저 결정하고, 카메라를 그것에 집중시켜라.
+2. 화면을 인물로 가득 채우지 마라. 배경과 여백으로 숨 쉴 공간을 확보하라.
+3. 누군가가 어떤 것에 대해 "말하는" 장면이면, 화자가 아니라 말의 내용을 시각화하라.
+4. 연속된 장면에서 맥락이 바뀌지 않았다면 이전 장면의 주요 요소(탈것, 소품, 위치)를 유지하라.
+5. 위의 [유령 캐릭터], [회상/상상], [1st-person POV] 규칙은 해당 상황이 감지될 때마다 반드시 적용하라.
+
+[summary]
+한국어로 이 장면의 핵심 내용을 한 줄로 요약.
+
+확정된 인물 목록: ${JSON.stringify(characters.map(c => ({
+  name: c.name,
+  biometric: c.biometric_description_en || c.description || '',
+  styling:   c.styling_description_en   || '',
+})))}
+확정된 장소 목록: ${JSON.stringify(locations.map(l => ({ name: l.name, description: l.description })))}
+${worldviewBlock}
+대본 블록 (총 ${blocks.length}개):
+${numberedBlocks}`
+}
+
+// ─── 장소 설명 생성 프롬프트 ─────────────────────────────────────────────────
+export function buildLocationPrompt(name, fullScript) {
+  return `You are an art director for an animated production. Based on the following Korean script, describe the location "${name}" visually in English for use as an image generation prompt. Even if the exact location name does not appear literally, infer from context clues (e.g. if the script mentions donuts or a bakery, describe what that kind of shop would look like). Be specific and concise (2-3 sentences): architectural style, interior or exterior, lighting, colors, atmosphere, and any distinctive visual details.
+
+Full script:
+"""
+${fullScript}
+"""
+
+Respond with ONLY the English visual description, no introductory text.`
+}
+
+// ─── 캐릭터 시트 생성 프롬프트 ───────────────────────────────────────────────
+const EMOTION_EN = {
+  neutral:   'neutral calm expression, relaxed facial muscles, steady gaze',
+  happy:     'joyful happy expression, bright smile, softened eyes',
+  sad:       'sad sorrowful expression, downcast eyes, subtly lowered mouth corners',
+  surprised: 'surprised shocked expression, widened eyes, slightly parted lips',
+  angry:     'angry frustrated expression, furrowed brows, tight jaw',
+  serene:    'serene peaceful expression, gentle closed-eye smile, softened brow line',
+  worried:   'worried expression, knitted brows, searching eyes, lightly pressed lips',
+  tense:     'tense uneasy expression, alert eyes, taut jaw, restrained mouth',
+}
+
+// variantDescription: 비어있으면 Base 시트 생성, 값이 있으면 IDENTITY ANCHOR + STATE OVERRIDE 구조로 배리언트 시트 생성
+export function buildSheetPrompt(character, emotions, styleId, customStyleDescription = '', customPalette = [], variationToken = '', backgrounds = [], variantDescription = '') {
+  const count = emotions.length
+
+  // 스타일 섹션: STYLE_PROMPTS_FULL 사용
+  // custom 스타일의 경우 캐릭터 시트 전용으로 두 구절을 교체:
+  //   "(5) character proportions and facial style" → 아트 스타일 관습(눈 크기 비율, 선 부드러움) 으로 한정
+  //   "Maintain perfect visual consistency" → "Maintain consistent rendering technique" 으로 완화
+  // 이 두 구절이 아래 헤어 금지 지시를 덮어쓰는 핵심 원인이었음
+  const baseStyle = styleId === 'custom'
+    ? STYLE_PROMPTS_FULL.custom
+        .replace('(5) character proportions and facial style', '(5) facial rendering conventions of the art style (the style\'s eye size norms, feature softness or sharpness, proportion ratios as defined by the artistic style — NOT specific features of any person in the reference image)')
+        .replace('Maintain perfect visual consistency with the reference across all generated images.', 'Maintain consistent rendering technique with the reference.')
+    : (STYLE_PROMPTS_FULL[styleId] ?? STYLE_PROMPTS_FULL.custom)
+
+  const styleSection = styleId === 'custom'
+    ? [
+        baseStyle,
+        customStyleDescription ? `Additional style notes from art director: ${customStyleDescription}` : null,
+      ].filter(Boolean).join('\n\n')
+    : baseStyle
+  const paletteRule = styleId === 'custom' && customPalette.length > 0
+    ? `PALETTE USAGE RULES:
+- Use these palette anchors for overall rendering mood and material harmony: ${customPalette.join(', ')}.
+- Apply the palette to the image as a whole, but do NOT rotate costume colors panel by panel just to showcase more palette colors.
+- The palette is style guidance, not a reason to recolor the same shirt, robe, coat, scarf, or armor differently across expressions.`
+    : ''
+  const variationRule = variationToken
+    ? `FRESH VARIATION RULES:
+- This is a regeneration request. Keep the same core character identity from the Appearance description, but produce a noticeably fresh visual variant.
+- Allow variation in facial nuance, hairstyle arrangement, garment detailing, and silhouette rhythm while preserving recognizability.
+- Do NOT simply redraw the previous result with tiny changes. Create a new appealing variant within the same identity family.
+- Variation token: ${variationToken}`
+    : ''
+  const filledBgs = (backgrounds || []).filter(b => b.description && b.description.trim())
+  const eraRule = filledBgs.length > 0
+    ? `ERA STYLING CONTEXT:
+- This story takes place in the following era/setting: ${filledBgs.map(b => b.description.trim()).join('; ')}.
+- The character's clothing, accessories, and props must be consistent with this era.
+- The Appearance description always takes final priority over this era context.`
+    : ''
+
+  // 헤어·의상 금지 블록: appearanceBlock 바로 앞에 위치 — 모델이 캐릭터를 그리는 컨텍스트에서 직접 읽도록
+  // (styleSection에 두면 거리가 멀어 주의가 희석됨)
+  // 배리언트 적용 여부와 무관하게 참조 이미지의 헤어·의상은 항상 텍스트 지시에 우선순위를 양보해야 함
+  const hairLock = styleId === 'custom'
+    ? `[REFERENCE IMAGE CONSTRAINT — READ BEFORE RENDERING]
+The reference image governs art style (line quality, shading, color treatment) only.
+- Hair (shape, color, length, style) and clothing must come EXCLUSIVELY from the character description below.
+- Do NOT carry over any hairstyle, hair color, hair length, or clothing items from the reference image.
+- Hair rendering texture (stroke style, highlights, sheen) may follow the art style of the reference image.`
+    : null
+
+  // 배리언트 시트 생성 시: 3단 Cascading Override 구조 사용 (biometric + baseStyling + variantOverride)
+  // Base 시트 생성 시: biometric + styling 결합 (완전한 캐릭터 묘사)
+  const biometric   = (character.biometric_description_en || character.description || '').trim()
+  const baseStyling = (character.styling_description_en  || '').trim()
+  const appearanceBlock = variantDescription
+    ? `[BIOMETRIC IDENTITY]: ${biometric}
+[BASE STYLING]: ${baseStyling}
+[VARIANT OVERRIDE]: ${variantDescription}
+[CRITICAL MERGE RULE]: The [VARIANT OVERRIDE] is a partial update. Apply it strictly for elements it explicitly mentions. For any styling element (hair color, hairstyle, clothing item, accessory, makeup) NOT explicitly mentioned in the [VARIANT OVERRIDE], retain the description from [BASE STYLING] — never leave those elements undefined. The [BIOMETRIC IDENTITY] is absolute and immutable.`
+    : `[BIOMETRIC IDENTITY]: ${biometric}
+[BASE STYLING]: ${baseStyling}
+Render the character with exactly the biometric identity and base styling described above. Both sections are required — do not omit clothing or hair.`
+
+  // 감정 1개: 단일 포트레이트
+  if (count === 1) {
+    const emotionDesc = EMOTION_EN[emotions[0]] ?? emotions[0]
+    return `${styleSection}
+${paletteRule}
+${variationRule}
+${eraRule}
+
+Create a single full upper body portrait illustration of the following character.
+
+Character: ${character.name}
+${hairLock ? `${hairLock}\n` : ''}${appearanceBlock}
+Expression: ${emotionDesc}
+
+Requirements:
+- Appearance has priority over any human subject visible in a custom reference image.
+- Make this character visually distinct and individually recognizable.
+- Keep clothing design and clothing colors fixed.
+- Do NOT recolor the same outfit differently across retries or emotional variations.
+- Full upper body portrait, centered composition
+- White or neutral background
+- No text or labels`
+  }
+
+  // 감정 2개 이상: 가로 시트
+  const emotionDescs = emotions.map((e, i) =>
+    `Panel ${i + 1}: ${EMOTION_EN[e] ?? e}`
+  ).join(', ')
+
+  return `${styleSection}
+${paletteRule}
+${variationRule}
+${eraRule}
+
+Create a single wide horizontal character reference sheet showing the same character in ${count} different emotional states arranged side by side in a ${count}:1 aspect ratio image.
+
+Character: ${character.name}
+${hairLock ? `${hairLock}\n` : ''}${appearanceBlock}
+
+Panels (left to right): ${emotionDescs}
+
+Requirements:
+- Appearance has priority over any human subject visible in a custom reference image.
+- Make this character visually distinct and individually recognizable.
+- Same character with IDENTICAL appearance (clothing, hair, face structure) in every panel
+- Keep clothing design and clothing colors IDENTICAL in every panel.
+- Do NOT alternate wardrobe colors across emotions, even when using a rich palette.
+- Do NOT make one panel pink clothes and another panel orange clothes unless the appearance description explicitly says the outfit itself is multicolored in that exact way.
+- Keep the same garment-color mapping in every panel.
+- Each panel occupies exactly 1/${count} of the total image width
+- Clear visual separation between panels
+- Full upper body portrait orientation per panel
+- White or neutral background per panel
+- No text or labels`
+}

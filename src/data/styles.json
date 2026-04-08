@@ -1,0 +1,39 @@
+﻿[
+  {
+    "id": "webtoon",
+    "name": "프리미엄 웹툰",
+    "nameEn": "Premium Webtoon",
+    "description": "선화가 선명하고 몰입감 높은\n고품질 웹툰 스타일",
+    "prompt": "premium Korean webtoon style, clean crisp line art, vibrant colors, high detail, professional illustration quality",
+    "emoji": "📚",
+    "gradient": "from-violet-600 to-purple-800"
+  },
+  {
+    "id": "anime",
+    "name": "2D 애니메이션",
+    "nameEn": "2D Animation",
+    "description": "지브리 감성의 부드러운\n극장판 애니메이션 스타일",
+    "prompt": "Studio Ghibli inspired anime style, soft watercolor backgrounds, expressive characters, cinematic animation quality",
+    "emoji": "🎞️",
+    "gradient": "from-sky-500 to-blue-700"
+  },
+  {
+    "id": "claymation",
+    "name": "점토/스톱모션",
+    "nameEn": "Claymation",
+    "description": "점토와 수공예 재료로 만든\n스톱모션 애니메이션 스타일",
+    "prompt": "claymation stop-motion style, clay texture, handcrafted look, warm and tactile materials, playful 3D feel",
+    "emoji": "🧱",
+    "gradient": "from-amber-500 to-orange-700"
+  },
+  {
+    "id": "custom",
+    "name": "사용자 지정",
+    "nameEn": "Custom Style",
+    "description": "업로드한 일러스트/애니 이미지를\n분석하여 화풍을 모방",
+    "prompt": "",
+    "emoji": "🖼️",
+    "gradient": "from-emerald-500 to-teal-700",
+    "isCustom": true
+  }
+]

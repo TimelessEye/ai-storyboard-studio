@@ -1,0 +1,56 @@
+﻿[
+  {
+    "id": "16:9",
+    "label": "16:9",
+    "sublabel": "가로",
+    "usage": "유튜브, 프레젠테이션",
+    "prompt": "Create a 16:9 aspect ratio image",
+    "w": 16,
+    "h": 9
+  },
+  {
+    "id": "4:3",
+    "label": "4:3",
+    "sublabel": "가로",
+    "usage": "보통 슬라이드, 교육 자료",
+    "prompt": "Create a 4:3 aspect ratio image",
+    "w": 4,
+    "h": 3
+  },
+  {
+    "id": "3:2",
+    "label": "3:2",
+    "sublabel": "가로",
+    "usage": "사진 비율",
+    "prompt": "Create a 3:2 aspect ratio image",
+    "w": 3,
+    "h": 2
+  },
+  {
+    "id": "1:1",
+    "label": "1:1",
+    "sublabel": "정사각형",
+    "usage": "인스타그램, 썸네일",
+    "prompt": "Create a 1:1 aspect ratio image",
+    "w": 1,
+    "h": 1
+  },
+  {
+    "id": "3:4",
+    "label": "3:4",
+    "sublabel": "세로",
+    "usage": "세로 인물",
+    "prompt": "Create a 3:4 aspect ratio image",
+    "w": 3,
+    "h": 4
+  },
+  {
+    "id": "9:16",
+    "label": "9:16",
+    "sublabel": "세로",
+    "usage": "릴스, 쇼츠 영상",
+    "prompt": "Create a 9:16 aspect ratio image",
+    "w": 9,
+    "h": 16
+  }
+]
