@@ -1,30 +1,70 @@
 import { useEffect, useRef, useState } from 'react'
 import { generateText } from '../utils/gemini'
 import { recomputeProjectRenderStates } from '../utils/renderState'
+import { canonicalizeSceneContextPayload, parseSceneContextBlocks } from '../utils/sceneContextParser'
+import { buildFinalSceneContextPrompt } from '../utils/finalSceneContextPrompt'
+import {
+  analyzeRawSceneContextResponse,
+  buildSceneRefreshBatches,
+  buildParsedSceneTrace,
+  buildRefreshRequestTrace,
+  classifyRefreshRootCause,
+} from '../utils/sceneRefreshTrace'
+import {
+  mergeSceneContextArrayField,
+  mergeSceneContextStringField,
+  traceSceneContextArrayFieldMerge,
+  traceSceneContextStringFieldMerge,
+  buildEffectivePromptContext,
+  buildPromptContextSourceSummary,
+  buildSceneReviewRequiredFields,
+  computeRefreshFailureState,
+  DERIVED_SCENE_FIELDS,
+  inferSceneRefreshStatus,
+  markSceneDirtyFields,
+  sanitizeBackgroundPresence,
+  sceneHasText,
+  isAuthoritativeScene,
+} from '../utils/sceneWorkflow'
 
-function markSceneContextDirty(scene, overrides = {}) {
+function markSceneForRefresh(scene, overrides = {}, { boundarySource = 'manual_edit' } = {}) {
+  return markSceneDirtyFields(
+    scene,
+    DERIVED_SCENE_FIELDS,
+    {
+      ...overrides,
+      promptUserEdited: overrides.promptUserEdited ?? false,
+      prompt: overrides.prompt ?? scene?.prompt,
+      characterPromptNeedsRefresh: false,
+    },
+    {
+      authorityStatus: 'suggestion',
+      boundarySource,
+      resetReviewRequired: true,
+    }
+  )
+}
+
+function getPromotionBlockingCodes(scene) {
+  const issues = Array.isArray(scene?.validation?.issues) ? scene.validation.issues : []
+  return issues
+    .filter((issue) => issue?.blocking)
+    .map((issue) => issue.code)
+}
+
+function buildRefreshFailureSignature(status, reviewRequiredFields = []) {
+  const normalizedFields = [...new Set((Array.isArray(reviewRequiredFields) ? reviewRequiredFields : []).filter(Boolean))].sort()
+  if (!status || status === 'ok' || normalizedFields.length === 0) return ''
+  return `${status}:${normalizedFields.join(',')}`
+}
+
+function buildPromotionSummary(scene) {
+  const reviewRequiredFields = buildSceneReviewRequiredFields(scene)
+  const blockingCodes = getPromotionBlockingCodes(scene)
   return {
-    ...scene,
-    ...overrides,
-    summary: overrides.summary ?? '',
-    setting: overrides.setting ?? '',
-    weatherCondition: overrides.weatherCondition ?? '',
-    spatialGroupId: overrides.spatialGroupId ?? '',
-    spatialRole: overrides.spatialRole ?? '',
-    spatialContinuity: overrides.spatialContinuity ?? '',
-    focusCharacters: overrides.focusCharacters ?? [],
-    supportingCharacters: overrides.supportingCharacters ?? [],
-    offscreenCharacters: overrides.offscreenCharacters ?? [],
-    backgroundPresence: overrides.backgroundPresence ?? '',
-    wardrobeContinuity: overrides.wardrobeContinuity ?? '',
-    shotRefinement: overrides.shotRefinement ?? '',
-    timeOfDay: overrides.timeOfDay ?? '',
-    visualPromptSeed: undefined,
-    prompt: undefined,
-    render_state: null,
-    promptUserEdited: false,
-    sceneContextNeedsRefresh: true,
-    characterPromptNeedsRefresh: false,
+    reviewRequiredFields,
+    blockingCodes,
+    canPromote: sceneHasText(scene) ? blockingCodes.length === 0 : true,
   }
 }
 
@@ -126,25 +166,6 @@ function parseAIJson(raw) {
   }
 }
 
-function parseField(block, label) {
-  const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = block.match(new RegExp(`^${escapedLabel}:\\s*(.*)$`, 'mi'))
-  return match ? match[1].trim() : ''
-}
-
-function parseSection(block, sectionName) {
-  const escaped = sectionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = block.match(new RegExp(`\\[${escaped}\\]\\s*([\\s\\S]*?)\\s*\\[/${escaped}\\]`, 'i'))
-  return match ? match[1].trim() : ''
-}
-
-function parsePipeList(value) {
-  return (value || '')
-    .split('|')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-}
-
 function sanitizeWeatherCondition(value) {
   const normalized = (value || '').trim().toLowerCase()
   const allowed = new Set(['none', 'clear', 'cloudy', 'overcast', 'rain', 'storm', 'snow', 'fog'])
@@ -164,60 +185,11 @@ function hasUsablePromptSeed(value) {
 
 function parseFinalSceneContextResponse(raw) {
   const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim()
-
-  const inferredBlocks = cleaned
-    .split(/^===INFERRED_LOCATION===\s*$/m)
-    .map((block) => block.trim())
-    .filter(Boolean)
-
-  const spatialBlocks = cleaned
-    .split(/^===SPATIAL_GROUP===\s*$/m)
-    .map((block) => block.trim())
-    .filter(Boolean)
-
-  const sceneBlocks = cleaned
-    .split(/^===SCENE_CONTEXT===\s*$/m)
-    .map((block) => block.trim())
-    .filter(Boolean)
-
-  if (inferredBlocks.length > 0 || spatialBlocks.length > 0 || sceneBlocks.length > 0) {
-    return {
-      inferred_recurring_locations: inferredBlocks.map((block, index) => ({
-        id: parseField(block, 'ID') || `inferred_loc_${index}`,
-        name: parseField(block, 'NAME'),
-        description: parseField(block, 'DESCRIPTION'),
-        basis: parseSection(block, 'BASIS'),
-      })).filter((entry) => entry.name),
-      spatial_groups: spatialBlocks.map((block, index) => ({
-        group_id: parseField(block, 'GROUP_ID') || `space_${index + 1}`,
-        label: parseField(block, 'LABEL'),
-        location_name: parseField(block, 'LOCATION_NAME'),
-        role: parseField(block, 'ROLE'),
-        continuity_notes: parseSection(block, 'CONTINUITY_NOTES'),
-      })).filter((entry) => entry.group_id),
-      scenes: sceneBlocks.map((block) => ({
-        id: parseField(block, 'ID'),
-        summary: parseSection(block, 'SUMMARY'),
-        characters: parsePipeList(parseField(block, 'CHARACTERS')),
-        setting_name: parseField(block, 'SETTING_NAME'),
-        weather_condition: parseField(block, 'WEATHER_CONDITION'),
-        spatial_group_id: parseField(block, 'SPATIAL_GROUP_ID'),
-        spatial_role: parseField(block, 'SPATIAL_ROLE'),
-        spatial_continuity: parseSection(block, 'SPATIAL_CONTINUITY'),
-        focus_characters: parsePipeList(parseField(block, 'FOCUS_CHARACTERS')),
-        supporting_characters: parsePipeList(parseField(block, 'SUPPORTING_CHARACTERS')),
-        offscreen_characters: parsePipeList(parseField(block, 'OFFSCREEN_CHARACTERS')),
-        background_presence: parseField(block, 'BACKGROUND_PRESENCE'),
-        wardrobe_continuity: parseSection(block, 'WARDROBE_CONTINUITY'),
-        shot_refinement: parseSection(block, 'SHOT_REFINEMENT'),
-        time_of_day: parseField(block, 'TIME_OF_DAY'),
-        visual_prompt_seed: parseSection(block, 'VISUAL_PROMPT_SEED'),
-      })).filter((entry) => entry.id),
-    }
-  }
+  const blockPayload = parseSceneContextBlocks(cleaned)
+  if (blockPayload) return blockPayload
 
   if (cleaned.startsWith('{')) {
-    return parseAIJson(cleaned)
+    return canonicalizeSceneContextPayload(parseAIJson(cleaned))
   }
 
   throw new Error('장면 컨텍스트 블록을 찾지 못했습니다.')
@@ -225,6 +197,7 @@ function parseFinalSceneContextResponse(raw) {
 
 async function generateStructuredContextWithRetry({ prompt, apiKey, maxOutputTokens, retries = 2 }) {
   let lastError = null
+  let lastTrace = null
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const retryPrompt = attempt === 0
@@ -233,12 +206,25 @@ async function generateStructuredContextWithRetry({ prompt, apiKey, maxOutputTok
 
     try {
       const raw = await generateText({ prompt: retryPrompt, apiKey, maxOutputTokens })
-      return parseFinalSceneContextResponse(raw)
+      const parsed = parseFinalSceneContextResponse(raw)
+      return {
+        parsed,
+        trace: {
+          attempt,
+          raw,
+          rawLength: raw.length,
+        },
+      }
     } catch (error) {
       lastError = error
+      lastTrace = {
+        attempt,
+        error: error?.message || String(error),
+      }
     }
   }
 
+  if (lastError && lastTrace) lastError.refreshTrace = lastTrace
   throw lastError || new Error('Structured context parsing failed')
 }
 
@@ -250,147 +236,90 @@ function normalizeBatchLocation(name, locations = []) {
   return partial?.name || name
 }
 
-function buildFinalSceneContextPrompt(data, scenes) {
-  const characters = data.characters || []
-  const locations = data.locations || []
-  const inferredLocations = data.inferredLocations || []
-  const allLocations = [...locations, ...inferredLocations]
+function normalizeText(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
 
-  return `You are preparing finalized scene metadata for a storyboard image pipeline.
+function mergeParserDebugPayload(scene, refreshed) {
+  const parserDebug = refreshed?.debug_raw_parser_fields && typeof refreshed.debug_raw_parser_fields === 'object'
+    ? refreshed.debug_raw_parser_fields
+    : null
 
-Return only the requested block format.
+  if (!parserDebug) return scene?.debug || undefined
 
-The user has already edited the scene boundaries. Analyze the final scene list as a sequence, not as isolated shots.
+  return {
+    ...(scene?.debug && typeof scene.debug === 'object' ? scene.debug : {}),
+    rawParserBlocks: {
+      ...((scene?.debug && typeof scene.debug === 'object' && scene.debug.rawParserBlocks && typeof scene.debug.rawParserBlocks === 'object')
+        ? scene.debug.rawParserBlocks
+        : {}),
+      finalSceneContext: parserDebug,
+    },
+  }
+}
 
-Goals:
-- preserve continuity for location, weather, time of day, and story flow across adjacent scenes
-- infer the most likely known location even when the text is short
-- recover recurring key locations that may have been missed earlier
-- assign each scene a spatial role within the sequence such as interior, threshold, corridor, exterior, approach, insert, or POV
-- separate the scene cast into focus characters, supporting visible characters, and off-screen implied characters
-- preserve wardrobe continuity for distinctive garments, cloaks, hoods, uniforms, or wet clothing states across continuous scenes
-- refine the shot so the main dramatic beat is visually clear without flattening all scenes into the same composition
-- respect explicit scripted action and gaze direction
-- produce strong image-generation-ready metadata for every scene
+function escapeRegExp(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
 
-Rules:
-- Prefer exact names from the known character and known location lists.
-- If a weather condition, time period, or location is established and the next scene is clearly the same continuous moment, preserve it unless the text explicitly changes it.
-- If a scene text is short or ambiguous, use adjacent scene context to infer location, weather, and time.
-- Separate named characters by dramatic function when possible:
-  - focus_characters = who the shot should emphasize
-  - supporting_characters = visible but secondary named people
-  - offscreen_characters = named people implied just outside frame, in POV, or only by gaze/reaction
-- Do not place every present character in focus. A shot may emphasize one or two focus characters while others remain supporting, off-screen, or anonymous.
-- Use background_presence to control how occupied the room should feel: none, anonymous_sparse, occupied_room, anonymous_group, crowd.
-- For wardrobe_continuity, write a short English note that preserves distinctive clothing logic across adjacent scenes, especially cloaks, hoods, wet garments, armor, robes, veils, or other memorable costume anchors.
-- Do not let a distinctive costume vanish or change into an unrelated outfit unless the script explicitly changes clothing.
-- For shot_refinement, write a short English note describing the intended visual emphasis of the shot: e.g. tight two-shot, doorway POV, reaction insert, over-shoulder tension, table-side focus, etc.
-- Treat weather as a sequence-level continuity state, similar to time of day, not as a repeated visual gimmick.
-- If a weather condition is established and the sequence remains in the same time window, keep that same weather state unless the script explicitly changes it.
-- Do NOT force weather to be visibly shown in every shot. It is enough that the scene remains compatible with the established weather when exterior conditions are visible.
-- When weather is not directly visible, simply avoid contradicting it. Do not add bright clear skies to a rainy sequence, or storm visuals to a calm clear sequence, unless the script changes it.
-- Prefer weather as background continuity rather than the subject of the shot unless the script itself focuses on weather.
-- Preserve blocking continuity when the surrounding scenes imply it. If characters were seated at a meal table in the same continuous moment, do not suddenly restage them standing unless the script explicitly says so.
-- A selected character does not need to be fully visible on screen. A selected character may remain off-screen, appear only partially, or be implied by a point-of-view shot when continuity supports that staging.
-- If selected_characters is empty, keep characters as an empty array.
-- If selected_characters is non-empty, keep returned characters within that selected set.
-- CHARACTERS, FOCUS_CHARACTERS, SUPPORTING_CHARACTERS, and OFFSCREEN_CHARACTERS must represent visually stageable named characters for this specific shot.
-- Do NOT include a named character only because the text mentions that person's letter, memory, news, voice, past action, reputation, photo, ownership, or reported speech.
-- Examples that should NOT make a character visually present by default: "sister's letter", "news that sister is returning", "thinking of mother", "father's voice", "a book written by X".
-- Only include a named character when the current scene strongly supports that character being on-screen, visibly implied just off-screen, or narratively active in the present moment of the shot.
-- If selected_characters is non-empty, unselected people may still exist only as anonymous, non-identifiable background presence when needed for crowd continuity, room continuity, or cinematic realism.
-- For deselected characters, use this priority: omit completely when not needed, then off-screen presence, then POV implication, then edge-of-frame silhouette or fragment, then anonymous background continuity, and only lastly an anonymous spatial stand-in.
-- If a deselected character is only the target of someone else's gaze, prefer off-screen space or POV before inventing a visible anonymous replacement.
-- If the script explicitly names a deselected character, preserve that relationship but keep the named character off-screen, in POV, or as an edge-of-frame non-identifiable hint whenever possible.
-- Do NOT invent a centered anonymous seated replacement for an explicitly named deselected character.
-- Preserve believable room density for shared-space scenes such as meals, gatherings, and meetings. Do not collapse a socially populated scene into an empty room around a single selected character unless the script explicitly requires solitude.
-- In shared-space scenes, anonymous seated figures, shoulders, backs, silhouettes, hands, and partial bodies may be used to preserve occupancy without violating character selection.
-- If a following scene explicitly says a character enters, sits down, or changes position, do not place that character in that later position too early in the current scene.
-- Do not introduce unrelated modern settings, objects, or people.
-- visual_prompt_seed must be in English, detailed and cinematic, around 4-6 sentences.
-- Do not contradict explicit scripted actions or gaze direction.
-- Every visual_prompt_seed must be complete and polished. Do not cut off mid-sentence or end abruptly.
+function matchesSceneCandidate(text, candidate) {
+  const normalizedText = normalizeText(text)
+  const normalizedCandidate = normalizeText(candidate)
+  if (!normalizedText || !normalizedCandidate) return false
 
-Do NOT return JSON.
-Use only these block formats:
+  if (/^[\x00-\x7F]+$/.test(normalizedCandidate)) {
+    return new RegExp(`\\b${escapeRegExp(normalizedCandidate)}\\b`, 'i').test(normalizedText)
+  }
 
-===INFERRED_LOCATION===
-ID: inferred_loc_1
-NAME: location name
-DESCRIPTION: short English visual description
-[BASIS]
-why this recurring location matters in Korean
-[/BASIS]
+  return normalizedText.includes(normalizedCandidate)
+}
 
-===SPATIAL_GROUP===
-GROUP_ID: space_a
-LABEL: short Korean label
-LOCATION_NAME: known or inferred location name
-ROLE: main interior|threshold|corridor|exterior|adjacent area
-[CONTINUITY_NOTES]
-short Korean note
-[/CONTINUITY_NOTES]
+function sceneMentionsAuthoredProp(scene, prop) {
+  const sceneText = normalizeText(scene?.text)
+  if (!sceneText) return false
 
-===SCENE_CONTEXT===
-ID: scene_id
-CHARACTERS: character_a | character_b
-SETTING_NAME: known location name or concise inferred place
-WEATHER_CONDITION: none|clear|cloudy|overcast|rain|storm|snow|fog
-SPATIAL_GROUP_ID: space_a
-SPATIAL_ROLE: interior|threshold|corridor|exterior|approach|insert|pov|reaction
-FOCUS_CHARACTERS: character_a | character_b
-SUPPORTING_CHARACTERS: character_a | character_b
-OFFSCREEN_CHARACTERS: character_a | character_b
-BACKGROUND_PRESENCE: none|anonymous_sparse|occupied_room|anonymous_group|crowd
-TIME_OF_DAY: dawn|morning|day|afternoon|evening|night
-[SUMMARY]
-short Korean summary
-[/SUMMARY]
-[SPATIAL_CONTINUITY]
-short Korean continuity note
-[/SPATIAL_CONTINUITY]
-[WARDROBE_CONTINUITY]
-short English wardrobe continuity note
-[/WARDROBE_CONTINUITY]
-[SHOT_REFINEMENT]
-short English shot emphasis note
-[/SHOT_REFINEMENT]
-[VISUAL_PROMPT_SEED]
-detailed English scene description
-[/VISUAL_PROMPT_SEED]
+  const candidates = [
+    prop?.name,
+    prop?.prop_id,
+    ...(Array.isArray(prop?.aliases) ? prop.aliases : []),
+  ]
+    .map(normalizeText)
+    .filter(Boolean)
 
-Known characters:
-${JSON.stringify(characters.map((c) => ({ name: c.name, description: c.description })))}
+  return candidates.some((candidate) => matchesSceneCandidate(sceneText, candidate))
+}
 
-Known locations:
-${JSON.stringify(allLocations.map((l) => ({ name: l.name, description: l.description })))}
+function sceneInteractsWithProp(scene, prop) {
+  const interactions = Array.isArray(scene?.physical_interactions) ? scene.physical_interactions : []
+  const candidates = [
+    prop?.prop_id,
+    prop?.name,
+    ...(Array.isArray(prop?.aliases) ? prop.aliases : []),
+  ]
+    .map((value) => normalizeText(value).toLowerCase())
+    .filter(Boolean)
 
-Final scenes:
-${JSON.stringify(
-    scenes.map((scene, index) => ({
-      id: scene.id,
-      text: scene.text || '',
-      selected_characters: scene.characters || [],
-      previous_scene_text: index > 0 ? scenes[index - 1].text || '' : '',
-      next_scene_text: index < scenes.length - 1 ? scenes[index + 1].text || '' : '',
-      current_summary: scene.summary || '',
-      current_setting: scene.setting || '',
-      current_weather_condition: scene.weatherCondition || '',
-      current_time_of_day: scene.timeOfDay || '',
-      current_spatial_group_id: scene.spatialGroupId || '',
-      current_spatial_role: scene.spatialRole || '',
-      current_spatial_continuity: scene.spatialContinuity || '',
-      current_focus_characters: scene.focusCharacters || [],
-      current_supporting_characters: scene.supportingCharacters || [],
-      current_offscreen_characters: scene.offscreenCharacters || [],
-      current_background_presence: scene.backgroundPresence || '',
-      current_wardrobe_continuity: scene.wardrobeContinuity || '',
-      current_shot_refinement: scene.shotRefinement || '',
-    })),
-    null,
-    2
-  )}`
+  return interactions.some((interaction) => {
+    const targetId = normalizeText(interaction?.target_id).toLowerCase()
+    return Boolean(targetId) && candidates.includes(targetId)
+  })
+}
+
+function buildAutoResolvedPropsInScene(scene, allProps = []) {
+  const currentPropsInScene = Array.isArray(scene?.props_in_scene) ? scene.props_in_scene : []
+  const scenePropOverrides = scene?.scenePropOverrides && typeof scene.scenePropOverrides === 'object'
+    ? scene.scenePropOverrides
+    : {}
+
+  const authoredMatches = allProps
+    .filter((prop) => (
+      sceneMentionsAuthoredProp(scene, prop)
+      || sceneInteractsWithProp(scene, prop)
+      || Boolean(scenePropOverrides[prop?.prop_id])
+    ))
+    .map((prop) => prop.prop_id)
+
+  return [...new Set([...currentPropsInScene, ...authoredMatches])]
 }
 
 function SceneCard({ scene, index, total, onChange, onDelete, onAddBelow, onMergeUp, onMergeDown }) {
@@ -417,7 +346,7 @@ function SceneCard({ scene, index, total, onChange, onDelete, onAddBelow, onMerg
     setLocalText(newText)
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
-      onChange({ ...markSceneContextDirty(scene, { text: newText }), is_manually_edited: true })
+      onChange({ ...markSceneForRefresh(scene, { text: newText, is_manually_edited: true }, { boundarySource: 'manual_edit' }) })
     }, 300)
   }
 
@@ -496,6 +425,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
   const totalChars = scenes.reduce((sum, scene) => sum + (scene.text || '').length, 0)
   const [finalizing, setFinalizing] = useState(false)
   const [finalizeError, setFinalizeError] = useState('')
+  const [promotionBlockedScenes, setPromotionBlockedScenes] = useState([])
 
   const updateScenes = (next) => onChange({ ...data, scenes: next })
 
@@ -509,7 +439,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
 
   const addBelow = (idx) => {
     const parentScene = idx >= 0 ? scenes[idx] : scenes[scenes.length - 1]
-    const newScene = markSceneContextDirty({
+    const newScene = markSceneForRefresh({
       id: `scene_${Date.now()}`,
       text: '',
       summary: '',
@@ -521,7 +451,13 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       is_manually_edited: false,
       props_in_scene: [],
       variant_assignments: {},
-    })
+      authorityStatus: 'suggestion',
+      boundarySource: 'manual_add',
+      contextDirtyFields: [],
+      reviewRequiredFields: [],
+      contextRefreshAttemptCount: 0,
+      lastRefreshStatus: 'incomplete',
+    }, {}, { boundarySource: 'manual_add' })
     const next = [...scenes]
     next.splice(idx + 1, 0, newScene)
     updateScenes(next)
@@ -534,7 +470,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       ...(next[idx - 1].props_in_scene || []),
       ...(next[idx].props_in_scene || []),
     ])]
-    const merged = markSceneContextDirty(next[idx - 1], {
+    const merged = markSceneForRefresh(next[idx - 1], {
       text: `${next[idx - 1].text}\n${next[idx].text}`,
       characters: next[idx - 1].characterSelectionLocked
         ? (next[idx - 1].characters || [])
@@ -544,7 +480,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       is_manually_edited: false,
       props_in_scene: mergedProps,
       variant_assignments: { ...(next[idx - 1].variant_assignments || {}), ...(next[idx].variant_assignments || {}) },
-    })
+    }, { boundarySource: 'manual_merge' })
     next.splice(idx - 1, 2, merged)
     updateScenes(next)
   }
@@ -556,7 +492,7 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       ...(next[idx].props_in_scene || []),
       ...(next[idx + 1].props_in_scene || []),
     ])]
-    const merged = markSceneContextDirty(next[idx], {
+    const merged = markSceneForRefresh(next[idx], {
       text: `${next[idx].text}\n${next[idx + 1].text}`,
       characters: next[idx].characterSelectionLocked
         ? (next[idx].characters || [])
@@ -566,18 +502,104 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       is_manually_edited: false,
       props_in_scene: mergedProps,
       variant_assignments: { ...(next[idx].variant_assignments || {}), ...(next[idx + 1].variant_assignments || {}) },
-    })
+    }, { boundarySource: 'manual_merge' })
     next.splice(idx, 2, merged)
     updateScenes(next)
+  }
+
+  const finalizeAuthorityPromotion = (candidateProjectData) => {
+    const recomputedProject = recomputeProjectRenderStates(candidateProjectData)
+    const evaluatedScenes = recomputedProject.scenes.map((scene) => {
+      if (!sceneHasText(scene)) {
+        return {
+          ...scene,
+          authorityStatus: 'suggestion',
+          contextDirtyFields: [],
+          reviewRequiredFields: [],
+          sceneContextNeedsRefresh: false,
+          lastRefreshStatus: inferSceneRefreshStatus(scene),
+        }
+      }
+
+      const promotionSummary = buildPromotionSummary(scene)
+      const refreshStatus = inferSceneRefreshStatus(scene)
+      const refreshFailureState = computeRefreshFailureState(
+        scene,
+        refreshStatus,
+        buildRefreshFailureSignature(refreshStatus, promotionSummary.reviewRequiredFields)
+      )
+      if (promotionSummary.canPromote) {
+        return {
+          ...scene,
+          authorityStatus: 'authoritative',
+          contextDirtyFields: [],
+          reviewRequiredFields: promotionSummary.reviewRequiredFields,
+          sceneContextNeedsRefresh: false,
+          lastRefreshStatus: refreshStatus,
+          ...refreshFailureState,
+        }
+      }
+
+      return {
+        ...scene,
+        authorityStatus: 'suggestion',
+        contextDirtyFields: [],
+        reviewRequiredFields: promotionSummary.reviewRequiredFields,
+        sceneContextNeedsRefresh: false,
+        lastRefreshStatus: refreshStatus,
+        ...refreshFailureState,
+      }
+    })
+
+    const promotedProject = recomputeProjectRenderStates({
+      ...recomputedProject,
+      scenes: evaluatedScenes,
+    })
+
+    let previousAuthoritativeScene = null
+    const blockedScenes = promotedProject.scenes
+      .filter((scene) => sceneHasText(scene))
+      .map((scene) => {
+        const promptContext = buildEffectivePromptContext(scene, previousAuthoritativeScene)
+        const sourceSummary = buildPromptContextSourceSummary(promptContext.sources, [
+          'setting',
+          'timeOfDay',
+          'weatherCondition',
+          'backgroundPresence',
+          'shotRefinement',
+          'visualPromptSeed',
+        ])
+
+        if (isAuthoritativeScene(scene)) {
+          previousAuthoritativeScene = scene
+          return null
+        }
+
+        return {
+          id: scene.id,
+          label: scene.id || scene.scene_id || 'scene',
+          reviewRequiredFields: scene.reviewRequiredFields || [],
+          blockingCodes: getPromotionBlockingCodes(scene),
+          sourceSummary,
+        }
+      })
+      .filter(Boolean)
+
+    return {
+      project: promotedProject,
+      blockedScenes,
+    }
   }
 
   const handleNext = async () => {
     if (scenes.length === 0 || finalizing) return
     setFinalizeError('')
+    setPromotionBlockedScenes([])
 
     const refreshTargets = scenes.filter((scene) =>
       (scene.text || '').trim() && (
         scene.sceneContextNeedsRefresh ||
+        (scene.contextDirtyFields || []).length > 0 ||
         !scene.summary ||
         !scene.setting ||
         !scene.timeOfDay ||
@@ -590,29 +612,81 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       )
     )
 
-    if (!apiKey || refreshTargets.length === 0) {
-      onChange(recomputeProjectRenderStates({ ...data, scenes }))
-      onNext()
+    if (!apiKey && refreshTargets.length > 0) {
+      const { project, blockedScenes } = finalizeAuthorityPromotion({ ...data, scenes })
+      onChange(project)
+      setPromotionBlockedScenes(blockedScenes)
+      setFinalizeError('API 키가 없어 Step4 scene context를 다시 계산할 수 없습니다. review-required scene를 먼저 해결하세요.')
+      return
+    }
+
+    if (refreshTargets.length === 0) {
+      const { project, blockedScenes } = finalizeAuthorityPromotion({ ...data, scenes })
+      onChange(project)
+      if (blockedScenes.length > 0) {
+        setPromotionBlockedScenes(blockedScenes)
+        setFinalizeError('일부 scene가 authoritative로 승격되지 못했습니다. review-required 필드를 먼저 해결하세요.')
+        return
+      }
+      onNext(project)
       return
     }
 
     setFinalizing(true)
     try {
-      const prompt = buildFinalSceneContextPrompt(data, scenes)
-      const parsed = await generateStructuredContextWithRetry({ prompt, apiKey, maxOutputTokens: 8192, retries: 2 })
-      const sceneResults = Array.isArray(parsed?.scenes) ? parsed.scenes : []
-      const inferredRecurringLocations = Array.isArray(parsed?.inferred_recurring_locations)
-        ? parsed.inferred_recurring_locations.map((location, index) => ({
-            id: location.id || `inferred_loc_${index}`,
-            name: normalizeBatchLocation(location.name || '', [...(data.locations || []), ...(data.inferredLocations || [])]),
-            description: location.description || '',
-            basis: location.basis || '',
-          })).filter((location) => location.name)
-        : []
-      const spatialGroups = Array.isArray(parsed?.spatial_groups)
-        ? parsed.spatial_groups
-        : []
-      const byId = new Map(sceneResults.map((scene) => [scene.id, scene]))
+      const refreshBatches = buildSceneRefreshBatches(scenes, refreshTargets, { maxTargetsPerBatch: 3 })
+      const batchDiagnostics = []
+      const byId = new Map()
+      const inferredRecurringLocations = []
+      const spatialGroups = []
+
+      for (const batch of refreshBatches) {
+        const prompt = buildFinalSceneContextPrompt(data, batch.scenes)
+        const requestTrace = buildRefreshRequestTrace(prompt, batch.scenes, 8192)
+        console.log('[scene-refresh][request-trace]', { batchId: batch.batchId, ...requestTrace })
+        const { parsed, trace: generationTrace } = await generateStructuredContextWithRetry({
+          prompt,
+          apiKey,
+          maxOutputTokens: 8192,
+          retries: 2,
+        })
+        const sceneResults = Array.isArray(parsed?.scenes) ? parsed.scenes : []
+        const rawTrace = analyzeRawSceneContextResponse(generationTrace?.raw || '', requestTrace.targetSceneIds)
+        const parsedTrace = buildParsedSceneTrace(parsed, requestTrace.targetSceneIds)
+        console.log('[scene-refresh][raw-trace]', { batchId: batch.batchId, ...rawTrace })
+        console.log('[scene-refresh][parsed-trace]', { batchId: batch.batchId, parsedTrace })
+
+        sceneResults.forEach((sceneResult) => {
+          if (sceneResult?.id) byId.set(sceneResult.id, sceneResult)
+        })
+
+        if (Array.isArray(parsed?.inferred_recurring_locations)) {
+          parsed.inferred_recurring_locations.forEach((location, index) => {
+            const normalizedLocation = {
+              id: location.id || `${batch.batchId}_inferred_loc_${index}`,
+              name: normalizeBatchLocation(location.name || '', [...(data.locations || []), ...(data.inferredLocations || [])]),
+              description: location.description || '',
+              basis: location.basis || '',
+            }
+            if (normalizedLocation.name) inferredRecurringLocations.push(normalizedLocation)
+          })
+        }
+
+        if (Array.isArray(parsed?.spatial_groups)) {
+          spatialGroups.push(...parsed.spatial_groups)
+        }
+
+        batchDiagnostics.push({
+          batchId: batch.batchId,
+          sceneIds: batch.sceneIds,
+          requestTrace,
+          rawTrace,
+          parsedTrace,
+        })
+      }
+
+      const refreshTargetIds = new Set(refreshTargets.map((scene) => scene.id))
+      const persistenceTrace = []
 
       const mergedInferredLocations = [
         ...(data.inferredLocations || []),
@@ -620,10 +694,64 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       ].filter((location, index, array) =>
         array.findIndex((candidate) => candidate.name === location.name) === index
       )
+      const batchBySceneId = new Map()
+      batchDiagnostics.forEach((batch) => {
+        batch.sceneIds.forEach((sceneId) => {
+          batchBySceneId.set(sceneId, batch)
+        })
+      })
 
       const nextScenes = scenes.map((scene) => {
         const refreshed = byId.get(scene.id)
-        if (!refreshed) return scene
+        const sceneBatch = batchBySceneId.get(scene.id) || null
+        const sceneRawEntry = sceneBatch?.rawTrace?.targetTraces?.find((entry) => entry.sceneId === scene.id) || null
+        const sceneParsedEntry = sceneBatch?.parsedTrace?.find((entry) => entry.sceneId === scene.id) || null
+        if (!refreshed) {
+          if (!refreshTargetIds.has(scene.id)) return scene
+          const reviewRequiredFields = buildSceneReviewRequiredFields(scene)
+          const omissionTrace = {
+            summary: traceSceneContextStringFieldMerge(scene.summary, null, 'summary'),
+            setting: traceSceneContextStringFieldMerge(scene.setting, null, 'setting_name'),
+            weatherCondition: traceSceneContextStringFieldMerge(scene.weatherCondition, null, 'weather_condition', sanitizeWeatherCondition),
+            backgroundPresence: traceSceneContextStringFieldMerge(scene.backgroundPresence, null, 'background_presence', sanitizeBackgroundPresence),
+            shotRefinement: traceSceneContextStringFieldMerge(scene.shotRefinement, null, 'shot_refinement'),
+            timeOfDay: traceSceneContextStringFieldMerge(scene.timeOfDay, null, 'time_of_day'),
+            _meta: {
+              refreshTargeted: true,
+              parsedSceneEntryReturned: false,
+              rawSceneIdMentioned: sceneRawEntry?.rawSceneIdMentioned || false,
+              rawBlockDetected: sceneRawEntry?.rawBlockDetected || false,
+            },
+          }
+          persistenceTrace.push({
+            sceneId: scene.id,
+            storedRawTrace: false,
+            parsedScenePresent: false,
+            finalMergeDecision: 'leave-missing',
+          })
+          const refreshFailureState = computeRefreshFailureState(
+            scene,
+            'incomplete',
+            buildRefreshFailureSignature('incomplete', reviewRequiredFields)
+          )
+          return markSceneDirtyFields(scene, [], {
+            contextRefreshAttemptCount: (scene.contextRefreshAttemptCount || 0) + 1,
+            lastRefreshStatus: 'incomplete',
+            reviewRequiredFields,
+            debug: {
+              ...((scene?.debug && typeof scene.debug === 'object') ? scene.debug : {}),
+              mergeTrace: {
+                ...((scene?.debug?.mergeTrace && typeof scene.debug.mergeTrace === 'object') ? scene.debug.mergeTrace : {}),
+                finalSceneContext: omissionTrace,
+              },
+            },
+            ...refreshFailureState,
+          }, {
+          authorityStatus: 'suggestion',
+          boundarySource: scene.boundarySource || 'auto',
+          resetReviewRequired: false,
+          })
+        }
 
         // is_manually_edited 씬의 visualPromptSeed는 AI가 덮어쓰지 않음
         const protectedSeed = scene.is_manually_edited && scene.visualPromptSeed
@@ -632,56 +760,218 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
           : (hasUsablePromptSeed(refreshed.visual_prompt_seed)
               ? refreshed.visual_prompt_seed.trim()
               : (scene.visualPromptSeed || ''))
+        const mergedDebugPayload = mergeParserDebugPayload(scene, refreshed)
+        const summaryTrace = traceSceneContextStringFieldMerge(scene.summary, refreshed, 'summary')
+        const settingTrace = traceSceneContextStringFieldMerge(scene.setting, refreshed, 'setting_name')
+        const weatherTrace = traceSceneContextStringFieldMerge(scene.weatherCondition, refreshed, 'weather_condition', sanitizeWeatherCondition)
+        const spatialGroupTrace = traceSceneContextStringFieldMerge(scene.spatialGroupId, refreshed, 'spatial_group_id')
+        const spatialRoleTrace = traceSceneContextStringFieldMerge(scene.spatialRole, refreshed, 'spatial_role')
+        const spatialContinuityTrace = traceSceneContextStringFieldMerge(scene.spatialContinuity, refreshed, 'spatial_continuity')
+        const focusTrace = traceSceneContextArrayFieldMerge(scene.focusCharacters, refreshed, 'focus_characters')
+        const supportingTrace = traceSceneContextArrayFieldMerge(scene.supportingCharacters, refreshed, 'supporting_characters')
+        const offscreenTrace = traceSceneContextArrayFieldMerge(scene.offscreenCharacters, refreshed, 'offscreen_characters')
+        const backgroundTrace = traceSceneContextStringFieldMerge(scene.backgroundPresence, refreshed, 'background_presence', sanitizeBackgroundPresence)
+        const wardrobeTrace = traceSceneContextStringFieldMerge(scene.wardrobeContinuity, refreshed, 'wardrobe_continuity')
+        const shotTrace = traceSceneContextStringFieldMerge(scene.shotRefinement, refreshed, 'shot_refinement')
+        const timeTrace = traceSceneContextStringFieldMerge(scene.timeOfDay, refreshed, 'time_of_day')
+        const mergedSummary = summaryTrace.resolvedValue
+        const mergedSettingName = settingTrace.resolvedValue
+        const mergedWeatherCondition = weatherTrace.resolvedValue
+        const mergedSpatialGroupId = spatialGroupTrace.resolvedValue
+        const mergedSpatialRole = spatialRoleTrace.resolvedValue
+        const mergedSpatialContinuity = spatialContinuityTrace.resolvedValue
+        const mergedFocusCharacters = focusTrace.resolvedValue
+        const mergedSupportingCharacters = supportingTrace.resolvedValue
+        const mergedOffscreenCharacters = offscreenTrace.resolvedValue
+        const mergedBackgroundPresence = backgroundTrace.resolvedValue
+        const mergedWardrobeContinuity = wardrobeTrace.resolvedValue
+        const mergedShotRefinement = shotTrace.resolvedValue
+        const mergedTimeOfDay = timeTrace.resolvedValue
+        const mergedContextTrace = {
+          summary: summaryTrace,
+          setting: settingTrace,
+          weatherCondition: weatherTrace,
+          spatialGroupId: spatialGroupTrace,
+          spatialRole: spatialRoleTrace,
+          spatialContinuity: spatialContinuityTrace,
+          focusCharacters: focusTrace,
+          supportingCharacters: supportingTrace,
+          offscreenCharacters: offscreenTrace,
+          backgroundPresence: backgroundTrace,
+          wardrobeContinuity: wardrobeTrace,
+          shotRefinement: shotTrace,
+          timeOfDay: timeTrace,
+          _meta: {
+            refreshTargeted: refreshTargetIds.has(scene.id),
+            parsedSceneEntryReturned: sceneParsedEntry?.parseResultPresent || false,
+            rawSceneIdMentioned: sceneRawEntry?.rawSceneIdMentioned || false,
+            rawBlockDetected: sceneRawEntry?.rawBlockDetected || false,
+          },
+        }
+        persistenceTrace.push({
+          sceneId: scene.id,
+          storedRawTrace: Boolean(mergedDebugPayload?.rawParserBlocks?.finalSceneContext),
+          parsedScenePresent: true,
+          finalMergeDecision: {
+            timeOfDay: timeTrace.decision,
+            backgroundPresence: backgroundTrace.decision,
+            shotRefinement: shotTrace.decision,
+            weatherCondition: weatherTrace.decision,
+          },
+        })
 
-        return {
+        const mergedScene = {
           ...scene,
-          summary: refreshed.summary || scene.summary || '',
+          summary: mergedSummary,
           characters: scene.characterSelectionLocked
             ? (scene.characters || [])
             : ((Array.isArray(refreshed.characters) && refreshed.characters.length > 0)
                 ? refreshed.characters
                 : (scene.characters || [])),
-            setting: normalizeBatchLocation(refreshed.setting_name || scene.setting || '', [...(data.locations || []), ...mergedInferredLocations]),
-            weatherCondition: sanitizeWeatherCondition(refreshed.weather_condition) || scene.weatherCondition || '',
-            spatialGroupId: refreshed.spatial_group_id || scene.spatialGroupId || '',
-            spatialRole: refreshed.spatial_role || scene.spatialRole || '',
-          spatialContinuity: refreshed.spatial_continuity || scene.spatialContinuity || '',
-          focusCharacters: Array.isArray(refreshed.focus_characters) ? refreshed.focus_characters : (scene.focusCharacters || []),
-          supportingCharacters: Array.isArray(refreshed.supporting_characters) ? refreshed.supporting_characters : (scene.supportingCharacters || []),
-          offscreenCharacters: Array.isArray(refreshed.offscreen_characters) ? refreshed.offscreen_characters : (scene.offscreenCharacters || []),
-          backgroundPresence: refreshed.background_presence || scene.backgroundPresence || '',
-          wardrobeContinuity: refreshed.wardrobe_continuity || scene.wardrobeContinuity || '',
-          shotRefinement: refreshed.shot_refinement || scene.shotRefinement || '',
-          timeOfDay: refreshed.time_of_day || scene.timeOfDay || '',
+          setting: normalizeBatchLocation(mergedSettingName, [...(data.locations || []), ...mergedInferredLocations]),
+          weatherCondition: mergedWeatherCondition,
+          spatialGroupId: mergedSpatialGroupId,
+          spatialRole: mergedSpatialRole,
+          spatialContinuity: mergedSpatialContinuity,
+          focusCharacters: mergedFocusCharacters,
+          supportingCharacters: mergedSupportingCharacters,
+          offscreenCharacters: mergedOffscreenCharacters,
+          backgroundPresence: mergedBackgroundPresence,
+          wardrobeContinuity: mergedWardrobeContinuity,
+          shotRefinement: mergedShotRefinement,
+          timeOfDay: mergedTimeOfDay,
           visualPromptSeed: nextVisualPromptSeed,
-          prompt: scene.promptUserEdited ? scene.prompt : undefined,
-          sceneContextNeedsRefresh: false,
-          characterPromptNeedsRefresh: false,
+          debug: {
+            ...(mergedDebugPayload || {}),
+            mergeTrace: {
+              ...((mergedDebugPayload?.mergeTrace && typeof mergedDebugPayload.mergeTrace === 'object')
+                ? mergedDebugPayload.mergeTrace
+                : {}),
+              finalSceneContext: mergedContextTrace,
+            },
+          },
         }
+        const mergedRefreshStatus = inferSceneRefreshStatus(mergedScene)
+        const reviewRequiredFields = buildSceneReviewRequiredFields(mergedScene)
+        const refreshFailureState = computeRefreshFailureState(
+          scene,
+          mergedRefreshStatus,
+          buildRefreshFailureSignature(mergedRefreshStatus, reviewRequiredFields)
+        )
+
+        return markSceneDirtyFields(scene, [], {
+          summary: mergedSummary,
+          characters: scene.characterSelectionLocked
+            ? (scene.characters || [])
+            : ((Array.isArray(refreshed.characters) && refreshed.characters.length > 0)
+                ? refreshed.characters
+                : (scene.characters || [])),
+          setting: normalizeBatchLocation(mergedSettingName, [...(data.locations || []), ...mergedInferredLocations]),
+          weatherCondition: mergedWeatherCondition,
+          spatialGroupId: mergedSpatialGroupId,
+          spatialRole: mergedSpatialRole,
+          spatialContinuity: mergedSpatialContinuity,
+          focusCharacters: mergedFocusCharacters,
+          supportingCharacters: mergedSupportingCharacters,
+          offscreenCharacters: mergedOffscreenCharacters,
+          backgroundPresence: mergedBackgroundPresence,
+          wardrobeContinuity: mergedWardrobeContinuity,
+          shotRefinement: mergedShotRefinement,
+          timeOfDay: mergedTimeOfDay,
+          visualPromptSeed: nextVisualPromptSeed,
+          debug: {
+            ...(mergedDebugPayload || {}),
+            mergeTrace: {
+              ...((mergedDebugPayload?.mergeTrace && typeof mergedDebugPayload.mergeTrace === 'object')
+                ? mergedDebugPayload.mergeTrace
+                : {}),
+              finalSceneContext: mergedContextTrace,
+            },
+          },
+          prompt: scene.promptUserEdited ? scene.prompt : undefined,
+          characterPromptNeedsRefresh: false,
+          contextRefreshAttemptCount: (scene.contextRefreshAttemptCount || 0) + 1,
+          reviewRequiredFields,
+          lastRefreshStatus: mergedRefreshStatus,
+          ...refreshFailureState,
+        }, {
+          authorityStatus: 'suggestion',
+          boundarySource: scene.boundarySource || 'auto',
+          resetReviewRequired: false,
+        })
       })
+      const persistenceTraceBySceneId = new Map(persistenceTrace.map((entry) => [entry.sceneId, entry]))
+      const rootCauseTraceBySceneId = new Map()
+      batchDiagnostics.forEach((batch) => {
+        const batchRootCauseTrace = classifyRefreshRootCause({
+          requestTrace: batch.requestTrace,
+          rawTrace: batch.rawTrace,
+          parsedTrace: batch.parsedTrace,
+          persistenceTrace: batch.sceneIds
+            .map((sceneId) => persistenceTraceBySceneId.get(sceneId))
+            .filter(Boolean),
+        })
+        batch.sceneIds.forEach((sceneId) => {
+          rootCauseTraceBySceneId.set(sceneId, batchRootCauseTrace)
+        })
+      })
+      console.log('[scene-refresh][persistence-trace]', persistenceTrace)
+      console.log('[scene-refresh][root-cause-hypotheses]', Object.fromEntries(rootCauseTraceBySceneId))
 
       // props_in_scene: 텍스트 기반 자동 재매핑 (수동 편집 씬도 포함 — 소품은 AI가 아닌 시스템이 결정)
-      const allProps = data.props || []
-      const finalScenes = nextScenes.map(scene => {
-        if (allProps.length === 0) return scene
-        const currentPropsInScene = scene.props_in_scene || []
-        // 이미 배정된 소품은 유지하고, 텍스트 기반으로 새로 발견된 소품만 추가
-        const textMatchedProps = allProps
-          .filter(p => p.name && (scene.text || '').includes(p.name))
-          .map(p => p.prop_id)
-        const merged = [...new Set([...currentPropsInScene, ...textMatchedProps])]
-        return merged.length === currentPropsInScene.length && merged.every(id => currentPropsInScene.includes(id))
-          ? scene
-          : { ...scene, props_in_scene: merged }
-      })
-
-      onChange(recomputeProjectRenderStates({
+      const { project, blockedScenes } = finalizeAuthorityPromotion({
         ...data,
         inferredLocations: mergedInferredLocations,
         spatialGroups,
-        scenes: finalScenes,
-      }))
-      onNext()
+        scenes: nextScenes.map((scene) => ({
+          ...scene,
+          debug: {
+            ...((scene?.debug && typeof scene.debug === 'object') ? scene.debug : {}),
+            refreshPipeline: {
+              finalSceneContext: (() => {
+                const sceneBatch = batchBySceneId.get(scene.id) || null
+                if (!sceneBatch) return null
+                const requestTrace = sceneBatch.requestTrace
+                const rawTrace = sceneBatch.rawTrace
+                const parsedTrace = sceneBatch.parsedTrace
+                const rawEntry = rawTrace.targetTraces.find((candidate) => candidate.sceneId === scene.id) || null
+                return {
+                  requestTrace: {
+                    promptLength: requestTrace.promptLength,
+                    estimatedPromptTokens: requestTrace.estimatedPromptTokens,
+                    maxOutputTokens: requestTrace.maxOutputTokens,
+                    promptIncluded: requestTrace.promptSceneCoverage[scene.id] || false,
+                    refreshBatchSceneIds: requestTrace.targetSceneIds,
+                    refreshBatchId: sceneBatch.batchId,
+                  },
+                  rawTrace: rawEntry
+                    ? {
+                        rawLength: rawTrace.rawLength,
+                        estimatedRawTokens: rawTrace.estimatedRawTokens,
+                        rawSceneIdMentioned: rawEntry.rawSceneIdMentioned,
+                        rawBlockDetected: rawEntry.rawBlockDetected,
+                        rawBlockIndex: rawEntry.rawBlockIndex,
+                        rawBlockLength: rawEntry.rawBlockLength,
+                        looksTruncated: rawTrace.looksTruncated,
+                        suspectedTailSceneDropout: rawTrace.suspectedTailSceneDropout,
+                      }
+                    : null,
+                  parseTrace: parsedTrace.find((entry) => entry.sceneId === scene.id) || null,
+                  persistenceTrace: persistenceTraceBySceneId.get(scene.id) || null,
+                  rootCauseHypotheses: rootCauseTraceBySceneId.get(scene.id) || null,
+                }
+              })(),
+            },
+          },
+        })),
+      })
+      onChange(project)
+      if (blockedScenes.length > 0) {
+        setPromotionBlockedScenes(blockedScenes)
+        setFinalizeError('일부 scene가 authoritative로 승격되지 못했습니다. review-required 필드를 먼저 해결하세요.')
+        return
+      }
+      onNext(project)
     } catch (error) {
       console.error('final scene context refresh failed:', error)
       setFinalizeError(error.message || '장면 컨텍스트 정리에 실패했습니다.')
@@ -716,6 +1006,30 @@ export default function Step4ScriptEditFinal({ data, onChange, onNext, onPrev, a
       {finalizeError && (
         <div className="mb-4 px-4 py-3 rounded-xl border border-red-700/40 bg-red-900/20 text-sm text-red-300">
           {finalizeError}
+        </div>
+      )}
+
+      {promotionBlockedScenes.length > 0 && (
+        <div className="mb-4 px-4 py-3 rounded-xl border border-amber-700/40 bg-amber-900/20 text-xs text-amber-200">
+          <div className="font-semibold text-amber-300 mb-1">일부 장면은 아직 자동 해석을 확정하지 못했습니다.</div>
+          <p className="text-[11px] text-amber-200/80 mb-3">
+            현재 편집한 장면 내용은 유지되며, 이 장면들은 Step4에서 한 번 더 검토한 뒤 확정하는 편이 안전합니다.
+          </p>
+          <details className="rounded-lg border border-amber-700/20 bg-black/10 px-3 py-2">
+            <summary className="cursor-pointer list-none text-[11px] font-medium text-amber-200">
+              고급 진단 보기
+            </summary>
+            <ul className="mt-2 space-y-1.5">
+              {promotionBlockedScenes.map((scene) => (
+                <li key={scene.id}>
+                  <span className="font-medium text-gray-100">{scene.label}</span>
+                  {scene.reviewRequiredFields.length > 0 && ` · review-required: ${scene.reviewRequiredFields.join(', ')}`}
+                  {scene.blockingCodes.length > 0 && ` · issues: ${scene.blockingCodes.join(', ')}`}
+                  {scene.sourceSummary.length > 0 && ` · prompt-context: ${scene.sourceSummary.join(', ')}`}
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       )}
 

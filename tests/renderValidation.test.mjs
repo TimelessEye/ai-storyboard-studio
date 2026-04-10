@@ -1,0 +1,3392 @@
+import assert from 'node:assert/strict'
+
+import {
+  buildCharacterVariantContractAudit,
+  buildCharacterVariantSceneMatchMatrix,
+  buildGroupedSceneWarningSummary,
+  buildProjectValidationReport,
+  buildRepeatedRefreshFailurePatternReport,
+  buildSceneDiagnosticPackage,
+  buildProjectSceneDiagnosticDump,
+} from '../src/utils/renderValidation.js'
+import { getResolvedCharacterPromptDescription, recomputeProjectRenderStates } from '../src/utils/renderState.js'
+import {
+  computeRefreshFailureState,
+  mergeSceneContextArrayField,
+  mergeSceneContextStringField,
+  shouldEscalateRepeatedRefreshFailure,
+  traceSceneContextArrayFieldMerge,
+  traceSceneContextStringFieldMerge,
+} from '../src/utils/sceneWorkflow.js'
+import { parseSceneContextBlocks } from '../src/utils/sceneContextParser.js'
+import {
+  analyzeRawSceneContextResponse,
+  buildSceneRefreshBatches,
+  buildParsedSceneTrace,
+  buildRefreshRequestTrace,
+  classifyRefreshRootCause,
+} from '../src/utils/sceneRefreshTrace.js'
+import {
+  buildProjectStaleSoftContextCandidates,
+  buildRefreshPersistenceEntry,
+  buildRefreshRunMatrixEntry,
+  classifyStaleSoftContextCandidate,
+} from '../src/utils/sceneRefreshLifecycle.js'
+import {
+  buildFinalSceneContextPrompt,
+  evaluateSoftSceneContextExpectation,
+} from '../src/utils/finalSceneContextPrompt.js'
+import { buildSceneRenderPackage } from '../src/utils/step5PromptComposer.js'
+import { assessVariantAuthority } from '../src/utils/variantPolicy.js'
+
+function createScene(overrides = {}) {
+  return {
+    id: 'scene_1',
+    text: '',
+    characters: [],
+    props_in_scene: [],
+    sceneGroupId: '',
+    continuityMode: '',
+    variant_assignments: {},
+    physical_interactions: [],
+    relation_anchors: [],
+    containment_anchors: [],
+    scenePropOverrides: {},
+    prop_visual_content_overrides: {},
+    authorityStatus: 'authoritative',
+    boundarySource: 'legacy',
+    contextDirtyFields: [],
+    reviewRequiredFields: [],
+    contextRefreshAttemptCount: 0,
+    lastRefreshStatus: 'ok',
+    ...overrides,
+  }
+}
+
+function createProject(overrides = {}) {
+  return {
+    schema_version: '1.9.0',
+    style: 'custom',
+    ratio: '16:9',
+    customImagePreviews: [],
+    customPalette: [],
+    customStyleDescription: '',
+    script: '',
+    backgrounds: [],
+    characters: [],
+    locations: [],
+    inferredLocations: [],
+    spatialGroups: [],
+    props: [],
+    scenes: [],
+    ...overrides,
+  }
+}
+
+function recomputeScenes(project) {
+  return recomputeProjectRenderStates(project).scenes
+}
+
+function findIssue(scene, code) {
+  return scene.validation.issues.find((issue) => issue.code === code) || null
+}
+
+function findRule(scene, ruleId) {
+  return scene.validation.rules.results.find((result) => result.ruleId === ruleId) || null
+}
+
+const tests = []
+
+function test(name, fn) {
+  tests.push({ name, fn })
+}
+
+test('variant with missing activation evidence emits a warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Anna',
+      variants: [{
+        variant_id: 'indoor_cardigan',
+        description_en: 'Remove the outdoor coat and wear an indoor cardigan.',
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Anna waits indoors.',
+      characters: ['Anna'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'variant.activation.evidence_missing')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('suggestion scenes emit promotion warning and are not render-safe', () => {
+  const [scene] = recomputeScenes(createProject({
+    scenes: [createScene({
+      text: 'Ella pauses by the window.',
+      authorityStatus: 'suggestion',
+      setting: '',
+      timeOfDay: '',
+      visualPromptSeed: '',
+    })],
+  }))
+
+  const issue = findIssue(scene, 'scene.context.suggestion_not_promoted')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.renderSafe, false)
+})
+
+test('missing soft metadata on non-empty scene emits warning instead of blocking error', () => {
+  const [scene] = recomputeScenes(createProject({
+    scenes: [createScene({
+      text: 'Ella pauses by the window.',
+      authorityStatus: 'authoritative',
+      setting: '',
+      timeOfDay: '',
+      visualPromptSeed: '',
+    })],
+  }))
+
+  const issue = findIssue(scene, 'scene.context.soft_metadata_missing')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.renderSafe, true)
+})
+
+test('parse label corruption in supporting character arrays emits non-blocking cast-hint warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    scenes: [createScene({
+      text: 'Ella waits inside with a tense pause.',
+      authorityStatus: 'authoritative',
+      setting: 'Quiet Room',
+      timeOfDay: 'dawn',
+      visualPromptSeed: 'A quiet room at dawn with Ella waiting by the window in contemplative stillness.',
+      supportingCharacters: ['OFFSCREEN_CHARACTERS:'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'scene.context.cast_hint_corruption')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+  const renderPackage = buildSceneRenderPackage(scene, createProject({ scenes: [scene] }))
+  assert.deepEqual(renderPackage.promptContext.values.supportingCharacters, [])
+})
+
+test('suggestion scene breaks continuity chain for later authoritative scenes', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'prop_letter',
+      name: 'Letter',
+      kind: 'document',
+      propClass: 'portable',
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella holds the letter.',
+        props_in_scene: ['prop_letter'],
+        scenePropOverrides: { prop_letter: { holder: 'char_1' } },
+        authorityStatus: 'authoritative',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'A manually edited intermediate beat.',
+        authorityStatus: 'suggestion',
+      }),
+      createScene({
+        id: 'scene_3',
+        text: 'Ella appears in the next beat.',
+        authorityStatus: 'authoritative',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.prop_letter.present, true)
+  assert.equal(scenes[2].render_state.props.prop_letter.present, false)
+})
+
+test('render package ignores non-authoritative suggestion scenes', () => {
+  const project = createProject({
+    scenes: [createScene({
+      text: 'Ella waits by the window.',
+      authorityStatus: 'suggestion',
+      setting: 'Quiet Room',
+      timeOfDay: 'dawn',
+      visualPromptSeed: 'A quiet room at dawn with Ella waiting by the window in contemplative stillness.',
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+  assert.equal(renderPackage.authoritative, false)
+  assert.equal(renderPackage.apiPrompt, '')
+})
+
+test('authoritative scene uses same-group soft context carry in prompt package', () => {
+  const project = createProject({
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella stands in the quiet room.',
+        authorityStatus: 'authoritative',
+        sceneGroupId: 'home_sequence',
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+        visualPromptSeed: 'A quiet room at dawn with Ella standing by the curtain in stillness.',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella remains in the same emotional beat.',
+        authorityStatus: 'authoritative',
+        sceneGroupId: 'home_sequence',
+        setting: '',
+        timeOfDay: '',
+        visualPromptSeed: '',
+      }),
+    ],
+  })
+
+  const scenes = recomputeScenes(project)
+  const renderPackage = buildSceneRenderPackage(scenes[1], { ...project, scenes }, { previousScene: scenes[0] })
+  assert.equal(renderPackage.promptContext.sources.setting, 'same_group_carry')
+  assert.equal(renderPackage.promptContext.sources.timeOfDay, 'same_group_carry')
+  assert.equal(renderPackage.promptContext.sources.visualPromptSeed, 'deterministic_rebuild')
+  assert.match(renderPackage.basePrompt, /\[SOFT CONTEXT\]/)
+})
+
+test('variant hard activation does not reuse carried environment when current scene authority is blank', () => {
+  const [firstScene, secondScene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      base_styling_core_en: 'Sleeveless soft-pink dress with no outerwear.',
+      styling_description_en: 'Sleeveless soft-pink dress with no outerwear.',
+      variants: [{
+        variant_id: 'morning_cardigan',
+        description_en: 'Add a pale cardigan over the dress.',
+        activationEvidence: {
+          timeOfDay: ['morning'],
+        },
+      }],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella wears the cardigan in the morning.',
+        authorityStatus: 'authoritative',
+        characters: ['Ella'],
+        timeOfDay: 'morning',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella remains in frame, but time metadata is blank.',
+        authorityStatus: 'authoritative',
+        characters: ['Ella'],
+        timeOfDay: '',
+      }),
+    ],
+  }))
+
+  assert.equal(firstScene.render_state.characters.char_1.activeVariantId, 'morning_cardigan')
+  assert.equal(secondScene.render_state.characters.char_1.activeVariantId, null)
+})
+
+test('legacy provisional base emits a review warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      styling_description_en: 'A pink cardigan over a light top and casual bottoms.',
+      baseStyleReviewRequired: true,
+      variants: [],
+    }],
+    scenes: [createScene({
+      text: 'Ella pauses indoors.',
+      characters: ['Ella'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'character.base_style.review_required')
+  assert.ok(issue)
+  assert.equal(issue.field, 'base_styling_core_en')
+})
+
+test('variant authority gate rejects duplicate-base variant and keeps distinct scene-matchable variant', () => {
+  const baseDescription = 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.'
+  const scenes = [
+    createScene({
+      id: 'scene_1',
+      text: 'Ella stands by the window in the quiet room.',
+      characters: ['Ella'],
+      setting: 'Quiet Room',
+      timeOfDay: 'dawn',
+    }),
+    createScene({
+      id: 'scene_2',
+      text: 'Ella reaches the pier.',
+      characters: ['Ella'],
+      setting: 'Dockside',
+      timeOfDay: 'early_morning',
+    }),
+  ]
+  const character = { id: 'char_0', name: 'Ella' }
+
+  const duplicateAssessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_variant_001',
+      description_en: 'Ella is dressed in a simple light sleeveless dress.',
+      activationEvidence: {
+        locationIds: ['quiet_room'],
+        timeOfDay: ['morning'],
+      },
+    },
+    baseDescription,
+    scenes,
+    character,
+  })
+
+  const distinctAssessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_variant_002',
+      description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+      activationEvidence: {
+        locationIds: ['quiet_room', 'dockside'],
+        timeOfDay: ['morning'],
+      },
+    },
+    baseDescription,
+    scenes,
+    character,
+  })
+
+  assert.equal(duplicateAssessment.eligible, false)
+  assert.ok(duplicateAssessment.reasons.includes('duplicate_base'))
+  assert.equal(distinctAssessment.eligible, true)
+})
+
+test('canonical scene vocabulary normalization activates matching variant across dawn and early_morning scenes', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_0',
+      name: 'Ella',
+      base_styling_core_en: 'Ella has shoulder-length dark hair, a simple sleeveless dress, and flat shoes.',
+      styling_description_en: 'Ella has shoulder-length dark hair, a simple sleeveless dress, and flat shoes.',
+      variants: [{
+        variant_id: 'ella_variant_002',
+        description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+        activationEvidence: {
+          locationIds: ['quiet_room', 'dockside'],
+          timeOfDay: ['morning'],
+        },
+      }],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella stands by the window before heading out.',
+        characters: ['Ella'],
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella arrives at the dockside path.',
+        characters: ['Ella'],
+        setting: 'Dockside',
+        timeOfDay: 'early_morning',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.characters.char_0.activeVariantId, 'ella_variant_002')
+  assert.equal(scenes[1].render_state.characters.char_0.activeVariantId, 'ella_variant_002')
+})
+
+test('description-only variant emits bundle incomplete warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      base_styling_core_en: 'A sleeveless cream dress with simple flats.',
+      styling_description_en: 'A sleeveless cream dress with simple flats.',
+      variants: [{
+        variant_id: 'home_cardigan',
+        variant_name: 'Home cardigan',
+        description_en: 'Add a soft pink cardigan over the dress.',
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Ella stands at home.',
+      characters: ['Ella'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'variant.activation.bundle_incomplete')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('variant suggestions stay non-authoritative and do not trigger authoritative variant warnings or activation', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      base_styling_core_en: 'A sleeveless cream dress with simple flats.',
+      styling_description_en: 'A sleeveless cream dress with simple flats.',
+      variants: [],
+      variantSuggestions: [{
+        variant_id: 'suggested_cardigan',
+        variant_name: 'Suggested cardigan',
+        description_en: 'Add a soft pink cardigan over the dress.',
+        reviewStatus: 'review_required',
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Ella stands at home.',
+      characters: ['Ella'],
+    })],
+  }))
+
+  assert.equal(findIssue(scene, 'variant.activation.evidence_missing'), null)
+  assert.equal(findIssue(scene, 'variant.activation.bundle_incomplete'), null)
+  assert.equal(scene.render_state.characters.char_1.activeVariantId, null)
+})
+
+test('resolved character prompt prefers base_styling_core_en over legacy styling_description_en', () => {
+  const project = createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      biometric_description_en: 'A young woman with delicate features.',
+      base_styling_core_en: 'A sleeveless cream dress and simple flats.',
+      styling_description_en: 'A pink cardigan over a light top and denim shorts.',
+      variants: [],
+    }],
+    scenes: [createScene({
+      text: 'Ella waits.',
+      characters: ['Ella'],
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const description = getResolvedCharacterPromptDescription(project.characters[0], scene)
+  assert.match(description, /sleeveless cream dress/i)
+  assert.doesNotMatch(description, /pink cardigan/i)
+})
+
+test('resolvedAppearanceState is rebuilt from canonical base plus active variant without cross-scene string accumulation', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      biometric_description_en: 'A young woman with delicate features.',
+      base_styling_core_en: 'A sleeveless cream dress and simple flats.',
+      styling_description_en: 'A sleeveless cream dress and simple flats.',
+      variants: [
+        {
+          variant_id: 'home_no_cardigan',
+          variant_name: 'Home no cardigan',
+          description_en: 'Remain in the sleeveless dress with bare arms and no cardigan.',
+          activationEvidence: {
+            timeOfDay: ['dawn'],
+            priority: 10,
+          },
+        },
+        {
+          variant_id: 'pink_cardigan',
+          variant_name: 'Pink cardigan',
+          description_en: 'Add a soft pink cardigan over the sleeveless dress.',
+          activationEvidence: {
+            timeOfDay: ['morning'],
+            priority: 20,
+          },
+        },
+      ],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_dawn_1',
+        text: 'Ella waits at home.',
+        timeOfDay: 'dawn',
+        characters: ['Ella'],
+      }),
+      createScene({
+        id: 'scene_dawn_2',
+        text: 'Ella still waits at home.',
+        timeOfDay: 'dawn',
+        characters: ['Ella'],
+      }),
+      createScene({
+        id: 'scene_morning_1',
+        text: 'Ella heads out in the morning.',
+        timeOfDay: 'morning',
+        characters: ['Ella'],
+      }),
+      createScene({
+        id: 'scene_morning_2',
+        text: 'Ella keeps going in the morning.',
+        timeOfDay: 'morning',
+        characters: ['Ella'],
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.characters.char_1.activeVariantId, 'home_no_cardigan')
+  assert.equal(scenes[1].render_state.characters.char_1.activeVariantId, 'home_no_cardigan')
+  assert.equal(scenes[2].render_state.characters.char_1.activeVariantId, 'pink_cardigan')
+  assert.equal(scenes[3].render_state.characters.char_1.activeVariantId, 'pink_cardigan')
+
+  const dawnState = scenes[1].render_state.characters.char_1.resolvedAppearanceState
+  const morningState = scenes[3].render_state.characters.char_1.resolvedAppearanceState
+
+  assert.equal((dawnState.match(/\[CURRENT RESOLVED APPEARANCE\]/g) || []).length, 1)
+  assert.equal((dawnState.match(/\[ACTIVE VARIANT DELTA\]/g) || []).length, 1)
+  assert.equal((morningState.match(/\[CURRENT RESOLVED APPEARANCE\]/g) || []).length, 1)
+  assert.equal((morningState.match(/\[ACTIVE VARIANT DELTA\]/g) || []).length, 1)
+  assert.match(morningState, /soft pink cardigan/i)
+  assert.doesNotMatch(morningState, /no cardigan\.\n\[RESOLUTION RULE\].*no cardigan/is)
+})
+
+test('invalid variant assignment emits a blocking error', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Anna',
+      variants: [{
+        variant_id: 'indoor_cardigan',
+        description_en: 'Indoor cardigan.',
+        activationEvidence: { locationIds: ['home'] },
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Anna waits indoors.',
+      characters: ['Anna'],
+      variant_assignments: { char_1: 'missing_variant' },
+    })],
+  }))
+
+  const issue = findIssue(scene, 'variant.activation.assignment_invalid')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'error')
+})
+
+test('present photo with required face unresolved emits a blocking error and blocks diagnostics', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'photo_1',
+      name: 'family photo',
+      kind: 'photo',
+      requiresFaceStateWhenPresent: true,
+      visualContentKey: 'family portrait',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: 'A family photo rests on the desk.',
+      props_in_scene: ['photo_1'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'prop.face.required_unresolved')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'error')
+
+  const rule = findRule(scene, 'rule.photo.carrier_content')
+  assert.ok(rule)
+  assert.equal(rule.status, 'warning')
+  assert.ok(rule.missingInputs.includes('scene.scenePropOverrides[propId].holder | location | locationAnchor'))
+  assert.ok(rule.missingInputs.includes('scene.scenePropOverrides[propId].visibleFace'))
+  assert.equal(findIssue(scene, 'rule.photo.carrier_content')?.severity, 'warning')
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.renderSafe, false)
+})
+
+test('present content-bearing prop without visualContentKey emits a warning when content is not front-visible', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'document_1',
+      name: 'document',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: 'A sealed document rests on the desk.',
+      props_in_scene: ['document_1'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'prop.content.missing_for_present_content_prop')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('present content-bearing prop without visualContentKey emits an error when the front content is shown', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Mina', variants: [] }],
+    props: [{
+      prop_id: 'document_1',
+      name: 'document',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: 'Mina holds the document toward camera and shows it.',
+      characters: ['Mina'],
+      props_in_scene: ['document_1'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'prop.content.missing_for_present_content_prop')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'error')
+})
+
+test('scene text can recommend a prop but cannot authoritatively acquire it', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'sealed family letter',
+      aliases: ['편지'],
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: '민수는 편지를 내려다본다.',
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.letter_1.present, false)
+
+  const issue = findIssue(scene, 'prop.entry.explicit_assignment_missing')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('carry-forward across an unclear boundary emits a warning', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Ella', variants: [] }],
+    props: [{
+      prop_id: 'bag_1',
+      name: 'travel bag',
+      propClass: 'portable',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella runs with her travel bag in hand.',
+        characters: ['Ella'],
+        props_in_scene: ['bag_1'],
+        physical_interactions: [{
+          subject_id: 'Ella',
+          target_id: 'bag_1',
+          contact_points: 'holding',
+          spatial_vector: 'at her side',
+        }],
+        setting: 'home',
+        timeOfDay: 'day',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella reaches the office lobby still clutching the bag.',
+        characters: ['Ella'],
+        setting: 'office',
+        timeOfDay: 'night',
+      }),
+    ],
+  }))
+
+  const issue = findIssue(scenes[1], 'continuity.break.unclear')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('canonized placed prop persists through later scenes without repeated text matching', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'photo_1',
+      name: 'family photo',
+      kind: 'photo',
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'family portrait',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: '사진 한 장이 바닥으로 떨어졌다.',
+        props_in_scene: ['photo_1'],
+        scenePropOverrides: {
+          photo_1: {
+            location: 'desk',
+            locationAnchor: 'home_desk_surface',
+          },
+        },
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella stares in silence.',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.photo_1.present, true)
+  assert.equal(scenes[0].render_state.props.photo_1.eventsApplied[0]?.type, 'INTRODUCE')
+  assert.equal(scenes[0].render_state.props.photo_1.enteredCanon, true)
+  assert.equal(scenes[1].render_state.props.photo_1.present, true)
+  assert.equal(scenes[1].render_state.props.photo_1.continuityCarryForward, true)
+  assert.equal(scenes[1].render_state.props.photo_1.eventsApplied.length, 0)
+})
+
+test('prop does not enter from scene text alone anymore', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'photo_1',
+      name: 'family photo',
+      kind: 'photo',
+      aliases: ['사진'],
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'family portrait',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      id: 'scene_1',
+      text: '사진 한 장이 바닥으로 떨어졌다.',
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.photo_1.present, false)
+  assert.equal(scene.render_state.props.photo_1.eventsApplied.length, 0)
+  assert.ok(findIssue(scene, 'prop.entry.explicit_assignment_missing'))
+})
+
+test('handheld portable prop disappearing without an event emits a warning', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Ella', variants: [] }],
+    props: [{
+      prop_id: 'hydrangea_1',
+      name: 'blue hydrangea',
+      propClass: 'portable',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'local_only',
+        holder: 'local_only',
+        location: 'local_only',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella holds the blue hydrangea.',
+        characters: ['Ella'],
+        props_in_scene: ['hydrangea_1'],
+        physical_interactions: [{
+          subject_id: 'Ella',
+          target_id: 'hydrangea_1',
+          contact_points: 'holding',
+          spatial_vector: '',
+        }],
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella runs toward the pier.',
+        characters: ['Ella'],
+        setting: 'pier',
+      }),
+    ],
+  }))
+
+  const issue = findIssue(scenes[1], 'prop.portable.handheld_missing')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+
+  const rule = findRule(scenes[1], 'rule.handheld.prop_continuity')
+  assert.ok(rule)
+  assert.ok(rule.missingInputs.includes('scene.scenePropOverrides[propId].holder | canonical physical interaction holder'))
+})
+
+test('prop appearing from a handoff can enter canon without separate acquire evidence', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'book_1',
+      name: 'storybook',
+      kind: 'book',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: 'A storybook is suddenly in Mina’s hands.',
+      scenePropOverrides: {
+        book_1: {
+          eventType: 'HANDOFF',
+          holder: 'Mina',
+        },
+      },
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.book_1.present, true)
+  assert.equal(scene.render_state.props.book_1.enteredCanon, true)
+  assert.equal(scene.render_state.props.book_1.holder, 'Mina')
+  assert.equal(scene.render_state.props.book_1.eventsApplied[0]?.type, 'INTRODUCE')
+  assert.equal(scene.render_state.props.book_1.eventsApplied[1]?.type, 'HANDOFF')
+  assert.equal(findIssue(scene, 'prop.timeline.acquire_evidence_missing'), null)
+})
+
+test('holder carry-forward persists from physical interaction when policy allows it', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Ella', variants: [] }],
+    props: [{
+      prop_id: 'hydrangea_1',
+      name: 'blue hydrangea',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella picks up the blue hydrangea.',
+        characters: ['Ella'],
+        props_in_scene: ['hydrangea_1'],
+        physical_interactions: [{
+          subject_id: 'Ella',
+          target_id: 'hydrangea_1',
+          contact_points: 'holding in both hands',
+          spatial_vector: 'close to chest',
+        }],
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella runs toward the pier.',
+        characters: ['Ella'],
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[1].render_state.props.hydrangea_1.continuityCarryForward, true)
+  assert.equal(scenes[1].render_state.props.hydrangea_1.holder, 'Ella')
+  assert.equal(findIssue(scenes[1], 'prop.continuity.carrier_context_ambiguous'), null)
+})
+
+test('set dressing stays within its location boundary and does not leak outside', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'vase_1',
+      name: 'blue vase',
+      propClass: 'set_dressing',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'local_only',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A blue vase sits on the window sill.',
+        props_in_scene: ['vase_1'],
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The room stays quiet.',
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_3',
+        text: 'Ella runs toward the pier.',
+        setting: 'pier',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[1].render_state.props.vase_1.present, true)
+  assert.equal(scenes[2].render_state.props.vase_1.present, false)
+})
+
+test('portable prop without holder or stable placement stays scene-local only and does not carry', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'family letter',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A letter rests by the window.',
+        props_in_scene: ['letter_1'],
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella reads in the same room.',
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_3',
+        text: 'Ella reaches the pier.',
+        setting: 'pier',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.letter_1.present, true)
+  assert.equal(scenes[0].render_state.props.letter_1.enteredCanon, false)
+  assert.equal(scenes[0].render_state.props.letter_1.localVisibilityOnly, true)
+  assert.equal(scenes[1].render_state.props.letter_1.present, false)
+  assert.equal(scenes[2].render_state.props.letter_1.present, false)
+})
+
+test('portable visible intro without holder or locationAnchor stays pending canon and warns internally', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'family letter',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      id: 'scene_1',
+      text: 'A letter rests by the window.',
+      props_in_scene: ['letter_1'],
+      setting: 'home',
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.letter_1.present, true)
+  assert.equal(scene.render_state.props.letter_1.enteredCanon, false)
+  assert.equal(scene.render_state.props.letter_1.localVisibilityOnly, true)
+  const issue = findIssue(scene, 'prop.visibility.pending_canon')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+
+  const rule = findRule(scene, 'rule.handheld.prop_continuity')
+  assert.ok(rule)
+  assert.equal(rule.evaluationState, 'evaluated')
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'prop.visibility.pending_canon'), false)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'prop.carrier.state_incomplete'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'prop.visibility.pending_canon'))
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'prop.carrier.state_incomplete'))
+})
+
+test('set-down portable with explicit locationAnchor stays within the same boundary only', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'family letter',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A letter rests by the window.',
+        props_in_scene: ['letter_1'],
+        setting: 'home',
+        scenePropOverrides: {
+          letter_1: {
+            location: 'window sill',
+            locationAnchor: 'home_window_sill',
+            holder: '',
+          },
+        },
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The room stays quiet.',
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_3',
+        text: 'Ella reaches the pier.',
+        setting: 'pier',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.letter_1.locationAnchor, 'home_window_sill')
+  assert.equal(scenes[1].render_state.props.letter_1.present, true)
+  assert.equal(scenes[1].render_state.props.letter_1.locationAnchor, 'home_window_sill')
+  assert.equal(findIssue(scenes[1], 'prop.portable.set_down_anchor_missing'), null)
+  assert.equal(scenes[2].render_state.props.letter_1.present, false)
+})
+
+test('portable physical interaction without subject_id does not count as authoritative first acquire', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'basket_1',
+      name: 'basket',
+      propClass: 'portable',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      id: 'scene_1',
+      text: 'A basket shifts on the ground.',
+      physical_interactions: [{
+        subject_id: '',
+        target_id: 'basket_1',
+        contact_points: 'touching',
+        spatial_vector: 'on the ground',
+      }],
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.basket_1.present, false)
+  assert.equal(scene.render_state.props.basket_1.eventsApplied.length, 0)
+})
+
+test('anchorless portable local visibility does not become same-boundary carry-forward canon', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'photo_1',
+      name: 'family photo',
+      propClass: 'portable',
+      kind: 'photo',
+      requiresFaceStateWhenPresent: false,
+      visualContentKey: 'family portrait',
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A family photo lies on the desk.',
+        props_in_scene: ['photo_1'],
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The room stays still.',
+        setting: 'home',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.photo_1.present, true)
+  assert.equal(scenes[0].render_state.props.photo_1.enteredCanon, false)
+  assert.equal(scenes[1].render_state.props.photo_1.present, false)
+  assert.equal(findIssue(scenes[1], 'prop.portable.set_down_anchor_missing'), null)
+})
+
+test('VISIBLE_PENDING state is never used as a carry-forward source', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A letter rests by the window.',
+        props_in_scene: ['letter_1'],
+        setting: 'home',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The room remains still.',
+        setting: 'home',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.letter_1.continuityState, 'VISIBLE_PENDING')
+  assert.equal(scenes[0].render_state.props.letter_1.enteredCanon, false)
+  assert.equal(scenes[1].render_state.props.letter_1.continuityCarryForward, false)
+  assert.equal(scenes[1].render_state.props.letter_1.present, false)
+})
+
+test('scene-local-only prop is marked as local visibility in the Step5 prompt package', () => {
+  const project = createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+    }],
+    scenes: [createScene({
+      id: 'scene_1',
+      text: 'A letter rests by the window.',
+      props_in_scene: ['letter_1'],
+      setting: 'home',
+      timeOfDay: 'morning',
+      visualPromptSeed: 'Quiet morning light by the home window.',
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+
+  assert.match(renderPackage.basePrompt, /canon=scene_local_only/i)
+  assert.match(renderPackage.basePrompt, /Scene-local visible only in this shot/i)
+})
+
+test('authoritative carried prop is marked separately from scene-local visibility in the Step5 prompt package', () => {
+  const project = createProject({
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A letter rests on the window sill.',
+        props_in_scene: ['letter_1'],
+        setting: 'home',
+        timeOfDay: 'morning',
+        visualPromptSeed: 'Quiet morning light by the home window.',
+        scenePropOverrides: {
+          letter_1: {
+            location: 'window sill',
+            locationAnchor: 'home_window_sill',
+          },
+        },
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The same room remains still.',
+        setting: 'home',
+        timeOfDay: 'morning',
+        visualPromptSeed: 'Quiet morning light by the home window.',
+      }),
+    ],
+  })
+
+  const scenes = recomputeScenes(project)
+  const renderPackage = buildSceneRenderPackage(scenes[1], { ...project, scenes }, { previousScene: scenes[0] })
+
+  assert.match(renderPackage.basePrompt, /carryForward=authoritative/i)
+  assert.match(renderPackage.basePrompt, /Authoritative continuity carry-forward is active from prior canon state/i)
+})
+
+test('vehicle-like prop does not enter handheld portable continuity diagnostics', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'bike_1',
+      name: 'bicycle',
+      asset_type: 'vehicle',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A bicycle is parked beside the road.',
+        props_in_scene: ['bike_1'],
+        setting: 'road',
+        scenePropOverrides: {
+          bike_1: {
+            location: 'roadside',
+            locationAnchor: 'roadside_parking',
+          },
+        },
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The bicycle remains beside the road.',
+        setting: 'road',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.bike_1.propClass, 'vehicle')
+  assert.equal(scenes[0].render_state.props.bike_1.enteredCanon, true)
+  assert.deepEqual(
+    scenes.flatMap((scene) => scene.validation.issues)
+      .filter((issue) => issue.entityId === 'bike_1' && String(issue.code || '').startsWith('prop.portable.'))
+      .map((issue) => issue.code),
+    []
+  )
+})
+
+test('legacy-style recompute preserves visible scene props while separating canon carry', () => {
+  const scenes = recomputeScenes(createProject({
+    schema_version: '1.8.1',
+    props: [{
+      prop_id: 'letter_1',
+      name: 'letter',
+      propClass: 'portable',
+      kind: 'document',
+      requiresFaceStateWhenPresent: false,
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A letter rests by the window.',
+        props_in_scene: ['letter_1'],
+        setting: 'home',
+        render_state: {
+          props: {
+            letter_1: {
+              present: true,
+              propClass: 'portable',
+            },
+          },
+        },
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella leaves the room.',
+        setting: 'pier',
+        render_state: {
+          props: {
+            letter_1: {
+              present: true,
+              propClass: 'portable',
+              continuityCarryForward: true,
+            },
+          },
+        },
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.letter_1.present, true)
+  assert.equal(scenes[0].render_state.props.letter_1.enteredCanon, false)
+  assert.equal(scenes[0].render_state.props.letter_1.localVisibilityOnly, true)
+  assert.equal(scenes[1].render_state.props.letter_1.present, false)
+  assert.equal(scenes[1].render_state.props.letter_1.continuityCarryForward, false)
+})
+
+test('vehicle prop does not cross into a different boundary without a new anchor', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'bike_1',
+      name: 'bicycle',
+      propClass: 'vehicle',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'local_only',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A bicycle rings past on the village road.',
+        props_in_scene: ['bike_1'],
+        setting: 'road',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella catches her breath at the pier.',
+        setting: 'pier',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.bike_1.present, true)
+  assert.equal(scenes[1].render_state.props.bike_1.present, false)
+})
+
+test('canonical physical interaction target_id can acquire a prop and carry it forward', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Ella', variants: [] }],
+    props: [{
+      prop_id: 'basket_1',
+      name: 'basket',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella lifts the basket.',
+        characters: ['Ella'],
+        physical_interactions: [{
+          subject_id: 'Ella',
+          target_id: 'basket_1',
+          contact_points: 'holding',
+          spatial_vector: 'waist level',
+        }],
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella keeps running.',
+        characters: ['Ella'],
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.basket_1.present, true)
+  assert.equal(scenes[0].render_state.props.basket_1.eventsApplied[0]?.evidenceSource, 'physical_interaction')
+  assert.equal(scenes[1].render_state.props.basket_1.present, true)
+  assert.equal(scenes[1].render_state.props.basket_1.continuityCarryForward, true)
+})
+
+test('ambiguous structured prop reference emits a warning and does not acquire either prop', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [
+      {
+        prop_id: 'flower_1',
+        name: 'blue hydrangea',
+        aliases: ['flower'],
+        kind: 'generic',
+        requiresFaceStateWhenPresent: false,
+        carryForwardPolicy: {
+          presence: 'carry_if_unbroken',
+          holder: 'carry_if_unbroken',
+          location: 'carry_if_unbroken',
+          visibleFace: 'local_only',
+          visualContent: 'persist_until_replaced',
+          condition: 'carry_if_unbroken',
+        },
+      },
+      {
+        prop_id: 'flower_2',
+        name: 'white lily',
+        aliases: ['flower'],
+        kind: 'generic',
+        requiresFaceStateWhenPresent: false,
+        carryForwardPolicy: {
+          presence: 'carry_if_unbroken',
+          holder: 'carry_if_unbroken',
+          location: 'carry_if_unbroken',
+          visibleFace: 'local_only',
+          visualContent: 'persist_until_replaced',
+          condition: 'carry_if_unbroken',
+        },
+      },
+    ],
+    scenes: [createScene({
+      text: 'Ella grabs the flower.',
+      physical_interactions: [{
+        subject_id: 'Ella',
+        target_id: 'flower',
+        contact_points: 'holding',
+        spatial_vector: 'close to chest',
+      }],
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.flower_1.present, false)
+  assert.equal(scene.render_state.props.flower_2.present, false)
+  const issue = findIssue(scene, 'prop.reference.structured_ambiguous')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('scene wardrobe cue warns when base styling and variant authority stay unresolved', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      styling_description_en: 'Soft brown hair and a gentle silhouette.',
+      variants: [{
+        variant_id: 'home_no_cardigan',
+        description_en: 'At home she wears no cardigan, only a simple top.',
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Ella puts on a cardigan before she runs outside.',
+      characters: ['Ella'],
+    })],
+  }))
+
+  const underspecified = findIssue(scene, 'character.base_style.wardrobe_underspecified')
+  const conflict = findIssue(scene, 'character.variant.scene_conflict_possible')
+  assert.ok(underspecified)
+  assert.equal(underspecified.severity, 'warning')
+  assert.ok(conflict)
+  assert.equal(conflict.severity, 'warning')
+
+  const rule = findRule(scene, 'rule.variant.activation')
+  assert.ok(rule)
+  assert.ok(rule.missingInputs.includes('character.variants[].activationEvidence'))
+  assert.ok(rule.missingInputs.includes('scene.variant_assignments[characterId]'))
+  assert.ok(rule.missingInputs.includes('character.base_styling_core_en'))
+})
+
+test('focus target on an absent prop emits a warning only', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'prop_1',
+      name: 'compass',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: 'The desk is empty.',
+      camera_directive: {
+        shot_size: 'close_up',
+        camera_angle: 'eye_level',
+        focus_target_id: 'prop_1',
+        focus_target_type: 'prop',
+      },
+    })],
+  }))
+
+  const issue = findIssue(scene, 'focus_target.prop_not_present')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+
+  const rule = findRule(scene, 'rule.gaze.constraint')
+  assert.ok(rule)
+  assert.equal(rule.status, 'warning')
+})
+
+test('camera directive without focus target becomes a non-evaluable gaze rule warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    scenes: [createScene({
+      text: 'Ella runs toward the pier.',
+      camera_directive: {
+        shot_size: 'medium_shot',
+        camera_angle: 'eye_level',
+      },
+    })],
+  }))
+
+  const rule = findRule(scene, 'rule.gaze.constraint')
+  assert.ok(rule)
+  assert.equal(rule.evaluationState, 'non_evaluable')
+  assert.ok(rule.missingInputs.includes('scene.camera_directive.focus_target_id'))
+  assert.ok(rule.missingInputs.includes('scene.camera_directive.focus_target_type'))
+  assert.equal(findIssue(scene, 'rule.gaze.constraint')?.severity, 'warning')
+})
+
+test('visual prompt seed fallback emits a warning only', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Anna', variants: [] }],
+    scenes: [createScene({
+      text: 'Anna waits by the window.',
+      characters: ['Anna'],
+      visualPromptSeed: 'Anna wears a red coat.',
+    })],
+  }))
+
+  const issue = findIssue(scene, 'prompt.seed.fallback_used')
+  assert.ok(issue)
+  assert.equal(issue.severity, 'warning')
+})
+
+test('clean Korean scene text does not trigger encoding validation', () => {
+  const [scene] = recomputeScenes(createProject({
+    scenes: [createScene({
+      text: '엘라는 창가에서 조용히 기다린다.',
+    })],
+  }))
+
+  assert.equal(findIssue(scene, 'scene.text.encoding_suspect'), null)
+})
+
+test('encoding-suspect scene text emits a warning and does not create prop entry suggestions', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'hydrangea_1',
+      name: 'blue hydrangea',
+      aliases: ['수국'],
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      text: '?ъ닔援? ???⑤뒗??',
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.hydrangea_1.present, false)
+  assert.ok(findIssue(scene, 'scene.text.encoding_suspect'))
+  assert.equal(findIssue(scene, 'prop.entry.explicit_assignment_missing'), null)
+})
+
+test('hydrangea persists after a single explicit entry even when later scenes rely on timeline only', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{ id: 'char_1', name: 'Ella', variants: [] }],
+    props: [{
+      prop_id: 'hydrangea_1',
+      name: 'blue hydrangea',
+      aliases: ['수국'],
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: '엘라는 꽃집에서 수국을 품에 안는다.',
+        characters: ['Ella'],
+        props_in_scene: ['hydrangea_1'],
+        physical_interactions: [{
+          subject_id: 'Ella',
+          target_id: 'hydrangea_1',
+          contact_points: 'holding in both hands',
+          spatial_vector: 'close to chest',
+        }],
+      }),
+      createScene({
+        id: 'scene_2',
+        text: '엘라는 선착장을 향해 달린다.',
+        characters: ['Ella'],
+      }),
+      createScene({
+        id: 'scene_3',
+        text: '엘라는 숨을 고르며 멈춰 선다.',
+        characters: ['Ella'],
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.props.hydrangea_1.present, true)
+  assert.equal(scenes[1].render_state.props.hydrangea_1.present, true)
+  assert.equal(scenes[1].render_state.props.hydrangea_1.holder, 'Ella')
+  assert.equal(scenes[2].render_state.props.hydrangea_1.present, true)
+  assert.equal(scenes[2].render_state.props.hydrangea_1.continuityCarryForward, true)
+})
+
+test('vehicle staging relation anchors attach a character to the boat deck statefully', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{ id: 'char_sister', name: 'Sella', variants: [] }],
+    props: [{
+      prop_id: 'boat_1',
+      name: 'small boat',
+      propClass: 'vehicle',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      id: 'scene_boat',
+      text: 'The boat approaches.',
+      characters: ['Sella'],
+      props_in_scene: ['boat_1'],
+      scenePropOverrides: {
+        boat_1: {
+          locationAnchor: 'pier_docking_edge',
+        },
+      },
+      relation_anchors: [{
+        subject_id: 'char_sister',
+        relation: 'located_on',
+        target_id: 'boat_1',
+        target_type: 'vehicle',
+        anchor: 'boat_deck',
+      }],
+    })],
+  }))
+
+  const sister = scene.render_state.characters.char_sister
+  assert.equal(sister.stagingRelation, 'located_on')
+  assert.equal(sister.stagingTargetId, 'boat_1')
+  assert.equal(sister.stagingTargetType, 'vehicle')
+  assert.equal(sister.stagingAnchor, 'boat_deck')
+  assert.equal(findIssue(scene, 'relation.staging.missing'), null)
+  assert.equal(findRule(scene, 'rule.staging.anchor').status, 'pass')
+})
+
+test('vehicle scene without character staging anchors emits a staging warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{ id: 'char_sister', name: 'Sella', variants: [] }],
+    props: [{
+      prop_id: 'boat_1',
+      name: 'small boat',
+      propClass: 'vehicle',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      id: 'scene_boat',
+      text: 'The boat approaches.',
+      characters: ['Sella'],
+      props_in_scene: ['boat_1'],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'relation.staging.missing')
+  assert.ok(issue)
+  const rule = findRule(scene, 'rule.staging.anchor')
+  assert.ok(rule)
+  assert.equal(rule.status, 'warning')
+  assert.equal(rule.evaluationState, 'non_evaluable')
+})
+
+test('gaze and movement relations require a focus target when the shot target is continuity-critical', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [
+      { id: 'char_ella', name: 'Ella', variants: [] },
+      { id: 'char_sister', name: 'Sella', variants: [] },
+    ],
+    scenes: [createScene({
+      id: 'scene_run',
+      text: 'Ella runs toward Sella.',
+      characters: ['Ella', 'Sella'],
+      relation_anchors: [
+        {
+          subject_id: 'char_ella',
+          relation: 'moves_toward',
+          target_id: 'char_sister',
+          target_type: 'character',
+          anchor: 'pier_to_reunion',
+        },
+        {
+          subject_id: 'char_ella',
+          relation: 'looks_at',
+          target_id: 'char_sister',
+          target_type: 'character',
+          anchor: 'pier_to_reunion',
+        },
+      ],
+    })],
+  }))
+
+  const issue = findIssue(scene, 'focus_target.missing_for_relation')
+  assert.ok(issue)
+  const rule = findRule(scene, 'rule.gaze.constraint')
+  assert.ok(rule)
+  assert.equal(rule.status, 'warning')
+  assert.equal(rule.evaluationState, 'non_evaluable')
+})
+
+test('focus target stays consistent with authored movement and gaze relation anchors', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [
+      { id: 'char_ella', name: 'Ella', variants: [] },
+      { id: 'char_sister', name: 'Sella', variants: [] },
+    ],
+    scenes: [createScene({
+      id: 'scene_run',
+      text: 'Ella runs toward Sella.',
+      characters: ['Ella', 'Sella'],
+      camera_directive: {
+        focus_target_id: 'char_sister',
+        focus_target_type: 'character',
+      },
+      relation_anchors: [
+        {
+          subject_id: 'char_ella',
+          relation: 'moves_toward',
+          target_id: 'char_sister',
+          target_type: 'character',
+          anchor: 'pier_to_reunion',
+        },
+        {
+          subject_id: 'char_ella',
+          relation: 'looks_at',
+          target_id: 'char_sister',
+          target_type: 'character',
+          anchor: 'pier_to_reunion',
+        },
+      ],
+    })],
+  }))
+
+  const ella = scene.render_state.characters.char_ella
+  assert.equal(ella.gazeTargetId, 'char_sister')
+  assert.equal(ella.movementTargetId, 'char_sister')
+  assert.equal(findIssue(scene, 'focus_target.missing_for_relation'), null)
+  assert.equal(findIssue(scene, 'focus_target.inconsistent_with_relation'), null)
+  assert.equal(findRule(scene, 'rule.gaze.constraint').status, 'pass')
+})
+
+test('scene render package includes structured on-deck staging from relation anchors', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{ id: 'char_sister', name: 'Sella', variants: [] }],
+    props: [{
+      prop_id: 'boat_1',
+      name: 'small boat',
+      propClass: 'vehicle',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [createScene({
+      id: 'scene_boat',
+      text: 'The boat approaches.',
+      characters: ['Sella'],
+      props_in_scene: ['boat_1'],
+      scenePropOverrides: {
+        boat_1: {
+          location: 'docked by the pier',
+          locationAnchor: 'pier_docking_edge',
+        },
+      },
+      relation_anchors: [{
+        subject_id: 'char_sister',
+        relation: 'located_on',
+        target_id: 'boat_1',
+        target_type: 'vehicle',
+        anchor: 'boat_deck',
+      }],
+      camera_directive: {
+        focus_target_id: 'char_sister',
+        focus_target_type: 'character',
+      },
+    })],
+  }))
+
+  const renderPackage = buildSceneRenderPackage(scene, createProject({
+    characters: [{ id: 'char_sister', name: 'Sella', variants: [] }],
+    props: [{
+      prop_id: 'boat_1',
+      name: 'small boat',
+      propClass: 'vehicle',
+      kind: 'generic',
+    }],
+    scenes: [scene],
+  }))
+
+  assert.match(renderPackage.basePrompt, /\[RELATION STAGING\]/)
+  assert.match(renderPackage.basePrompt, /Sella: staging=located_on -> small boat \[vehicle\] via anchor=boat_deck\./)
+  assert.match(renderPackage.basePrompt, /camera focus target: Sella \[character\]\./)
+  assert.equal(renderPackage.propBlocks.relationStagingBlock?.includes('boat_deck'), true)
+})
+
+test('scene render package includes gaze and movement targets from character relation state', () => {
+  const project = createProject({
+    characters: [
+      { id: 'char_ella', name: 'Ella', variants: [] },
+      { id: 'char_sister', name: 'Sella', variants: [] },
+    ],
+    scenes: [createScene({
+      id: 'scene_run',
+      text: 'Ella runs toward Sella.',
+      characters: ['Ella', 'Sella'],
+      relation_anchors: [
+        {
+          subject_id: 'char_ella',
+          relation: 'located_at',
+          target_id: 'pier_edge',
+          target_type: 'location',
+          anchor: 'pier_edge',
+        },
+        {
+          subject_id: 'char_ella',
+          relation: 'moves_toward',
+          target_id: 'char_sister',
+          target_type: 'character',
+          anchor: 'pier_to_boat_run',
+        },
+        {
+          subject_id: 'char_ella',
+          relation: 'looks_at',
+          target_id: 'char_sister',
+          target_type: 'character',
+          anchor: 'pier_to_boat_run',
+        },
+      ],
+      camera_directive: {
+        focus_target_id: 'char_sister',
+        focus_target_type: 'character',
+      },
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+
+  assert.match(renderPackage.basePrompt, /Ella: staging=located_at -> pier_edge \[location\] via anchor=pier_edge\./)
+  assert.match(renderPackage.basePrompt, /Ella: gaze locked on Sella \[character\]\./)
+  assert.match(renderPackage.basePrompt, /Ella: movement vector directed toward Sella \[character\]\./)
+})
+
+test('shared sceneGroupId suppresses unclear carry-forward warning across a continuous boundary shift', () => {
+  const scenes = recomputeScenes(createProject({
+    props: [{
+      prop_id: 'hydrangea_1',
+      name: 'blue hydrangea',
+      propClass: 'portable',
+      kind: 'generic',
+      requiresFaceStateWhenPresent: false,
+      carryForwardPolicy: {
+        presence: 'carry_if_unbroken',
+        holder: 'carry_if_unbroken',
+        location: 'carry_if_unbroken',
+        visibleFace: 'local_only',
+        visualContent: 'persist_until_replaced',
+        condition: 'carry_if_unbroken',
+      },
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        setting: 'flower shop',
+        sceneGroupId: 'reunion_approach',
+        props_in_scene: ['hydrangea_1'],
+        physical_interactions: [{
+          subject_id: 'Ella',
+          target_id: 'hydrangea_1',
+          contact_points: 'holding in both hands',
+          spatial_vector: 'close to chest',
+        }],
+      }),
+      createScene({
+        id: 'scene_2',
+        setting: 'pier',
+        sceneGroupId: 'reunion_approach',
+      }),
+    ],
+  }))
+
+  assert.equal(findIssue(scenes[1], 'continuity.break.unclear'), null)
+})
+
+test('contained photo inherits presence from its letter container and suppresses standalone entry warning', () => {
+  const [scene] = recomputeScenes(createProject({
+    props: [
+      {
+        prop_id: 'letter_1',
+        name: 'letter',
+        propClass: 'portable',
+        kind: 'document',
+        requiresFaceStateWhenPresent: false,
+        carryForwardPolicy: {
+          presence: 'carry_if_unbroken',
+          holder: 'carry_if_unbroken',
+          location: 'carry_if_unbroken',
+          visibleFace: 'local_only',
+          visualContent: 'persist_until_replaced',
+          condition: 'carry_if_unbroken',
+        },
+      },
+      {
+        prop_id: 'photo_1',
+        name: 'photo',
+        propClass: 'portable',
+        kind: 'photo',
+        requiresFaceStateWhenPresent: false,
+        visualContentKey: 'two sisters portrait',
+        carryForwardPolicy: {
+          presence: 'carry_if_unbroken',
+          holder: 'carry_if_unbroken',
+          location: 'carry_if_unbroken',
+          visibleFace: 'local_only',
+          visualContent: 'persist_until_replaced',
+          condition: 'carry_if_unbroken',
+        },
+      },
+    ],
+    scenes: [createScene({
+      id: 'scene_letter',
+      text: 'A letter rests on the table with a photo tucked inside.',
+      props_in_scene: ['letter_1'],
+      scenePropOverrides: {
+        letter_1: {
+          location: 'tabletop',
+          locationAnchor: 'desk_surface',
+        },
+      },
+      containment_anchors: [{
+        container_id: 'letter_1',
+        contained_id: 'photo_1',
+        contained_type: 'prop',
+        visibility: 'hidden',
+        anchor: 'inside_letter_fold',
+      }],
+    })],
+  }))
+
+  assert.equal(scene.render_state.props.photo_1.present, true)
+  assert.equal(scene.render_state.props.photo_1.containerId, 'letter_1')
+  assert.equal(findIssue(scene, 'prop.entry.explicit_assignment_missing'), null)
+})
+
+test('scene render package includes containment graph and avoids staging contained photo as loose prop', () => {
+  const project = createProject({
+    props: [
+      {
+        prop_id: 'letter_1',
+        name: 'letter',
+        propClass: 'portable',
+        kind: 'document',
+        requiresFaceStateWhenPresent: false,
+      },
+      {
+        prop_id: 'photo_1',
+        name: 'photo',
+        propClass: 'portable',
+        kind: 'photo',
+        requiresFaceStateWhenPresent: false,
+        visualContentKey: 'two sisters portrait',
+      },
+    ],
+    scenes: [createScene({
+      id: 'scene_letter',
+      props_in_scene: ['letter_1'],
+      scenePropOverrides: {
+        letter_1: {
+          location: 'tabletop',
+          locationAnchor: 'desk_surface',
+        },
+      },
+      containment_anchors: [{
+        container_id: 'letter_1',
+        contained_id: 'photo_1',
+        contained_type: 'prop',
+        visibility: 'hidden',
+        anchor: 'inside_letter_fold',
+      }],
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+
+  assert.match(renderPackage.basePrompt, /\[CONTAINMENT GRAPH\]/)
+  assert.match(renderPackage.basePrompt, /letter contains photo via anchor=inside_letter_fold/i)
+  assert.doesNotMatch(renderPackage.basePrompt, /- photo: Physical photo carrier object\./i)
+})
+
+test('parser ingress strips label tokens from canonical cast and background fields', () => {
+  const parsed = parseSceneContextBlocks(`
+===SCENE_CONTEXT===
+ID: scene_test
+CHARACTERS: Ella
+SETTING_NAME: Ella's Room
+WEATHER_CONDITION: none
+SPATIAL_GROUP_ID: room_seq
+SPATIAL_ROLE: interior
+FOCUS_CHARACTERS: Ella
+SUPPORTING_CHARACTERS: OFFSCREEN_CHARACTERS:
+OFFSCREEN_CHARACTERS: BACKGROUND_PRESENCE: none
+BACKGROUND_PRESENCE: BACKGROUND_PRESENCE: none
+TIME_OF_DAY: dawn
+[SUMMARY]
+summary
+[/SUMMARY]
+[SPATIAL_CONTINUITY]
+continuity
+[/SPATIAL_CONTINUITY]
+[WARDROBE_CONTINUITY]
+wardrobe
+[/WARDROBE_CONTINUITY]
+[SHOT_REFINEMENT]
+shot
+[/SHOT_REFINEMENT]
+[VISUAL_PROMPT_SEED]
+Detailed cinematic seed that is long enough to pass.
+[/VISUAL_PROMPT_SEED]
+`)
+
+  const scene = parsed.scenes[0]
+  assert.deepEqual(scene.focus_characters, ['Ella'])
+  assert.deepEqual(scene.supporting_characters, [])
+  assert.deepEqual(scene.offscreen_characters, [])
+  assert.equal(scene.background_presence, 'none')
+})
+
+test('parser ingress preserves raw debug payload while canonical values stay clean', () => {
+  const parsed = parseSceneContextBlocks(`
+===SCENE_CONTEXT===
+ID: scene_test
+CHARACTERS: Ella
+SETTING_NAME: Ella's Room
+WEATHER_CONDITION: none
+SPATIAL_GROUP_ID: room_seq
+SPATIAL_ROLE: interior
+FOCUS_CHARACTERS: Ella
+SUPPORTING_CHARACTERS: OFFSCREEN_CHARACTERS:
+OFFSCREEN_CHARACTERS: BACKGROUND_PRESENCE: none
+BACKGROUND_PRESENCE: BACKGROUND_PRESENCE: none
+TIME_OF_DAY: dawn
+[SUMMARY]
+summary
+[/SUMMARY]
+[SPATIAL_CONTINUITY]
+continuity
+[/SPATIAL_CONTINUITY]
+[WARDROBE_CONTINUITY]
+wardrobe
+[/WARDROBE_CONTINUITY]
+[SHOT_REFINEMENT]
+shot
+[/SHOT_REFINEMENT]
+[VISUAL_PROMPT_SEED]
+Detailed cinematic seed that is long enough to pass.
+[/VISUAL_PROMPT_SEED]
+`)
+
+  const scene = parsed.scenes[0]
+  assert.equal(scene.debug_raw_parser_fields.fields.supporting_characters, 'OFFSCREEN_CHARACTERS:')
+  assert.equal(scene.debug_raw_parser_fields.fields.offscreen_characters, 'BACKGROUND_PRESENCE: none')
+  assert.equal(scene.debug_raw_parser_fields.fields.background_presence, 'BACKGROUND_PRESENCE: none')
+  assert.ok(scene.debug_raw_parser_fields.pollutedFields.includes('supportingCharacters'))
+  assert.ok(scene.debug_raw_parser_fields.pollutedFields.includes('offscreenCharacters'))
+  assert.ok(scene.debug_raw_parser_fields.pollutedFields.includes('backgroundPresence'))
+  assert.deepEqual(scene.supporting_characters, [])
+  assert.deepEqual(scene.offscreen_characters, [])
+  assert.equal(scene.background_presence, 'none')
+})
+
+test('parser preserves field presence when sections arrive out of order or remain blank', () => {
+  const parsed = parseSceneContextBlocks(`
+===SCENE_CONTEXT===
+ID: scene_test
+TIME_OF_DAY:
+[SHOT_REFINEMENT]
+[/SHOT_REFINEMENT]
+BACKGROUND_PRESENCE:
+SETTING_NAME: Harbor
+CHARACTERS: Ella
+[SUMMARY]
+summary
+[/SUMMARY]
+[VISUAL_PROMPT_SEED]
+Seed text that is long enough to keep.
+[/VISUAL_PROMPT_SEED]
+`)
+
+  const scene = parsed.scenes[0]
+  assert.equal(scene.debug_raw_parser_fields.presence.time_of_day, true)
+  assert.equal(scene.debug_raw_parser_fields.presence.shot_refinement, true)
+  assert.equal(scene.debug_raw_parser_fields.presence.background_presence, true)
+  assert.equal(scene.debug_raw_parser_fields.presence.setting_name, true)
+  assert.equal(scene.debug_raw_parser_fields.presence.supporting_characters, false)
+})
+
+test('merge preserves same-scene cast hints when refresh payload omits or empties the array section', () => {
+  const refreshedOmitted = {
+    debug_raw_parser_fields: {
+      presence: {
+        supporting_characters: false,
+      },
+    },
+  }
+  const refreshedEmpty = {
+    supporting_characters: [],
+    debug_raw_parser_fields: {
+      presence: {
+        supporting_characters: true,
+      },
+    },
+  }
+
+  assert.deepEqual(
+    mergeSceneContextArrayField(['Aunt May'], refreshedOmitted, 'supporting_characters'),
+    ['Aunt May']
+  )
+  assert.deepEqual(
+    mergeSceneContextArrayField(['Aunt May'], refreshedEmpty, 'supporting_characters'),
+    ['Aunt May']
+  )
+})
+
+test('refresh prompt requires soft context fields even when scene text is sparse and cues are implicit', () => {
+  const prompt = buildFinalSceneContextPrompt(createProject({
+    characters: [{ name: 'Ella', description: 'Young woman.' }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: '엘라는 잠시 멈춘다.',
+        characters: ['Ella'],
+        setting: "Ella's Room",
+      }),
+      createScene({
+        id: 'scene_2',
+        text: '그녀는 문 쪽을 바라본다.',
+        characters: ['Ella'],
+        setting: 'Riverside Dock',
+      }),
+      createScene({
+        id: 'scene_3',
+        text: '멀리서 배가 다가온다.',
+        characters: ['Ella'],
+        setting: 'Riverside Dock',
+      }),
+    ],
+  }), [
+    createScene({ id: 'scene_1', text: '엘라는 잠시 멈춘다.', characters: ['Ella'], setting: "Ella's Room" }),
+    createScene({ id: 'scene_2', text: '그녀는 문 쪽을 바라본다.', characters: ['Ella'], setting: 'Riverside Dock' }),
+    createScene({ id: 'scene_3', text: '멀리서 배가 다가온다.', characters: ['Ella'], setting: 'Riverside Dock' }),
+  ])
+
+  assert.match(prompt, /WEATHER_CONDITION: none\|clear\|cloudy\|overcast\|rain\|storm\|snow\|fog/)
+  assert.match(prompt, /BACKGROUND_PRESENCE: none\|anonymous_sparse\|occupied_room\|anonymous_group\|crowd/)
+  assert.match(prompt, /TIME_OF_DAY: dawn\|morning\|day\|afternoon\|evening\|night/)
+  assert.match(prompt, /\[SHOT_REFINEMENT\]/)
+  assert.match(prompt, /scene_1/)
+  assert.match(prompt, /scene_2/)
+  assert.match(prompt, /scene_3/)
+})
+
+test('soft-context contract requires time, background, and shot generation even without explicit cues', () => {
+  const sparseScene = createScene({
+    id: 'scene_sparse',
+    text: '엘라는 창가에 멈춰 선다.',
+    setting: "Ella's Room",
+  })
+
+  const timeExpectation = evaluateSoftSceneContextExpectation('timeOfDay', sparseScene, null)
+  const backgroundExpectation = evaluateSoftSceneContextExpectation('backgroundPresence', sparseScene, null)
+  const shotExpectation = evaluateSoftSceneContextExpectation('shotRefinement', sparseScene, null)
+
+  assert.equal(timeExpectation.shouldAutoGenerate, true)
+  assert.equal(timeExpectation.omissionAcceptable, false)
+  assert.equal(backgroundExpectation.shouldAutoGenerate, true)
+  assert.equal(backgroundExpectation.omissionAcceptable, false)
+  assert.equal(shotExpectation.shouldAutoGenerate, true)
+  assert.equal(shotExpectation.omissionAcceptable, false)
+})
+
+test('soft-context contract distinguishes weather generation from acceptable omission when cues are absent', () => {
+  const interiorScene = createScene({
+    id: 'scene_interior',
+    text: '엘라는 편지를 내려다본다.',
+    setting: "Ella's Room",
+    spatialRole: 'interior',
+    sceneGroupId: 'home_seq',
+  })
+  const dockScene = createScene({
+    id: 'scene_dock',
+    text: '선착장 끝에서 엘라가 숨을 고른다.',
+    setting: 'Riverside Dock',
+    spatialRole: 'exterior',
+    sceneGroupId: 'pier_seq',
+  })
+  const previousExterior = createScene({
+    id: 'scene_prev',
+    text: '잔잔한 강가에 안개가 남아 있다.',
+    setting: 'Riverside Dock',
+    spatialRole: 'exterior',
+    sceneGroupId: 'pier_seq',
+    weatherCondition: 'fog',
+  })
+
+  const interiorExpectation = evaluateSoftSceneContextExpectation('weatherCondition', interiorScene, null)
+  const dockExpectation = evaluateSoftSceneContextExpectation('weatherCondition', dockScene, previousExterior)
+
+  assert.equal(interiorExpectation.shouldAutoGenerate, false)
+  assert.equal(interiorExpectation.omissionAcceptable, true)
+  assert.equal(dockExpectation.shouldAutoGenerate, true)
+  assert.equal(dockExpectation.omissionAcceptable, false)
+})
+
+test('field absent with no preserved value stays missing and is not fabricated', () => {
+  const trace = traceSceneContextStringFieldMerge('', {
+    debug_raw_parser_fields: {
+      presence: {
+        time_of_day: false,
+      },
+    },
+  }, 'time_of_day')
+
+  assert.equal(trace.decision, 'leave-missing')
+  assert.equal(trace.resolvedValue, '')
+  assert.equal(trace.preservedValueExists, false)
+})
+
+test('field present but weak value does not wipe authoritative metadata', () => {
+  const trace = traceSceneContextStringFieldMerge('morning', {
+    time_of_day: '',
+    debug_raw_parser_fields: {
+      presence: {
+        time_of_day: true,
+      },
+    },
+  }, 'time_of_day')
+
+  assert.equal(trace.weakOrEmpty, true)
+  assert.equal(trace.decision, 'preserve')
+  assert.equal(trace.resolvedValue, 'morning')
+})
+
+test('field present and valid overwrites authoritative metadata', () => {
+  const trace = traceSceneContextStringFieldMerge('dawn', {
+    time_of_day: 'morning',
+    debug_raw_parser_fields: {
+      presence: {
+        time_of_day: true,
+      },
+    },
+  }, 'time_of_day')
+
+  assert.equal(trace.decision, 'overwrite')
+  assert.equal(trace.resolvedValue, 'morning')
+})
+
+test('merge preserves same-scene soft metadata on empty-but-present refresh payload and accepts valid refreshed values', () => {
+  const refreshedMixed = {
+    time_of_day: '',
+    shot_refinement: 'A tight over-the-shoulder shot.',
+    background_presence: '',
+    debug_raw_parser_fields: {
+      presence: {
+        time_of_day: true,
+        shot_refinement: true,
+        background_presence: true,
+      },
+    },
+  }
+
+  assert.equal(
+    mergeSceneContextStringField('dawn', refreshedMixed, 'time_of_day'),
+    'dawn'
+  )
+  assert.equal(
+    mergeSceneContextStringField('Two distant townsfolk.', refreshedMixed, 'background_presence'),
+    'Two distant townsfolk.'
+  )
+  assert.equal(
+    mergeSceneContextStringField('A quiet wide shot.', refreshedMixed, 'shot_refinement'),
+    'A tight over-the-shoulder shot.'
+  )
+})
+
+test('mixed valid and invalid refresh fields preserve field-level precedence independently', () => {
+  const refreshedMixed = {
+    time_of_day: '',
+    background_presence: 'anonymous_sparse',
+    shot_refinement: '',
+    debug_raw_parser_fields: {
+      presence: {
+        time_of_day: true,
+        background_presence: true,
+        shot_refinement: true,
+      },
+    },
+  }
+
+  const timeTrace = traceSceneContextStringFieldMerge('morning', refreshedMixed, 'time_of_day')
+  const backgroundTrace = traceSceneContextStringFieldMerge('', refreshedMixed, 'background_presence')
+  const shotTrace = traceSceneContextStringFieldMerge('A reaction close-up.', refreshedMixed, 'shot_refinement')
+
+  assert.equal(timeTrace.decision, 'preserve')
+  assert.equal(backgroundTrace.decision, 'overwrite')
+  assert.equal(backgroundTrace.resolvedValue, 'anonymous_sparse')
+  assert.equal(shotTrace.decision, 'preserve')
+})
+
+test('affected-scene style missing fields remain missing when no preserved value exists', () => {
+  const timeTrace = traceSceneContextStringFieldMerge('', {
+    debug_raw_parser_fields: {
+      presence: {
+        time_of_day: false,
+      },
+    },
+  }, 'time_of_day')
+  const backgroundTrace = traceSceneContextStringFieldMerge('', {
+    debug_raw_parser_fields: {
+      presence: {
+        background_presence: false,
+      },
+    },
+  }, 'background_presence')
+  const shotTrace = traceSceneContextStringFieldMerge('', {
+    debug_raw_parser_fields: {
+      presence: {
+        shot_refinement: false,
+      },
+    },
+  }, 'shot_refinement')
+
+  assert.equal(timeTrace.decision, 'leave-missing')
+  assert.equal(backgroundTrace.decision, 'leave-missing')
+  assert.equal(shotTrace.decision, 'leave-missing')
+})
+
+test('tail scenes omitted from raw model response surface truncation and tail-dropout diagnostics', () => {
+  const requestTrace = buildRefreshRequestTrace(
+    'scene_1 scene_2 scene_3',
+    [{ id: 'scene_1' }, { id: 'scene_2' }, { id: 'scene_3' }],
+    8192
+  )
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+===SCENE_CONTEXT===
+ID: scene_2
+TIME_OF_DAY: morning
+`, requestTrace.targetSceneIds)
+  const parsedTrace = buildParsedSceneTrace({
+    scenes: [{ id: 'scene_1' }, { id: 'scene_2' }],
+  }, requestTrace.targetSceneIds)
+  const cause = classifyRefreshRootCause({
+    requestTrace,
+    rawTrace,
+    parsedTrace,
+    persistenceTrace: [
+      { sceneId: 'scene_1', storedRawTrace: true, parsedScenePresent: true },
+      { sceneId: 'scene_2', storedRawTrace: true, parsedScenePresent: true },
+      { sceneId: 'scene_3', storedRawTrace: false, parsedScenePresent: false },
+    ],
+  })
+
+  assert.equal(rawTrace.targetTraces.find((entry) => entry.sceneId === 'scene_3')?.rawBlockDetected, false)
+  assert.equal(rawTrace.looksTruncated, true)
+  assert.equal(rawTrace.suspectedTailSceneDropout, true)
+  assert.equal(cause.modelOutputTruncationOrEarlyStop, true)
+  assert.equal(cause.batchSizeOrOrderingTailDropout, true)
+})
+
+test('raw response containing a target scene still reports persistence omission when raw trace is not stored', () => {
+  const requestTrace = buildRefreshRequestTrace(
+    'scene_1',
+    [{ id: 'scene_1' }],
+    8192
+  )
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+`, requestTrace.targetSceneIds)
+  const parsedTrace = buildParsedSceneTrace({
+    scenes: [{ id: 'scene_1' }],
+  }, requestTrace.targetSceneIds)
+  const cause = classifyRefreshRootCause({
+    requestTrace,
+    rawTrace,
+    parsedTrace,
+    persistenceTrace: [
+      { sceneId: 'scene_1', storedRawTrace: false, parsedScenePresent: true },
+    ],
+  })
+
+  assert.equal(rawTrace.targetTraces[0].rawBlockDetected, true)
+  assert.equal(parsedTrace[0].parseResultPresent, true)
+  assert.equal(cause.rawResponsePersistenceOmission, true)
+})
+
+test('one scene parse failure does not abort later scene persistence and is classified explicitly', () => {
+  const requestTrace = buildRefreshRequestTrace(
+    'scene_1 scene_2',
+    [{ id: 'scene_1' }, { id: 'scene_2' }],
+    8192
+  )
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+===SCENE_CONTEXT===
+ID: scene_2
+TIME_OF_DAY: morning
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+`, requestTrace.targetSceneIds)
+  const parsedTrace = buildParsedSceneTrace({
+    scenes: [{ id: 'scene_2' }],
+  }, requestTrace.targetSceneIds)
+  const cause = classifyRefreshRootCause({
+    requestTrace,
+    rawTrace,
+    parsedTrace,
+    persistenceTrace: [
+      { sceneId: 'scene_1', storedRawTrace: false, parsedScenePresent: false },
+      { sceneId: 'scene_2', storedRawTrace: true, parsedScenePresent: true },
+    ],
+  })
+
+  assert.equal(cause.perSceneParsePersistLoopAbort, true)
+  assert.equal(cause.rawResponsePersistenceOmission, false)
+})
+
+test('request batching or ordering issues mark late-scene dropout even without explicit truncation', () => {
+  const requestTrace = buildRefreshRequestTrace(
+    'scene_1 scene_2 scene_3',
+    [{ id: 'scene_1' }, { id: 'scene_2' }, { id: 'scene_3' }],
+    8192
+  )
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+===SCENE_CONTEXT===
+ID: scene_2
+TIME_OF_DAY: morning
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+`, requestTrace.targetSceneIds)
+  const cause = classifyRefreshRootCause({
+    requestTrace,
+    rawTrace: {
+      ...rawTrace,
+      looksTruncated: false,
+    },
+    parsedTrace: buildParsedSceneTrace({
+      scenes: [{ id: 'scene_1' }, { id: 'scene_2' }],
+    }, requestTrace.targetSceneIds),
+    persistenceTrace: [
+      { sceneId: 'scene_1', storedRawTrace: true, parsedScenePresent: true },
+      { sceneId: 'scene_2', storedRawTrace: true, parsedScenePresent: true },
+      { sceneId: 'scene_3', storedRawTrace: false, parsedScenePresent: false },
+    ],
+  })
+
+  assert.equal(cause.batchSizeOrOrderingTailDropout, true)
+  assert.equal(cause.modelOutputTruncationOrEarlyStop, false)
+})
+
+test('scene refresh batches preserve the requested target order while splitting large refresh sets', () => {
+  const allScenes = [
+    createScene({ id: 'scene_1' }),
+    createScene({ id: 'scene_2' }),
+    createScene({ id: 'scene_3' }),
+    createScene({ id: 'scene_4' }),
+    createScene({ id: 'scene_5' }),
+    createScene({ id: 'scene_6' }),
+    createScene({ id: 'scene_7' }),
+  ]
+  const refreshTargets = [
+    allScenes[6],
+    allScenes[2],
+    allScenes[5],
+    allScenes[1],
+  ]
+
+  const batches = buildSceneRefreshBatches(allScenes, refreshTargets, { maxTargetsPerBatch: 2 })
+
+  assert.deepEqual(
+    batches.map((batch) => batch.sceneIds),
+    [
+      ['scene_7', 'scene_3'],
+      ['scene_6', 'scene_2'],
+    ]
+  )
+})
+
+test('scene refresh batching keeps small target-only runs in a single batch', () => {
+  const allScenes = [
+    createScene({ id: 'scene_1' }),
+    createScene({ id: 'scene_2' }),
+    createScene({ id: 'scene_3' }),
+  ]
+
+  const batches = buildSceneRefreshBatches(allScenes, [allScenes[1], allScenes[2]], { maxTargetsPerBatch: 3 })
+
+  assert.equal(batches.length, 1)
+  assert.deepEqual(batches[0].sceneIds, ['scene_2', 'scene_3'])
+})
+
+test('truncated raw responses surface explicit omission diagnostics for targeted later scenes', () => {
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+`, ['scene_1', 'scene_2'])
+
+  const sceneTwo = rawTrace.targetTraces.find((entry) => entry.sceneId === 'scene_2')
+  assert.equal(rawTrace.looksTruncated, true)
+  assert.equal(rawTrace.suspectedTailSceneDropout, true)
+  assert.equal(sceneTwo?.rawSceneIdMentioned, false)
+  assert.equal(sceneTwo?.rawBlockDetected, false)
+})
+
+test('scene id mismatch between request and response blocks is classified separately from truncation', () => {
+  const requestTrace = buildRefreshRequestTrace(
+    'scene_1 scene_2',
+    [{ id: 'scene_1' }, { id: 'scene_2' }],
+    8192
+  )
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+===SCENE_CONTEXT===
+ID: scene_999
+TIME_OF_DAY: morning
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+`, requestTrace.targetSceneIds)
+  const cause = classifyRefreshRootCause({
+    requestTrace,
+    rawTrace,
+    parsedTrace: buildParsedSceneTrace({
+      scenes: [{ id: 'scene_1' }, { id: 'scene_999' }],
+    }, requestTrace.targetSceneIds),
+    persistenceTrace: [
+      { sceneId: 'scene_1', storedRawTrace: true, parsedScenePresent: true },
+      { sceneId: 'scene_2', storedRawTrace: false, parsedScenePresent: false },
+    ],
+  })
+
+  assert.deepEqual(rawTrace.unexpectedSceneIds, ['scene_999'])
+  assert.equal(cause.sceneIdBoundaryMismatch, true)
+  assert.equal(cause.batchSizeOrOrderingTailDropout, false)
+})
+
+test('Ella variant contract audit marks non-activatable variants under current authoritative contract', () => {
+  const ella = {
+    id: 'char_ella',
+    name: 'Ella',
+    base_styling_core_en: 'Sleeveless dress.',
+    variants: [
+      {
+        variant_id: 'ella_variant_cardigan',
+        variant_name: 'Ella with Cardigan',
+        description_en: 'Ella wearing a cardigan.',
+        activationEvidence: {
+          keywords: ['cardigan'],
+          continuityModes: ['always'],
+        },
+      },
+      {
+        variant_id: 'ella_variant_assigned',
+        variant_name: 'Assigned Ella',
+        description_en: 'Explicitly assigned look.',
+        activationEvidence: {
+          keywords: ['assigned'],
+        },
+      },
+    ],
+  }
+  const scenes = [
+    createScene({
+      id: 'scene_1',
+      text: 'Ella stands by the window in the morning.',
+      characters: ['Ella'],
+      setting: "Ella's Room",
+      timeOfDay: 'dawn',
+      continuityMode: '',
+      variant_assignments: {},
+    }),
+    createScene({
+      id: 'scene_2',
+      text: 'Ella moves into the alley.',
+      characters: ['Ella'],
+      setting: 'Residential Alley',
+      timeOfDay: 'morning',
+      continuityMode: '',
+      variant_assignments: { char_ella: 'ella_variant_assigned' },
+    }),
+  ]
+
+  const audit = buildCharacterVariantContractAudit(ella, scenes)
+  const cardigan = audit.variants.find((variant) => variant.variantId === 'ella_variant_cardigan')
+  const assigned = audit.variants.find((variant) => variant.variantId === 'ella_variant_assigned')
+
+  assert.equal(cardigan.explicitAssignment, false)
+  assert.equal(cardigan.hasActivationEvidence, true)
+  assert.equal(cardigan.hasTopLevelAuthorityMatch, false)
+  assert.equal(cardigan.hasUsableContinuityMode, false)
+  assert.equal(cardigan.verdict, 'non-activatable')
+
+  assert.equal(assigned.explicitAssignment, true)
+  assert.equal(assigned.verdict, 'activatable')
+})
+
+test('diagnostic package keeps technical scene context issues internal and exposes only neutral info', () => {
+  const [scene] = recomputeScenes(createProject({
+    scenes: [createScene({
+      text: 'Ella waits by the window and listens.',
+      authorityStatus: 'authoritative',
+      setting: '',
+      timeOfDay: '',
+      supportingCharacters: ['OFFSCREEN_CHARACTERS:'],
+      offscreenCharacters: ['BACKGROUND_PRESENCE: none'],
+      backgroundPresence: '',
+      shotRefinement: '',
+      visualPromptSeed: '',
+    })],
+  }))
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.renderSafe, true)
+  assert.equal(diagnosticPackage.warnings.length, 0)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((issue) => issue.code === 'scene.context.cast_hint_corruption'))
+  assert.ok(diagnosticPackage.internalDiagnostics.some((issue) => issue.code === 'scene.context.soft_metadata_missing'))
+  assert.ok(diagnosticPackage.userFacingInfo.some((item) => item.id === 'auto-scene-context'))
+  assert.equal(diagnosticPackage.badges.some((badge) => badge.label.includes('Prompt context:')), false)
+})
+
+test('project validation report separates internal diagnostics from user-facing info for variant fallback', () => {
+  const project = recomputeProjectRenderStates(createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      biometric_description_en: 'Young woman.',
+      base_styling_core_en: 'simple dress',
+      variants: [{
+        variant_id: 'ella_variant_cardigan',
+        variant_name: 'With cardigan',
+        description_en: 'pink cardigan',
+        activationEvidence: { locationIds: ['pier'], timeOfDay: ['morning'] },
+        evidenceScenes: ['scene_1'],
+      }],
+    }],
+    scenes: [createScene({
+      id: 'scene_1',
+      text: 'Ella waits indoors before dawn.',
+      authorityStatus: 'authoritative',
+      characters: ['Ella'],
+      setting: 'Quiet Room',
+      timeOfDay: 'dawn',
+      backgroundPresence: '',
+      shotRefinement: '',
+      visualPromptSeed: '',
+    })],
+  }))
+
+  const report = buildProjectValidationReport(project)
+  assert.equal(report.userFacingIssues.some((issue) => issue.code === 'rule.variant.activation'), false)
+  assert.equal(report.internalIssues.some((issue) => issue.code === 'rule.variant.activation'), true)
+  assert.ok(report.userFacingInfo.some((item) => item.id === 'project-auto-scene-context'))
+})
+
+test('same warning signature across scenes becomes a grouped summary', () => {
+  const grouped = buildGroupedSceneWarningSummary([
+    {
+      code: 'scene.context.refresh_failure_repeated',
+      severity: 'warning',
+      blocking: false,
+      sceneId: 'scene_1',
+      sceneLabel: 'scene_1',
+      message: 'Repeated refresh failure.',
+    },
+    {
+      code: 'scene.context.refresh_failure_repeated',
+      severity: 'warning',
+      blocking: false,
+      sceneId: 'scene_2',
+      sceneLabel: 'scene_2',
+      message: 'Repeated refresh failure.',
+    },
+    {
+      code: 'scene.context.cast_hint_corruption',
+      severity: 'warning',
+      blocking: false,
+      sceneId: 'scene_2',
+      sceneLabel: 'scene_2',
+      message: 'Cast corruption.',
+    },
+    {
+      code: 'scene.context.cast_hint_corruption',
+      severity: 'warning',
+      blocking: false,
+      sceneId: 'scene_3',
+      sceneLabel: 'scene_3',
+      message: 'Cast corruption.',
+    },
+  ])
+
+  const refreshGroup = grouped.find((entry) => entry.code === 'scene.context.refresh_failure_repeated')
+  const castGroup = grouped.find((entry) => entry.code === 'scene.context.cast_hint_corruption')
+  assert.equal(refreshGroup.count, 2)
+  assert.equal(refreshGroup.classification, 'presentation noise')
+  assert.equal(castGroup.count, 2)
+  assert.equal(castGroup.classification, 'parser ingress bug')
+})
+
+test('same refresh failure signature escalates after repetition', () => {
+  const firstFailure = {
+    lastRefreshStatus: 'incomplete',
+    ...computeRefreshFailureState({}, 'incomplete', 'setting|timeOfDay'),
+  }
+  const repeatedFailure = {
+    ...firstFailure,
+    lastRefreshStatus: 'incomplete',
+    ...computeRefreshFailureState(firstFailure, 'incomplete', 'setting|timeOfDay'),
+  }
+
+  assert.equal(firstFailure.consecutiveRefreshFailureCount, 1)
+  assert.equal(shouldEscalateRepeatedRefreshFailure(firstFailure), false)
+  assert.equal(repeatedFailure.consecutiveRefreshFailureCount, 2)
+  assert.equal(shouldEscalateRepeatedRefreshFailure(repeatedFailure), true)
+})
+
+test('hard success resets refresh failure escalation state', () => {
+  const repeatedFailure = {
+    lastRefreshStatus: 'incomplete',
+    ...computeRefreshFailureState({}, 'incomplete', 'setting|timeOfDay'),
+  }
+  const escalatedFailure = {
+    ...repeatedFailure,
+    lastRefreshStatus: 'incomplete',
+    ...computeRefreshFailureState(repeatedFailure, 'incomplete', 'setting|timeOfDay'),
+  }
+  const resetState = {
+    ...escalatedFailure,
+    lastRefreshStatus: 'ok',
+    ...computeRefreshFailureState(escalatedFailure, 'ok', ''),
+  }
+
+  assert.equal(shouldEscalateRepeatedRefreshFailure(escalatedFailure), true)
+  assert.equal(resetState.consecutiveRefreshFailureCount, 0)
+  assert.equal(resetState.lastRefreshFailureSignature, '')
+  assert.equal(shouldEscalateRepeatedRefreshFailure(resetState), false)
+})
+
+test('different refresh failure signature does not escalate', () => {
+  const firstFailure = {
+    lastRefreshStatus: 'incomplete',
+    ...computeRefreshFailureState({}, 'incomplete', 'setting|timeOfDay'),
+  }
+  const differentFailure = {
+    ...firstFailure,
+    lastRefreshStatus: 'incomplete',
+    ...computeRefreshFailureState(firstFailure, 'incomplete', 'setting|visualPromptSeed'),
+  }
+
+  assert.equal(differentFailure.consecutiveRefreshFailureCount, 1)
+  assert.equal(differentFailure.lastRefreshFailureSignature, 'setting|visualPromptSeed')
+  assert.equal(shouldEscalateRepeatedRefreshFailure(differentFailure), false)
+})
+
+test('scene diagnostic dump includes prompt provenance and per-scene variant audit summary', () => {
+  const character = {
+    id: 'char_ella',
+    name: 'Ella',
+    base_styling_core_en: 'Sleeveless dress.',
+    variants: [{
+      variant_id: 'ella_variant_cardigan',
+      variant_name: 'Ella with Cardigan',
+      description_en: 'Ella wearing a cardigan.',
+      activationEvidence: {
+        locationIds: ["Ella's Room"],
+        timeOfDay: ['dawn'],
+      },
+    }],
+  }
+
+  const [scene] = recomputeScenes(createProject({
+    characters: [character],
+    scenes: [createScene({
+      id: 'scene_1',
+      text: 'Ella waits by the window.',
+      authorityStatus: 'authoritative',
+      characters: ['Ella'],
+      setting: '',
+      timeOfDay: '',
+      sceneGroupId: 'home_sequence',
+      reviewRequiredFields: ['setting', 'timeOfDay'],
+      visualPromptSeed: '',
+    })],
+  }))
+
+  const dump = buildProjectSceneDiagnosticDump({ characters: [character], scenes: [scene] })
+  assert.equal(dump.length, 1)
+  assert.equal(dump[0].sceneId, 'scene_1')
+  assert.equal(dump[0].renderSafe, true)
+  assert.ok(Array.isArray(dump[0].promptContextProvenance.environment))
+  assert.ok(Array.isArray(dump[0].variantContractAuditSummary))
+  assert.equal(dump[0].variantContractAuditSummary[0].variantId, 'ella_variant_cardigan')
+})
+
+test('variant scene match matrix reports per-scene authoritative matches', () => {
+  const ella = {
+    id: 'char_ella',
+    name: 'Ella',
+    variants: [{
+      variant_id: 'ella_variant_cardigan',
+      variant_name: 'Ella with Cardigan',
+      description_en: 'Ella wearing a cardigan.',
+      activationEvidence: {
+        locationIds: ["Ella's Room"],
+        timeOfDay: ['dawn'],
+      },
+    }],
+  }
+  const scenes = [
+    createScene({
+      id: 'scene_1',
+      text: 'Ella waits in her room at dawn.',
+      characters: ['Ella'],
+      setting: "Ella's Room",
+      timeOfDay: 'dawn',
+    }),
+    createScene({
+      id: 'scene_2',
+      text: 'Ella steps outside later.',
+      characters: ['Ella'],
+      setting: 'Residential Alley',
+      timeOfDay: 'morning',
+    }),
+  ]
+
+  const matrix = buildCharacterVariantSceneMatchMatrix(ella, scenes)
+  const sceneOne = matrix.variants[0].sceneMatches.find((entry) => entry.sceneId === 'scene_1')
+  const sceneTwo = matrix.variants[0].sceneMatches.find((entry) => entry.sceneId === 'scene_2')
+
+  assert.equal(sceneOne.hardMatch, true)
+  assert.equal(sceneOne.verdict, 'activatable')
+  assert.equal(sceneTwo.hardMatch, false)
+  assert.equal(sceneTwo.verdict, 'non-activatable')
+})
+
+test('repeated refresh failure pattern report splits root causes by signature pattern', () => {
+  const report = buildRepeatedRefreshFailurePatternReport(createProject({
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        lastRefreshStatus: 'parse_corrupt',
+        lastRefreshFailureSignature: 'parse_corrupt:offscreenCharacters,supportingCharacters',
+        consecutiveRefreshFailureCount: 2,
+      }),
+      createScene({
+        id: 'scene_2',
+        lastRefreshStatus: 'incomplete',
+        lastRefreshFailureSignature: 'incomplete:timeOfDay,backgroundPresence',
+        consecutiveRefreshFailureCount: 2,
+      }),
+      createScene({
+        id: 'scene_3',
+        lastRefreshStatus: 'ok',
+        lastRefreshFailureSignature: '',
+        consecutiveRefreshFailureCount: 0,
+      }),
+    ],
+  }))
+
+  const sameFields = report.categories.find((entry) => entry.key === 'same_missing_fields')
+  const sameStatus = report.categories.find((entry) => entry.key === 'same_parse_or_refresh_status')
+  const noReset = report.categories.find((entry) => entry.key === 'never_hard_success_reset')
+
+  assert.equal(report.scenes.length, 2)
+  assert.equal(sameFields.count, 2)
+  assert.equal(sameStatus.count, 2)
+  assert.equal(noReset.count, 2)
+  assert.deepEqual(noReset.sceneIds, ['scene_1', 'scene_2'])
+})
+
+test('stale omission candidate classification marks authoritative scenes with missing soft context and no persisted trace', () => {
+  const scenes = recomputeScenes(createProject({
+    scenes: [
+      createScene({
+        id: 'scene_prev',
+        text: 'Ella sees the dock in the morning.',
+        authorityStatus: 'authoritative',
+        sceneGroupId: 'dock_sequence',
+        setting: 'Riverside Dock',
+        timeOfDay: 'morning',
+        weatherCondition: 'clear',
+        backgroundPresence: 'none',
+        shotRefinement: 'wide dock reveal',
+        visualPromptSeed: 'Morning on the dock.',
+      }),
+      createScene({
+        id: 'scene_target',
+        text: 'Ella stops at the end of the dock and looks at her sister.',
+        authorityStatus: 'authoritative',
+        sceneGroupId: 'dock_sequence',
+        setting: 'Riverside Dock',
+        timeOfDay: '',
+        weatherCondition: '',
+        backgroundPresence: '',
+        shotRefinement: '',
+        visualPromptSeed: 'Ella stops at the dock edge.',
+        debug: {},
+      }),
+    ],
+  }))
+
+  const candidates = buildProjectStaleSoftContextCandidates({ scenes })
+  assert.equal(candidates.length, 1)
+  assert.equal(candidates[0].sceneId, 'scene_target')
+  assert.deepEqual(candidates[0].expectedAxes, ['timeOfDay', 'weatherCondition', 'backgroundPresence', 'shotRefinement'])
+  assert.equal(candidates[0].hasPersistedRefreshTrace, false)
+})
+
+test('project load keeps stale omission detectable until a fresh refresh stores raw trace', () => {
+  const previousScene = createScene({
+    id: 'scene_prev',
+    text: 'Morning at the dock.',
+    authorityStatus: 'authoritative',
+    sceneGroupId: 'dock_sequence',
+    setting: 'Riverside Dock',
+    timeOfDay: 'morning',
+    weatherCondition: 'clear',
+    backgroundPresence: 'none',
+    shotRefinement: 'establishing wide shot',
+    visualPromptSeed: 'Morning dock wide shot.',
+  })
+  const staleScene = createScene({
+    id: 'scene_target',
+    text: 'Ella stands at the edge of the dock, breathing hard.',
+    authorityStatus: 'authoritative',
+    sceneGroupId: 'dock_sequence',
+    setting: 'Riverside Dock',
+    timeOfDay: '',
+    weatherCondition: '',
+    backgroundPresence: '',
+    shotRefinement: '',
+    visualPromptSeed: 'Ella stands at the dock edge.',
+    debug: {},
+  })
+
+  const before = classifyStaleSoftContextCandidate(staleScene, previousScene)
+  assert.equal(before.candidate, true)
+
+  const refreshedScene = {
+    ...staleScene,
+    timeOfDay: 'morning',
+    weatherCondition: 'clear',
+    backgroundPresence: 'none',
+    shotRefinement: 'tense dock-side two-shot',
+    debug: {
+      refreshPipeline: {
+        finalSceneContext: {
+          requestTrace: { promptIncluded: true },
+          rawTrace: { rawBlockDetected: true },
+          parseTrace: { parseResultPresent: true },
+          persistenceTrace: { storedRawTrace: true },
+        },
+      },
+    },
+  }
+  const after = classifyStaleSoftContextCandidate(refreshedScene, previousScene)
+  assert.equal(after.candidate, false)
+})
+
+test('stale project can remain detectable even though a fresh refresh matrix would regenerate missing soft context', () => {
+  const staleEntry = classifyStaleSoftContextCandidate(createScene({
+    id: 'scene_target',
+    text: 'Ella and her sister face each other across a gap of water.',
+    authorityStatus: 'authoritative',
+    setting: 'Riverside Dock',
+    timeOfDay: '',
+    weatherCondition: '',
+    backgroundPresence: '',
+    shotRefinement: '',
+    visualPromptSeed: 'A reunion beat on the dock.',
+  }), createScene({
+    id: 'scene_prev',
+    text: 'The same morning continues.',
+    authorityStatus: 'authoritative',
+    sceneGroupId: 'dock_sequence',
+    setting: 'Riverside Dock',
+    timeOfDay: 'morning',
+    weatherCondition: 'clear',
+    backgroundPresence: 'none',
+    shotRefinement: 'dock establishing shot',
+    visualPromptSeed: 'Morning dock establishing shot.',
+  }))
+
+  const requestTrace = buildRefreshRequestTrace('scene_target', [{ id: 'scene_target' }], 8192)
+  const rawTrace = {
+    rawLength: 900,
+    targetTraces: [{
+      sceneId: 'scene_target',
+      rawSceneIdMentioned: true,
+      rawBlockDetected: true,
+    }],
+  }
+  const parsedTrace = [{
+    sceneId: 'scene_target',
+    parseResultPresent: true,
+  }]
+  const persistenceTrace = [buildRefreshPersistenceEntry({
+    sceneId: 'scene_target',
+    rawTraceEntry: rawTrace.targetTraces[0],
+    parseResultPresent: true,
+    storedRawTrace: true,
+    finalTopLevelValues: {
+      timeOfDay: 'morning',
+      weatherCondition: 'clear',
+      backgroundPresence: 'none',
+      shotRefinement: 'dock-edge emotional two-shot',
+    },
+  })]
+  const matrix = buildRefreshRunMatrixEntry({
+    label: 'fresh-regeneration',
+    targetSceneIds: ['scene_target'],
+    requestTrace,
+    rawTrace,
+    parsedTrace,
+    persistenceTrace,
+  })
+
+  assert.equal(staleEntry.candidate, true)
+  assert.equal(matrix.omissionReproduced, false)
+  assert.equal(matrix.sceneResults[0].finalTopLevelValues.timeOfDay, 'morning')
+})
+
+test('persist success and failure paths are explicitly recorded in refresh persistence entries', () => {
+  const success = buildRefreshPersistenceEntry({
+    sceneId: 'scene_success',
+    rawTraceEntry: { rawBlockDetected: true, rawSceneIdMentioned: true },
+    parseResultPresent: true,
+    storedRawTrace: true,
+    finalTopLevelValues: {
+      timeOfDay: 'morning',
+      weatherCondition: 'clear',
+      backgroundPresence: 'none',
+      shotRefinement: 'reaction close-up',
+    },
+  })
+  const failure = buildRefreshPersistenceEntry({
+    sceneId: 'scene_failure',
+    rawTraceEntry: { rawBlockDetected: false, rawSceneIdMentioned: false },
+    parseResultPresent: false,
+    storedRawTrace: false,
+    finalTopLevelValues: {},
+  })
+
+  assert.equal(success.storedRawTrace, true)
+  assert.equal(success.finalTopLevelValues.shotRefinement, 'reaction close-up')
+  assert.equal(failure.storedRawTrace, false)
+  assert.equal(failure.finalTopLevelValues.timeOfDay, '')
+})
+
+test('repeated traced refresh matrix can compare batch size and ordering without fabricating omissions', () => {
+  const targetSceneIds = ['scene_a', 'scene_b']
+  const currentOrder = buildRefreshRunMatrixEntry({
+    label: 'current-order',
+    targetSceneIds,
+    requestTrace: { promptLength: 1200 },
+    rawTrace: {
+      rawLength: 800,
+      targetTraces: [
+        { sceneId: 'scene_a', rawBlockDetected: true },
+        { sceneId: 'scene_b', rawBlockDetected: true },
+      ],
+    },
+    parsedTrace: [
+      { sceneId: 'scene_a', parseResultPresent: true },
+      { sceneId: 'scene_b', parseResultPresent: true },
+    ],
+    persistenceTrace: [
+      buildRefreshPersistenceEntry({
+        sceneId: 'scene_a',
+        rawTraceEntry: { rawBlockDetected: true },
+        parseResultPresent: true,
+        storedRawTrace: true,
+        finalTopLevelValues: {
+          timeOfDay: 'morning',
+          weatherCondition: 'clear',
+          backgroundPresence: 'none',
+          shotRefinement: 'wide dock reveal',
+        },
+      }),
+      buildRefreshPersistenceEntry({
+        sceneId: 'scene_b',
+        rawTraceEntry: { rawBlockDetected: true },
+        parseResultPresent: true,
+        storedRawTrace: true,
+        finalTopLevelValues: {
+          timeOfDay: 'morning',
+          weatherCondition: 'clear',
+          backgroundPresence: 'none',
+          shotRefinement: 'tight reaction two-shot',
+        },
+      }),
+    ],
+  })
+  const reversedOrder = buildRefreshRunMatrixEntry({
+    label: 'reversed-order',
+    targetSceneIds: [...targetSceneIds].reverse(),
+    requestTrace: { promptLength: 1300 },
+    rawTrace: {
+      rawLength: 820,
+      targetTraces: [
+        { sceneId: 'scene_b', rawBlockDetected: true },
+        { sceneId: 'scene_a', rawBlockDetected: true },
+      ],
+    },
+    parsedTrace: [
+      { sceneId: 'scene_b', parseResultPresent: true },
+      { sceneId: 'scene_a', parseResultPresent: true },
+    ],
+    persistenceTrace: [
+      buildRefreshPersistenceEntry({
+        sceneId: 'scene_b',
+        rawTraceEntry: { rawBlockDetected: true },
+        parseResultPresent: true,
+        storedRawTrace: true,
+        finalTopLevelValues: {
+          timeOfDay: 'morning',
+          weatherCondition: 'clear',
+          backgroundPresence: 'none',
+          shotRefinement: 'tight reaction two-shot',
+        },
+      }),
+      buildRefreshPersistenceEntry({
+        sceneId: 'scene_a',
+        rawTraceEntry: { rawBlockDetected: true },
+        parseResultPresent: true,
+        storedRawTrace: true,
+        finalTopLevelValues: {
+          timeOfDay: 'morning',
+          weatherCondition: 'clear',
+          backgroundPresence: 'none',
+          shotRefinement: 'wide dock reveal',
+        },
+      }),
+    ],
+  })
+
+  assert.equal(currentOrder.omissionReproduced, false)
+  assert.equal(reversedOrder.omissionReproduced, false)
+  assert.deepEqual(
+    reversedOrder.sceneResults.map((entry) => entry.sceneId),
+    ['scene_b', 'scene_a']
+  )
+})
+
+test('earlier scene parse failure does not silently create later stale omission when later persistence succeeds', () => {
+  const requestTrace = buildRefreshRequestTrace(
+    'scene_1 scene_2',
+    [{ id: 'scene_1' }, { id: 'scene_2' }],
+    8192
+  )
+  const rawTrace = analyzeRawSceneContextResponse(`
+===SCENE_CONTEXT===
+ID: scene_1
+TIME_OF_DAY: dawn
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+===SCENE_CONTEXT===
+ID: scene_2
+TIME_OF_DAY: morning
+BACKGROUND_PRESENCE: none
+[SHOT_REFINEMENT]
+reaction close-up
+[/SHOT_REFINEMENT]
+[VISUAL_PROMPT_SEED]
+seed
+[/VISUAL_PROMPT_SEED]
+`, requestTrace.targetSceneIds)
+  const parsedTrace = buildParsedSceneTrace({
+    scenes: [{ id: 'scene_2', time_of_day: 'morning', background_presence: 'none', shot_refinement: 'reaction close-up' }],
+  }, requestTrace.targetSceneIds)
+  const persistenceTrace = [
+    buildRefreshPersistenceEntry({
+      sceneId: 'scene_1',
+      rawTraceEntry: rawTrace.targetTraces.find((entry) => entry.sceneId === 'scene_1'),
+      parseResultPresent: false,
+      storedRawTrace: false,
+      finalTopLevelValues: {},
+    }),
+    buildRefreshPersistenceEntry({
+      sceneId: 'scene_2',
+      rawTraceEntry: rawTrace.targetTraces.find((entry) => entry.sceneId === 'scene_2'),
+      parseResultPresent: true,
+      storedRawTrace: true,
+      finalTopLevelValues: {
+        timeOfDay: 'morning',
+        weatherCondition: 'clear',
+        backgroundPresence: 'none',
+        shotRefinement: 'reaction close-up',
+      },
+    }),
+  ]
+
+  const rootCause = classifyRefreshRootCause({
+    requestTrace,
+    rawTrace,
+    parsedTrace,
+    persistenceTrace,
+  })
+  const matrix = buildRefreshRunMatrixEntry({
+    label: 'earlier-parse-failure',
+    targetSceneIds: requestTrace.targetSceneIds,
+    requestTrace,
+    rawTrace,
+    parsedTrace,
+    persistenceTrace,
+  })
+
+  assert.equal(rootCause.perSceneParsePersistLoopAbort, true)
+  assert.equal(matrix.sceneResults.find((entry) => entry.sceneId === 'scene_2')?.omissionReproduced, false)
+})
+
+let failures = 0
+
+for (const { name, fn } of tests) {
+  try {
+    fn()
+    console.log(`PASS ${name}`)
+  } catch (error) {
+    failures += 1
+    console.error(`FAIL ${name}`)
+    console.error(error)
+  }
+}
+
+if (failures > 0) {
+  console.error(`\n${failures} validation fixture test(s) failed.`)
+  process.exit(1)
+}
+
+console.log(`\nAll ${tests.length} validation fixture test(s) passed.`)

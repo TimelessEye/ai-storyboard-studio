@@ -1,9 +1,79 @@
+import { buildSceneValidation } from './renderValidation.js'
+import { analyzePhysicalInteractions, matchesSceneCandidate } from './propReferenceResolution.js'
+import { isAuthoritativeScene } from './sceneWorkflow.js'
+import {
+  matchesActivationContinuityModeValue,
+  matchesActivationLocationValue,
+  matchesActivationTimeValue,
+  normalizeContinuityModeId,
+  normalizeLocationId,
+  normalizeTimeOfDayId,
+  normalizeVariantActivationEvidence,
+  scoreActivationLocationMatch,
+  scoreActivationTimeMatch,
+} from './variantPolicy.js'
+
 const PROP_FACE_VALUES = new Set([
   'toward_camera',
   'away_from_camera',
   'on_surface_face_up',
   'on_surface_face_down',
   'edge_on',
+])
+
+const CARRY_FORWARD_ENABLED_VALUES = new Set([
+  'carry_if_unbroken',
+  'persist_until_replaced',
+])
+
+const PROP_EVENT_TYPES = new Set([
+  'INTRODUCE',
+  'ACQUIRE',
+  'HANDOFF',
+  'SET_DOWN',
+  'DROP',
+  'LEAVE',
+  'OFFCAMERA',
+  'DESTROY',
+  'INVALIDATE',
+  'TIMEJUMP_BREAK',
+  'CONTINUITY_BREAK',
+])
+
+const PROP_CONTINUITY_STATES = new Set([
+  'ABSENT',
+  'VISIBLE_PENDING',
+  'SET_DRESSED',
+  'ON_SURFACE',
+  'IN_HAND',
+  'ATTACHED_TO_CHARACTER',
+  'IN_VEHICLE',
+  'PARKED',
+  'IN_USE',
+  'OFFCAMERA',
+  'DESTROYED',
+])
+
+const RELATION_TYPES = new Set([
+  'located_on',
+  'located_at',
+  'looks_at',
+  'moves_toward',
+  'holds',
+  'boards',
+])
+
+const RELATION_TARGET_TYPES = new Set([
+  'character',
+  'prop',
+  'location',
+  'vehicle',
+])
+
+const CONTAINMENT_VISIBILITY_VALUES = new Set([
+  'hidden',
+  'partially_visible',
+  'fully_visible',
 ])
 
 const MUTABLE_APPEARANCE_RE = /\b(outfit|clothing|dress|robe|cloak|hood|uniform|armor|coat|jacket|shirt|pants|skirt|boots|sandals|hair|hairstyle|hairline|braid|ponytail|bun|fringe|bangs|accessor(?:y|ies)|necklace|earring|bracelet|ring|hat|veil|makeup|mud|dirt|dust|wet|soaked|bloody|bloodstained|bandage|bruise|wound|scar|tear-stained|fatigue|tired|sweat|damage)\b/i
@@ -16,7 +86,6 @@ const FRONT_VISIBLE_RE = /\b(toward(?:s)? camera|facing the camera|front face vi
 const BACK_VISIBLE_RE = /\b(blank back|back surface|back side|backside|rear side|reverse side|away from camera|back facing|turned away|show(?:s|ing|ed)? the back|flip(?:s|ped|ping)?(?: it)? over)\b/i
 const CONTENT_REVEAL_RE = /\b(read(?:ing|s)?|look(?:ing|s)? at|glance(?:s|d|ing)? at|stare(?:s|d)? at|examin(?:e|es|ed|ing)|stud(?:y|ies|ied|ying)|show(?:s|ing|ed)?|reveal(?:s|ed|ing)|recogniz(?:e|es|ed|ing)|identify|identified|readable|visible)\b/i
 const SENTENCE_RE = /[^.!?]+[.!?]?/g
-
 function asArray(value) {
   if (!value) return []
   return Array.isArray(value) ? value.filter(Boolean) : [value].filter(Boolean)
@@ -26,8 +95,36 @@ function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function normalizeRelationType(value) {
+  const normalized = normalizeText(value).toLowerCase().replace(/[\s-]+/g, '_')
+  return RELATION_TYPES.has(normalized) ? normalized : ''
+}
+
+function normalizeRelationTargetType(value) {
+  const normalized = normalizeText(value).toLowerCase()
+  return RELATION_TARGET_TYPES.has(normalized) ? normalized : ''
+}
+
+function normalizeContainmentVisibility(value) {
+  const normalized = normalizeText(value).toLowerCase()
+  return CONTAINMENT_VISIBILITY_VALUES.has(normalized) ? normalized : ''
+}
+
+function normalizeCameraDirective(cameraDirective) {
+  if (!cameraDirective || typeof cameraDirective !== 'object') return null
+  return {
+    ...cameraDirective,
+    focus_target_id: normalizeText(cameraDirective.focus_target_id),
+    focus_target_type: normalizeRelationTargetType(cameraDirective.focus_target_type),
+  }
+}
+
 function normalizeLowerSet(values) {
   return new Set(asArray(values).map((value) => normalizeText(value).toLowerCase()).filter(Boolean))
+}
+
+function hasExplicitSceneBreak(scene) {
+  return Boolean(scene?.explicitBreak || scene?.continuityBreak === true)
 }
 
 function getCharacterKey(char) {
@@ -56,6 +153,14 @@ export function isPromptRelevantPropState(propState) {
   return Boolean(propState && (propState.present || propState.continuityCarryForward))
 }
 
+export function isCanonicalPropPlacement(propState) {
+  return Boolean(propState?.present && propState?.enteredCanon)
+}
+
+export function isSceneLocalOnlyPropState(propState) {
+  return Boolean(propState?.present && !propState?.enteredCanon)
+}
+
 function getSceneManualOverrides(scene) {
   const manualOverrides = scene?.manualOverrides
   return manualOverrides && typeof manualOverrides === 'object' ? manualOverrides : {}
@@ -79,8 +184,284 @@ function getPropOverride(scene, propId) {
   return {}
 }
 
-function escapeRegExp(value) {
-  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+function getSceneRelationAnchors(scene) {
+  return Array.isArray(scene?.relation_anchors) ? scene.relation_anchors : []
+}
+
+function getSceneContainmentAnchors(scene) {
+  return Array.isArray(scene?.containment_anchors) ? scene.containment_anchors : []
+}
+
+function hasOwn(object, key) {
+  return Boolean(object) && Object.prototype.hasOwnProperty.call(object, key)
+}
+
+function normalizePropClass(value) {
+  const normalized = normalizeText(value).toLowerCase()
+  if (normalized === 'setdressing') return 'set_dressing'
+  if (['set_dressing', 'portable', 'vehicle'].includes(normalized)) return normalized
+  return 'portable'
+}
+
+function getPropClass(prop, state = null) {
+  return normalizePropClass(state?.propClass || prop?.propClass || prop?.prop_class || '')
+}
+
+function normalizePropContinuityState(value, fallback = 'ABSENT') {
+  const normalized = normalizeText(value).toUpperCase()
+  return PROP_CONTINUITY_STATES.has(normalized) ? normalized : fallback
+}
+
+function buildSceneScopedAnchor(environmentState, scene = null) {
+  return buildSceneLocationAnchor(environmentState, scene)
+}
+
+function buildSceneLocationAnchor(environmentState, scene = null) {
+  const locationId = normalizeText(environmentState?.locationId || scene?.setting)
+  const spatialGroupId = normalizeText(environmentState?.spatialGroupId || scene?.spatialGroupId)
+
+  if (locationId && spatialGroupId) return `location:${locationId}|space:${spatialGroupId}`
+  if (spatialGroupId) return `space:${spatialGroupId}`
+  if (locationId) return `location:${locationId}`
+  return ''
+}
+
+function buildSceneBoundaryKey(environmentState, scene = null) {
+  const locationId = normalizeText(environmentState?.locationId || scene?.setting)
+  const spatialGroupId = normalizeText(environmentState?.spatialGroupId || scene?.spatialGroupId)
+
+  if (locationId && spatialGroupId) return `location:${locationId}|space:${spatialGroupId}`
+  if (spatialGroupId) return `space:${spatialGroupId}`
+  if (locationId) return `location:${locationId}`
+  return 'boundary:unknown'
+}
+
+function sceneBoundaryMatches(previousEnvironment, currentEnvironment, previousScene = null, currentScene = null) {
+  return buildSceneBoundaryKey(previousEnvironment, previousScene) === buildSceneBoundaryKey(currentEnvironment, currentScene)
+}
+
+function getPropCarryForwardPolicy(prop) {
+  const raw = prop?.carryForwardPolicy && typeof prop.carryForwardPolicy === 'object'
+    ? prop.carryForwardPolicy
+    : {}
+  const propClass = normalizePropClass(prop?.propClass || prop?.prop_class || '')
+  const defaultsByClass = {
+    portable: {
+      presence: 'carry_if_unbroken',
+      holder: 'carry_if_unbroken',
+      location: 'carry_if_unbroken',
+      visibleFace: 'local_only',
+      visualContent: 'persist_until_replaced',
+      condition: 'carry_if_unbroken',
+    },
+    set_dressing: {
+      presence: 'carry_if_unbroken',
+      holder: 'local_only',
+      location: 'carry_if_unbroken',
+      visibleFace: 'local_only',
+      visualContent: 'persist_until_replaced',
+      condition: 'carry_if_unbroken',
+    },
+    vehicle: {
+      presence: 'carry_if_unbroken',
+      holder: 'local_only',
+      location: 'carry_if_unbroken',
+      visibleFace: 'local_only',
+      visualContent: 'persist_until_replaced',
+      condition: 'carry_if_unbroken',
+    },
+  }
+
+  return {
+    ...(defaultsByClass[propClass] || defaultsByClass.portable),
+    ...raw,
+  }
+}
+
+function sceneUsesPropAsVehicle(scene, propId) {
+  const relationAnchors = getSceneRelationAnchors(scene)
+  return relationAnchors.some((entry) => (
+    normalizeText(entry?.target_id) === propId
+    && normalizeRelationTargetType(entry?.target_type) === 'vehicle'
+  ))
+}
+
+function classifyPropForScene(prop, scene, previousState = null, interactionAnalysis = []) {
+  const authoredClass = normalizePropClass(prop?.propClass || prop?.prop_class || '')
+  const assetType = normalizeText(prop?.asset_type).toLowerCase()
+  const override = getPropOverride(scene, prop?.prop_id)
+  const hasHolderEvidence = Boolean(
+    normalizeText(override?.holder)
+    || getPropInteractionHolder(interactionAnalysis, prop)
+  )
+  const hasVehicleRelationEvidence = sceneUsesPropAsVehicle(scene, prop?.prop_id)
+
+  if (authoredClass && authoredClass !== 'portable') {
+    return { propClass: authoredClass, source: 'prop-master' }
+  }
+  if (assetType === 'vehicle') {
+    return { propClass: 'vehicle', source: 'asset-type' }
+  }
+  if (hasVehicleRelationEvidence) {
+    return { propClass: 'vehicle', source: 'relation-anchor' }
+  }
+  if (normalizeText(previousState?.propClass) === 'vehicle' && previousState?.enteredCanon) {
+    return { propClass: 'vehicle', source: 'previous-canon' }
+  }
+  if (hasHolderEvidence) {
+    return { propClass: 'portable', source: 'holder-evidence' }
+  }
+  return { propClass: authoredClass || 'portable', source: authoredClass ? 'prop-master' : 'default' }
+}
+
+function allowsCarryForward(policyValue) {
+  return CARRY_FORWARD_ENABLED_VALUES.has(normalizeText(policyValue).toLowerCase())
+}
+
+function normalizePropEventType(value) {
+  const normalized = normalizeText(value).replace(/[\s-]+/g, '_').toUpperCase()
+  if (normalized === 'CONTINUITYBREAK') return 'CONTINUITY_BREAK'
+  if (PROP_EVENT_TYPES.has(normalized)) return normalized
+  return ''
+}
+
+function buildEmptyPropState(prop, carryForwardPolicy) {
+  const variantId = normalizeText(prop?.defaultVariantId || '')
+  const variants = Array.isArray(prop?.variants) ? prop.variants : []
+  const variant = variantId
+    ? variants.find((entry) => entry?.variant_id === variantId)
+    : null
+
+  return {
+    propId: prop?.prop_id,
+    name: prop?.name,
+    present: false,
+    sceneLocalVisible: false,
+    localVisibilityOnly: false,
+    presentEvidence: '',
+    continuityCarryForward: false,
+    propClass: getPropClass(prop),
+    propClassSource: 'prop-master',
+    continuityState: 'ABSENT',
+    visibleState: 'ABSENT',
+    enteredCanon: false,
+    continuityPlacementAuthority: '',
+    holder: '',
+    location: '',
+    locationAnchor: '',
+    containerId: '',
+    containedPropIds: [],
+    containmentVisibility: '',
+    containmentAnchor: '',
+    presentViaContainer: false,
+    condition: normalizeText(prop?.condition || ''),
+    activeVariantId: variantId,
+    activeVariantDescription: normalizeText(variant?.description_en || ''),
+    appearanceState: {
+      foldState: '',
+      wetness: '',
+      crease: '',
+      tear: '',
+      damage: '',
+    },
+    visibleFace: '',
+    visibleFaceSource: '',
+    visibleFaceRequired: false,
+    visibleFaceInvalid: false,
+    visualContentKey: normalizeText(prop?.visualContentKey || prop?.visual_content || ''),
+    legacyPropFace: '',
+    isFocusTarget: false,
+    focusTargetDiagnostic: '',
+    carryForwardPolicy,
+    eventsApplied: [],
+    stateSource: 'default',
+  }
+}
+
+function canCarryPropAcrossBoundary(propClass, previousState, carryForwardPolicy, sameBoundary, sameAnchor) {
+  switch (propClass) {
+    case 'set_dressing':
+      return sameBoundary && sameAnchor
+    case 'vehicle':
+      return sameBoundary && (sameAnchor || !normalizeText(previousState?.locationAnchor))
+    case 'portable':
+    default:
+      if (normalizeText(previousState?.holder) && allowsCarryForward(carryForwardPolicy.holder)) {
+        return true
+      }
+      return sameBoundary
+  }
+}
+
+function buildCarryForwardBaseline(prop, previousState, carryForwardPolicy, sceneHasBreak, currentEnvironment, previousEnvironment, scene = null, previousScene = null) {
+  const baseline = buildEmptyPropState(prop, carryForwardPolicy)
+  if (!previousState || sceneHasBreak) return baseline
+
+  const propClass = getPropClass(prop, previousState)
+  const currentSceneAnchor = buildSceneLocationAnchor(currentEnvironment, scene)
+  const previousSceneAnchor = normalizeText(previousState.locationAnchor)
+  const sameBoundary = sceneBoundaryMatches(previousEnvironment, currentEnvironment, previousScene, scene)
+  const sameAnchor = previousSceneAnchor
+    ? previousSceneAnchor === currentSceneAnchor
+    : sameBoundary
+
+  if (
+    allowsCarryForward(carryForwardPolicy.presence)
+    && previousState.present
+    && previousState.enteredCanon
+    && canCarryPropAcrossBoundary(propClass, previousState, carryForwardPolicy, sameBoundary, sameAnchor)
+  ) {
+    baseline.present = true
+    baseline.sceneLocalVisible = true
+    baseline.presentEvidence = 'carry-forward'
+    baseline.continuityCarryForward = true
+    baseline.enteredCanon = true
+    baseline.localVisibilityOnly = false
+    baseline.continuityState = normalizePropContinuityState(previousState.continuityState, 'VISIBLE_PENDING')
+    baseline.visibleState = baseline.continuityState
+    baseline.continuityPlacementAuthority = normalizeText(previousState.continuityPlacementAuthority)
+    baseline.stateSource = 'carry-forward'
+  }
+
+  if (!baseline.present) return baseline
+
+  if (allowsCarryForward(carryForwardPolicy.holder)) {
+    baseline.holder = normalizeText(previousState.holder)
+  }
+  if (allowsCarryForward(carryForwardPolicy.location)) {
+    baseline.location = normalizeText(previousState.location)
+  }
+  baseline.locationAnchor = previousSceneAnchor
+  if (allowsCarryForward(carryForwardPolicy.condition)) {
+    baseline.condition = normalizeText(previousState.condition || baseline.condition)
+  }
+  if (allowsCarryForward(carryForwardPolicy.visualContent)) {
+    baseline.visualContentKey = normalizeText(previousState.visualContentKey || baseline.visualContentKey)
+  }
+  if (allowsCarryForward(carryForwardPolicy.visibleFace)) {
+    baseline.visibleFace = normalizeText(previousState.visibleFace)
+    baseline.visibleFaceSource = normalizeText(previousState.visibleFaceSource)
+  }
+
+  baseline.activeVariantId = normalizeText(previousState.activeVariantId || baseline.activeVariantId)
+  baseline.activeVariantDescription = normalizeText(previousState.activeVariantDescription || baseline.activeVariantDescription)
+  baseline.appearanceState = {
+    foldState: normalizeText(previousState?.appearanceState?.foldState || ''),
+    wetness: normalizeText(previousState?.appearanceState?.wetness || ''),
+    crease: normalizeText(previousState?.appearanceState?.crease || ''),
+    tear: normalizeText(previousState?.appearanceState?.tear || ''),
+    damage: normalizeText(previousState?.appearanceState?.damage || ''),
+  }
+
+  return baseline
+}
+
+function buildPropEvent(type, evidenceSource, payload = {}) {
+  return {
+    type,
+    evidenceSource,
+    ...payload,
+  }
 }
 
 function pickVisibilityRole(scene, characterName) {
@@ -95,32 +476,56 @@ function getIdentityAnchor(char) {
 }
 
 function getBaseAppearanceInit(char) {
-  return normalizeText(char?.baseAppearanceInit || char?.styling_description_en || '')
+  return normalizeText(char?.baseAppearanceInit || char?.base_styling_core_en || char?.styling_description_en || '')
 }
 
 function getVariantMetadata(variant) {
-  const metadata = (variant?.metadata && typeof variant.metadata === 'object')
-    ? variant.metadata
-    : ((variant?.activation && typeof variant.activation === 'object') ? variant.activation : {})
+  const metadata = (variant?.activationEvidence && typeof variant.activationEvidence === 'object')
+    ? variant.activationEvidence
+    : ((variant?.metadata && typeof variant.metadata === 'object')
+      ? variant.metadata
+      : ((variant?.activation && typeof variant.activation === 'object') ? variant.activation : {}))
+
+  const normalizedEvidence = normalizeVariantActivationEvidence({
+    locationIds: metadata.locationIds || metadata.locations || metadata.location_names,
+    timeOfDay: metadata.timeOfDay || metadata.time_of_day || metadata.times,
+    keywords: metadata.keywords || metadata.textIncludes || metadata.text_includes,
+    continuityModes: metadata.continuityModes || metadata.continuity_modes,
+    priority: variant?.priority ?? metadata.priority ?? 0,
+  })
 
   return {
-    locationIds: normalizeLowerSet(metadata.locationIds || metadata.locations || metadata.location_names),
-    timeOfDay: normalizeLowerSet(metadata.timeOfDay || metadata.time_of_day || metadata.times),
-    keywords: normalizeLowerSet(metadata.keywords || metadata.textIncludes || metadata.text_includes),
-    continuityModes: normalizeLowerSet(metadata.continuityModes || metadata.continuity_modes),
-    priority: Number(variant?.priority ?? metadata.priority ?? 0) || 0,
+    locationIds: new Set(normalizedEvidence.locationIds),
+    timeOfDay: new Set(normalizedEvidence.timeOfDay),
+    keywords: new Set(normalizedEvidence.keywords),
+    continuityModes: new Set(normalizedEvidence.continuityModes),
+    priority: normalizedEvidence.priority,
   }
 }
 
-function evaluateHardActivation(variant, scene, environmentState) {
+function getAuthoritativeVariantActivationContext(scene) {
+  return {
+    locationId: normalizeLocationId(scene?.setting),
+    timeOfDay: normalizeTimeOfDayId(scene?.timeOfDay),
+    continuityMode: normalizeContinuityModeId(scene?.continuityMode),
+  }
+}
+
+function evaluateHardActivation(variant, scene) {
   const metadata = getVariantMetadata(variant)
-  const sceneText = `${scene?.text || ''} ${scene?.summary || ''}`.toLowerCase()
-  const locationId = normalizeText(environmentState?.locationId || scene?.setting).toLowerCase()
-  const timeOfDay = normalizeText(environmentState?.timeOfDay || scene?.timeOfDay).toLowerCase()
+  const authorityContext = getAuthoritativeVariantActivationContext(scene)
+  const sceneText = `${scene?.text || ''}`.toLowerCase()
+  const locationId = authorityContext.locationId
+  const timeOfDay = authorityContext.timeOfDay
+  const locationMatch = metadata.locationIds.size > 0
+    ? Array.from(metadata.locationIds).some((candidate) => matchesActivationLocationValue(locationId, candidate))
+    : null
 
   const checks = [
-    metadata.locationIds.size > 0 ? metadata.locationIds.has(locationId) : null,
-    metadata.timeOfDay.size > 0 ? metadata.timeOfDay.has(timeOfDay) : null,
+    locationMatch,
+    metadata.timeOfDay.size > 0
+      ? Array.from(metadata.timeOfDay).some((candidate) => matchesActivationTimeValue(timeOfDay, candidate))
+      : null,
     metadata.keywords.size > 0
       ? Array.from(metadata.keywords).some((keyword) => sceneText.includes(keyword))
       : null,
@@ -131,15 +536,46 @@ function evaluateHardActivation(variant, scene, environmentState) {
 }
 
 function scoreSoftHints(variant, scene) {
+  const continuityMode = normalizeContinuityModeId(scene?.continuityMode)
+  if (!continuityMode) return 0
+
   const metadata = getVariantMetadata(variant)
-  const haystack = `${scene?.continuityMode || ''} ${scene?.summary || ''} ${scene?.text || ''}`.toLowerCase()
   return Array.from(metadata.continuityModes).reduce((score, hint) => (
-    haystack.includes(hint) ? score + 1 : score
+    matchesActivationContinuityModeValue(continuityMode, hint)
+      ? score + 1
+      : score
   ), 0)
+}
+
+function scoreHardMatchSpecificity(variant, scene) {
+  const metadata = getVariantMetadata(variant)
+  const sceneText = `${scene?.text || ''}`.toLowerCase()
+  let score = 0
+
+  if (metadata.locationIds.size > 0) {
+    score += Math.max(0, ...Array.from(metadata.locationIds).map((candidate) => (
+      scoreActivationLocationMatch(scene?.setting, candidate)
+    )))
+  }
+
+  if (metadata.timeOfDay.size > 0) {
+    score += Math.max(0, ...Array.from(metadata.timeOfDay).map((candidate) => (
+      scoreActivationTimeMatch(scene?.timeOfDay, candidate)
+    )))
+  }
+
+  if (metadata.keywords.size > 0 && Array.from(metadata.keywords).some((keyword) => sceneText.includes(keyword))) {
+    score += 1
+  }
+
+  return score
 }
 
 function sortVariantCandidates(candidates, scene) {
   return [...candidates].sort((left, right) => {
+    const hardSpecificityDelta = scoreHardMatchSpecificity(right, scene) - scoreHardMatchSpecificity(left, scene)
+    if (hardSpecificityDelta !== 0) return hardSpecificityDelta
+
     const softDelta = scoreSoftHints(right, scene) - scoreSoftHints(left, scene)
     if (softDelta !== 0) return softDelta
 
@@ -150,7 +586,23 @@ function sortVariantCandidates(candidates, scene) {
   })
 }
 
-function resolveActiveVariant(char, scene, previousCharacterState, environmentState) {
+function metadataMatchesAuthoritativeSceneContext(metadata, scene) {
+  const authorityContext = getAuthoritativeVariantActivationContext(scene)
+  const locationId = authorityContext.locationId
+  const timeOfDay = authorityContext.timeOfDay
+
+  const locationMatches = metadata.locationIds.size === 0
+    ? true
+    : Array.from(metadata.locationIds).some((candidate) => matchesActivationLocationValue(locationId, candidate))
+
+  const timeMatches = metadata.timeOfDay.size === 0
+    ? true
+    : Array.from(metadata.timeOfDay).some((candidate) => matchesActivationTimeValue(timeOfDay, candidate))
+
+  return locationMatches && timeMatches
+}
+
+function resolveActiveVariant(char, scene, previousCharacterState) {
   const charKey = getCharacterKey(char)
   const manualOverride = getCharacterManualOverride(scene, charKey)
   const assignments = scene?.variant_assignments && typeof scene.variant_assignments === 'object'
@@ -159,7 +611,7 @@ function resolveActiveVariant(char, scene, previousCharacterState, environmentSt
   const assignedVariantId = assignments[char?.id] || assignments[char?.name]
   const variants = Array.isArray(char?.variants) ? char.variants : []
 
-  if (manualOverride.explicitBreak || scene?.explicitBreak === true) {
+  if (manualOverride.explicitBreak || hasExplicitSceneBreak(scene)) {
     return { activeVariantId: null, reason: 'explicit-break' }
   }
 
@@ -171,7 +623,7 @@ function resolveActiveVariant(char, scene, previousCharacterState, environmentSt
     return { activeVariantId: assignedVariantId, reason: 'user-assignment' }
   }
 
-  const hardMatches = variants.filter((variant) => evaluateHardActivation(variant, scene, environmentState))
+  const hardMatches = variants.filter((variant) => evaluateHardActivation(variant, scene))
   if (hardMatches.length === 1) {
     return { activeVariantId: hardMatches[0].variant_id, reason: 'hard-match' }
   }
@@ -182,13 +634,10 @@ function resolveActiveVariant(char, scene, previousCharacterState, environmentSt
   }
 
   if (previousCharacterState?.activeVariantId) {
-    return { activeVariantId: previousCharacterState.activeVariantId, reason: 'carry-forward' }
-  }
-
-  if (variants.length > 1) {
-    const softEligible = sortVariantCandidates(variants, scene)
-    if (softEligible.length > 0 && scoreSoftHints(softEligible[0], scene) > 0) {
-      return { activeVariantId: softEligible[0].variant_id, reason: 'soft-tiebreak' }
+    const previousVariant = variants.find((variant) => variant.variant_id === previousCharacterState.activeVariantId)
+    const previousMetadata = previousVariant ? getVariantMetadata(previousVariant) : null
+    if (!previousMetadata || metadataMatchesAuthoritativeSceneContext(previousMetadata, scene)) {
+      return { activeVariantId: previousCharacterState.activeVariantId, reason: 'carry-forward' }
     }
   }
 
@@ -203,7 +652,7 @@ function buildResolvedAppearanceState(identityAnchor, baselineAppearance, varian
   const sections = []
   if (baseline) sections.push(`[CURRENT RESOLVED APPEARANCE]: ${baseline}`)
   sections.push(`[ACTIVE VARIANT DELTA]: ${delta}`)
-  sections.push('[RESOLUTION RULE]: Apply the active variant as a delta-only override. Any mutable appearance element not explicitly changed by the active variant MUST stay exactly as already resolved in the current appearance state. Do NOT reset unstated outfit, hair, accessory, or body-condition details to the base sheet.')
+  sections.push('[RESOLUTION RULE]: Apply the active variant as a delta-only override on top of the canonical base appearance for this scene. Any mutable appearance element not explicitly changed by the active variant MUST stay aligned with the canonical base appearance, not with a previously composed scene string.')
   return sections.join('\n')
 }
 
@@ -237,11 +686,561 @@ function extractLegacyPropFace(scene, propId, propName) {
 }
 
 function sceneMentionsProp(scene, prop) {
-  const haystack = `${scene?.text || ''} ${scene?.summary || ''}`.trim()
+  const haystack = `${scene?.text || ''}`.trim()
   if (!haystack) return false
 
-  const candidates = [prop?.name, prop?.prop_id].map(normalizeText).filter(Boolean)
-  return candidates.some((candidate) => new RegExp(`\\b${escapeRegExp(candidate)}\\b`, 'i').test(haystack))
+  const candidates = [prop?.name, ...(prop?.aliases || [])]
+    .map(normalizeText)
+    .filter(Boolean)
+
+  return candidates.some((candidate) => matchesSceneCandidate(haystack, candidate))
+}
+
+function getPropInteractionMatches(interactionAnalysis, propId) {
+  return (Array.isArray(interactionAnalysis) ? interactionAnalysis : []).filter((entry) => entry.canonicalPropId === propId)
+}
+
+function sceneHasExplicitPropInteraction(interactionAnalysis, prop) {
+  return getPropInteractionMatches(interactionAnalysis, prop?.prop_id).length > 0
+}
+
+function sceneHasPortableAcquireInteraction(interactionAnalysis, prop) {
+  return Boolean(getPropInteractionHolder(interactionAnalysis, prop))
+}
+
+function getPropInteractionHolder(interactionAnalysis, prop) {
+  const match = getPropInteractionMatches(interactionAnalysis, prop?.prop_id).find((entry) => (
+    normalizeText(entry?.interaction?.subject_id)
+    && normalizeText(entry?.interaction?.subject_id) !== 'unspecified_human'
+  ))
+
+  return normalizeText(match?.interaction?.subject_id)
+}
+
+function getPropInteractionLocation(interactionAnalysis, prop) {
+  const match = getPropInteractionMatches(interactionAnalysis, prop?.prop_id).find((entry) => normalizeText(entry?.interaction?.spatial_vector))
+  return normalizeText(match?.interaction?.spatial_vector)
+}
+
+function getExplicitPropEvent(override) {
+  const eventType = normalizePropEventType(override?.eventType || override?.event || '')
+  if (eventType) return eventType
+  if (override?.destroyed || override?.invalidated) return override.destroyed ? 'DESTROY' : 'INVALIDATE'
+  if (override?.continuityBreak || override?.explicitBreak) return 'CONTINUITY_BREAK'
+  if (override?.drop || override?.leave) return override.drop ? 'DROP' : 'LEAVE'
+  return ''
+}
+
+function resolvePropPlacementAuthority({
+  propClass,
+  holder,
+  explicitLocationAnchor,
+  explicitLocationValue,
+  sceneScopedAnchor,
+}) {
+  const normalizedHolder = normalizeText(holder)
+  const normalizedAnchor = normalizeText(explicitLocationAnchor)
+  const normalizedLocation = normalizeText(explicitLocationValue)
+  const normalizedScopedAnchor = normalizeText(sceneScopedAnchor)
+
+  if (['portable'].includes(propClass)) {
+    if (normalizedHolder) {
+      return {
+        enteredCanon: true,
+        continuityState: 'IN_HAND',
+        authority: 'holder',
+        locationAnchor: normalizedAnchor,
+      }
+    }
+    if (normalizedAnchor) {
+      return {
+        enteredCanon: true,
+        continuityState: 'ON_SURFACE',
+        authority: 'location_anchor',
+        locationAnchor: normalizedAnchor,
+      }
+    }
+    return {
+      enteredCanon: false,
+      continuityState: 'VISIBLE_PENDING',
+      authority: '',
+      locationAnchor: normalizedAnchor,
+    }
+  }
+
+  if (propClass === 'set_dressing') {
+    if (normalizedAnchor) {
+      return {
+        enteredCanon: true,
+        continuityState: 'SET_DRESSED',
+        authority: 'location_anchor',
+        locationAnchor: normalizedAnchor,
+      }
+    }
+    if (normalizedLocation || normalizedScopedAnchor) {
+      return {
+        enteredCanon: true,
+        continuityState: 'SET_DRESSED',
+        authority: 'boundary_scope',
+        locationAnchor: normalizedScopedAnchor || normalizedLocation,
+      }
+    }
+    return {
+      enteredCanon: false,
+      continuityState: 'VISIBLE_PENDING',
+      authority: '',
+      locationAnchor: normalizedAnchor,
+    }
+  }
+
+  if (propClass === 'vehicle') {
+    if (normalizedAnchor) {
+      return {
+        enteredCanon: true,
+        continuityState: 'PARKED',
+        authority: 'location_anchor',
+        locationAnchor: normalizedAnchor,
+      }
+    }
+    if (normalizedLocation || normalizedScopedAnchor) {
+      return {
+        enteredCanon: true,
+        continuityState: 'PARKED',
+        authority: 'boundary_scope',
+        locationAnchor: normalizedScopedAnchor || normalizedLocation,
+      }
+    }
+    return {
+      enteredCanon: false,
+      continuityState: 'VISIBLE_PENDING',
+      authority: '',
+      locationAnchor: normalizedAnchor,
+    }
+  }
+
+  return {
+    enteredCanon: false,
+    continuityState: 'VISIBLE_PENDING',
+    authority: '',
+    locationAnchor: normalizedAnchor,
+  }
+}
+
+function extractPropEvents(scene, prop, previousState, baselineState, override, sceneHasBreak, presentPropIds, interactionAnalysis, environmentState) {
+  const events = []
+  const classification = classifyPropForScene(prop, scene, previousState, interactionAnalysis)
+  const propClass = classification.propClass
+  const isPortable = propClass === 'portable'
+  const selectedPresent = presentPropIds.has(prop.prop_id)
+  const hasBaselinePresence = Boolean(baselineState?.present)
+  const interactionPresent = isPortable
+    ? sceneHasPortableAcquireInteraction(interactionAnalysis, prop)
+    : sceneHasExplicitPropInteraction(interactionAnalysis, prop)
+  const interactionHolder = getPropInteractionHolder(interactionAnalysis, prop)
+  const interactionLocation = getPropInteractionLocation(interactionAnalysis, prop)
+  const explicitEventType = getExplicitPropEvent(override)
+  const hasOverrideState = hasObjectValues(override)
+  const explicitHolderValue = hasOwn(override, 'holder') ? normalizeText(override.holder) : null
+  const explicitLocationValue = hasOwn(override, 'location') ? normalizeText(override.location) : null
+  const explicitLocationAnchor = hasOwn(override, 'locationAnchor')
+    ? normalizeText(override.locationAnchor)
+    : (hasOwn(override, 'location_anchor') ? normalizeText(override.location_anchor) : null)
+  const explicitVariantId = hasOwn(override, 'activeVariantId')
+    ? normalizeText(override.activeVariantId)
+    : (hasOwn(override, 'variantId') ? normalizeText(override.variantId) : null)
+  const explicitCondition = hasOwn(override, 'condition') ? normalizeText(override.condition) : null
+  const explicitContent = hasOwn(override, 'visualContentKey')
+    ? normalizeText(override.visualContentKey)
+    : (hasOwn(override, 'contentOverride') ? normalizeText(override.contentOverride) : null)
+  const sceneLocationAnchor = buildSceneScopedAnchor(environmentState, scene)
+  const introductionAuthority = resolvePropPlacementAuthority({
+    propClass,
+    holder: explicitHolderValue ?? interactionHolder,
+    explicitLocationAnchor,
+    explicitLocationValue,
+    sceneScopedAnchor: sceneLocationAnchor,
+  })
+  const resolvedLocationAnchor = introductionAuthority.locationAnchor
+
+  if (sceneHasBreak || explicitEventType === 'CONTINUITY_BREAK') {
+    events.push(buildPropEvent('CONTINUITY_BREAK', explicitEventType === 'CONTINUITY_BREAK' ? 'scene_override_event' : 'scene_break'))
+  }
+
+  if (explicitEventType === 'DESTROY' || explicitEventType === 'INVALIDATE') {
+    events.push(buildPropEvent(explicitEventType, 'scene_override_event'))
+  }
+
+  const postBreakPresent = events.some((event) => event.type === 'CONTINUITY_BREAK')
+    ? false
+    : hasBaselinePresence
+
+  if (!postBreakPresent) {
+    if (explicitEventType === 'ACQUIRE') {
+      events.push(buildPropEvent('INTRODUCE', 'scene_override_event', {
+        propClass,
+        propClassSource: classification.source,
+        continuityState: introductionAuthority.continuityState,
+        enteredCanon: introductionAuthority.enteredCanon,
+        continuityPlacementAuthority: introductionAuthority.authority,
+        holder: explicitHolderValue ?? interactionHolder,
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+      events.push(buildPropEvent('ACQUIRE', 'scene_override_event', {
+        holder: explicitHolderValue ?? interactionHolder,
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+        activeVariantId: explicitVariantId,
+        condition: explicitCondition,
+        visualContentKey: explicitContent,
+      }))
+    } else if (explicitEventType === 'HANDOFF' && (explicitHolderValue || interactionHolder)) {
+      events.push(buildPropEvent('INTRODUCE', 'scene_override_event', {
+        propClass,
+        propClassSource: classification.source,
+        continuityState: introductionAuthority.continuityState,
+        enteredCanon: true,
+        continuityPlacementAuthority: 'holder',
+        holder: explicitHolderValue || interactionHolder,
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+      events.push(buildPropEvent('HANDOFF', 'scene_override_event', {
+        fromHolder: '',
+        toHolder: explicitHolderValue || interactionHolder,
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+    } else if ((explicitEventType === 'DROP' || explicitEventType === 'LEAVE') && (explicitLocationValue !== null || interactionLocation)) {
+      events.push(buildPropEvent('INTRODUCE', 'scene_override_event', {
+        propClass,
+        propClassSource: classification.source,
+        continuityState: introductionAuthority.enteredCanon ? introductionAuthority.continuityState : 'VISIBLE_PENDING',
+        enteredCanon: introductionAuthority.enteredCanon,
+        continuityPlacementAuthority: introductionAuthority.authority,
+        holder: '',
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+      events.push(buildPropEvent('SET_DOWN', 'scene_override_event', {
+        holder: '',
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+    } else if (selectedPresent) {
+      events.push(buildPropEvent('INTRODUCE', 'props_in_scene', {
+        propClass,
+        propClassSource: classification.source,
+        continuityState: introductionAuthority.continuityState,
+        enteredCanon: introductionAuthority.enteredCanon,
+        continuityPlacementAuthority: introductionAuthority.authority,
+        holder: explicitHolderValue ?? interactionHolder,
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+        activeVariantId: explicitVariantId,
+        condition: explicitCondition,
+        visualContentKey: explicitContent,
+      }))
+    } else if (interactionPresent) {
+      events.push(buildPropEvent('INTRODUCE', 'physical_interaction', {
+        propClass,
+        propClassSource: classification.source,
+        continuityState: introductionAuthority.continuityState,
+        enteredCanon: introductionAuthority.enteredCanon,
+        continuityPlacementAuthority: introductionAuthority.authority,
+        holder: explicitHolderValue ?? interactionHolder,
+        location: explicitLocationValue ?? interactionLocation,
+        locationAnchor: resolvedLocationAnchor,
+        activeVariantId: explicitVariantId,
+        condition: explicitCondition,
+        visualContentKey: explicitContent,
+      }))
+    } else if (hasOverrideState && (
+      explicitHolderValue !== null
+      || explicitLocationValue !== null
+      || explicitVariantId !== null
+      || explicitCondition !== null
+      || explicitContent !== null
+    )) {
+      events.push(buildPropEvent('INTRODUCE', 'scene_override', {
+        propClass,
+        propClassSource: classification.source,
+        continuityState: introductionAuthority.continuityState,
+        enteredCanon: introductionAuthority.enteredCanon,
+        continuityPlacementAuthority: introductionAuthority.authority,
+        holder: explicitHolderValue,
+        location: explicitLocationValue,
+        locationAnchor: resolvedLocationAnchor,
+        activeVariantId: explicitVariantId,
+        condition: explicitCondition,
+        visualContentKey: explicitContent,
+      }))
+    }
+  } else {
+    const holderEvidence = explicitHolderValue !== null ? explicitHolderValue : interactionHolder
+    const locationEvidence = explicitLocationValue !== null ? explicitLocationValue : interactionLocation
+
+    if (explicitEventType === 'ACQUIRE' && holderEvidence) {
+      events.push(buildPropEvent('ACQUIRE', 'scene_override_event', {
+        holder: holderEvidence,
+        location: locationEvidence,
+        locationAnchor: resolvedLocationAnchor,
+        activeVariantId: explicitVariantId,
+        condition: explicitCondition,
+        visualContentKey: explicitContent,
+      }))
+    } else if (explicitEventType === 'DROP' || explicitEventType === 'LEAVE') {
+      events.push(buildPropEvent('SET_DOWN', 'scene_override_event', {
+        holder: '',
+        location: locationEvidence,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+    } else if (explicitEventType === 'HANDOFF' && holderEvidence) {
+      events.push(buildPropEvent('HANDOFF', 'scene_override_event', {
+        fromHolder: normalizeText(previousState?.holder),
+        toHolder: holderEvidence,
+        location: locationEvidence,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+    } else if (holderEvidence && !normalizeText(previousState?.holder)) {
+      events.push(buildPropEvent('ACQUIRE', explicitHolderValue !== null ? 'scene_override' : 'physical_interaction', {
+        holder: holderEvidence,
+        location: locationEvidence,
+        locationAnchor: resolvedLocationAnchor,
+        activeVariantId: explicitVariantId,
+        condition: explicitCondition,
+        visualContentKey: explicitContent,
+      }))
+    } else if (holderEvidence && normalizeText(previousState?.holder) && holderEvidence !== normalizeText(previousState?.holder)) {
+      events.push(buildPropEvent('HANDOFF', explicitHolderValue !== null ? 'scene_override' : 'physical_interaction', {
+        fromHolder: normalizeText(previousState?.holder),
+        toHolder: holderEvidence,
+        location: locationEvidence,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+    } else if (explicitHolderValue === '' && (locationEvidence || explicitEventType === 'DROP' || explicitEventType === 'LEAVE')) {
+      events.push(buildPropEvent('LEAVE', 'scene_override', {
+        holder: '',
+        location: locationEvidence,
+        locationAnchor: resolvedLocationAnchor,
+      }))
+    }
+  }
+
+  return {
+    events,
+    propClass,
+    propClassSource: classification.source,
+    interactionPresent,
+    interactionHolder,
+    interactionLocation,
+    explicitHolderValue,
+    explicitLocationValue,
+    explicitLocationAnchor,
+    explicitVariantId,
+    explicitCondition,
+    explicitContent,
+  }
+}
+
+function applyPropEvents(initialState, events, prop, override) {
+  const nextState = {
+    ...initialState,
+    appearanceState: { ...(initialState.appearanceState || {}) },
+    eventsApplied: events.map((event) => ({ ...event })),
+  }
+
+  events.forEach((event) => {
+    switch (event.type) {
+      case 'CONTINUITY_BREAK':
+        Object.assign(nextState, buildEmptyPropState(prop, nextState.carryForwardPolicy))
+        nextState.eventsApplied = events.map((entry) => ({ ...entry }))
+        nextState.stateSource = 'event'
+        break
+      case 'INTRODUCE':
+        nextState.present = true
+        nextState.sceneLocalVisible = true
+        nextState.presentEvidence = event.evidenceSource
+        nextState.continuityCarryForward = false
+        nextState.propClass = normalizePropClass(event.propClass || nextState.propClass || getPropClass(prop))
+        nextState.propClassSource = normalizeText(event.propClassSource || nextState.propClassSource || '')
+        nextState.enteredCanon = Boolean(event.enteredCanon)
+        nextState.localVisibilityOnly = !nextState.enteredCanon
+        nextState.continuityState = normalizePropContinuityState(
+          event.continuityState,
+          nextState.enteredCanon ? 'ON_SURFACE' : 'VISIBLE_PENDING'
+        )
+        nextState.visibleState = nextState.continuityState
+        nextState.continuityPlacementAuthority = normalizeText(event.continuityPlacementAuthority || '')
+        if (event.holder !== undefined && event.holder !== null) nextState.holder = normalizeText(event.holder)
+        if (event.location !== undefined && event.location !== null) nextState.location = normalizeText(event.location)
+        if (event.locationAnchor !== undefined && event.locationAnchor !== null) nextState.locationAnchor = normalizeText(event.locationAnchor)
+        if (event.activeVariantId !== undefined && event.activeVariantId !== null) nextState.activeVariantId = normalizeText(event.activeVariantId)
+        if (event.condition !== undefined && event.condition !== null) nextState.condition = normalizeText(event.condition)
+        if (event.visualContentKey !== undefined && event.visualContentKey !== null) nextState.visualContentKey = normalizeText(event.visualContentKey)
+        nextState.stateSource = 'event'
+        break
+      case 'DESTROY':
+      case 'INVALIDATE':
+        nextState.present = false
+        nextState.sceneLocalVisible = false
+        nextState.presentEvidence = event.evidenceSource
+        nextState.continuityCarryForward = false
+        nextState.enteredCanon = true
+        nextState.localVisibilityOnly = false
+        nextState.continuityState = 'DESTROYED'
+        nextState.visibleState = 'DESTROYED'
+        nextState.holder = ''
+        nextState.location = ''
+        nextState.locationAnchor = ''
+        nextState.visibleFace = ''
+        nextState.visibleFaceSource = ''
+        nextState.continuityPlacementAuthority = 'event'
+        nextState.stateSource = 'event'
+        if (event.type === 'DESTROY') {
+          nextState.condition = 'destroyed'
+        }
+        break
+      case 'ACQUIRE':
+        nextState.present = true
+        nextState.sceneLocalVisible = true
+        nextState.presentEvidence = event.evidenceSource
+        nextState.continuityCarryForward = false
+        nextState.enteredCanon = true
+        nextState.localVisibilityOnly = false
+        nextState.continuityState = 'IN_HAND'
+        nextState.visibleState = 'IN_HAND'
+        nextState.continuityPlacementAuthority = 'holder'
+        if (event.holder !== undefined && event.holder !== null) nextState.holder = normalizeText(event.holder)
+        if (event.location !== undefined && event.location !== null) nextState.location = normalizeText(event.location)
+        if (event.locationAnchor !== undefined && event.locationAnchor !== null) nextState.locationAnchor = normalizeText(event.locationAnchor)
+        if (event.activeVariantId !== undefined && event.activeVariantId !== null) nextState.activeVariantId = normalizeText(event.activeVariantId)
+        if (event.condition !== undefined && event.condition !== null) nextState.condition = normalizeText(event.condition)
+        if (event.visualContentKey !== undefined && event.visualContentKey !== null) nextState.visualContentKey = normalizeText(event.visualContentKey)
+        nextState.stateSource = 'event'
+        break
+      case 'HANDOFF':
+        nextState.present = true
+        nextState.sceneLocalVisible = true
+        nextState.presentEvidence = event.evidenceSource
+        nextState.continuityCarryForward = false
+        nextState.enteredCanon = true
+        nextState.localVisibilityOnly = false
+        nextState.continuityState = 'IN_HAND'
+        nextState.visibleState = 'IN_HAND'
+        nextState.continuityPlacementAuthority = 'holder'
+        nextState.holder = normalizeText(event.toHolder)
+        if (event.location !== undefined && event.location !== null) nextState.location = normalizeText(event.location)
+        if (event.locationAnchor !== undefined && event.locationAnchor !== null) nextState.locationAnchor = normalizeText(event.locationAnchor)
+        nextState.stateSource = 'event'
+        break
+      case 'SET_DOWN':
+      case 'DROP':
+      case 'LEAVE':
+        nextState.present = true
+        nextState.sceneLocalVisible = true
+        nextState.presentEvidence = event.evidenceSource
+        nextState.continuityCarryForward = false
+        nextState.holder = ''
+        if (event.location !== undefined && event.location !== null) nextState.location = normalizeText(event.location)
+        if (event.locationAnchor !== undefined && event.locationAnchor !== null) nextState.locationAnchor = normalizeText(event.locationAnchor)
+        nextState.enteredCanon = Boolean(normalizeText(event.locationAnchor) || normalizeText(event.location))
+        nextState.localVisibilityOnly = !nextState.enteredCanon
+        nextState.continuityState = nextState.enteredCanon ? 'ON_SURFACE' : 'VISIBLE_PENDING'
+        nextState.visibleState = nextState.continuityState
+        nextState.continuityPlacementAuthority = nextState.enteredCanon
+          ? (normalizeText(event.locationAnchor) ? 'location_anchor' : 'boundary_scope')
+          : ''
+        nextState.propClass = nextState.propClass || getPropClass(prop)
+        nextState.stateSource = 'event'
+        break
+      case 'OFFCAMERA':
+        nextState.present = false
+        nextState.sceneLocalVisible = false
+        nextState.presentEvidence = event.evidenceSource
+        nextState.continuityCarryForward = false
+        nextState.enteredCanon = true
+        nextState.localVisibilityOnly = false
+        nextState.continuityState = 'OFFCAMERA'
+        nextState.visibleState = 'OFFCAMERA'
+        nextState.continuityPlacementAuthority = 'event'
+        nextState.stateSource = 'event'
+        break
+      default:
+        break
+    }
+  })
+
+  if (hasOwn(override, 'condition')) {
+    nextState.condition = normalizeText(override.condition)
+  }
+  if (hasOwn(override, 'activeVariantId')) {
+    nextState.activeVariantId = normalizeText(override.activeVariantId)
+  } else if (hasOwn(override, 'variantId')) {
+    nextState.activeVariantId = normalizeText(override.variantId)
+  }
+
+  nextState.appearanceState = {
+    foldState: normalizeText(override.foldState || nextState.appearanceState?.foldState || ''),
+    wetness: normalizeText(override.wetness || nextState.appearanceState?.wetness || ''),
+    crease: normalizeText(override.crease || nextState.appearanceState?.crease || ''),
+    tear: normalizeText(override.tear || nextState.appearanceState?.tear || ''),
+    damage: normalizeText(override.damage || nextState.appearanceState?.damage || ''),
+  }
+
+  nextState.sceneLocalVisible = Boolean(nextState.present)
+  nextState.localVisibilityOnly = Boolean(nextState.present) && !nextState.enteredCanon
+  nextState.visibleState = normalizePropContinuityState(
+    nextState.visibleState,
+    nextState.present ? (nextState.enteredCanon ? nextState.continuityState : 'VISIBLE_PENDING') : 'ABSENT'
+  )
+  nextState.continuityState = normalizePropContinuityState(
+    nextState.continuityState,
+    nextState.enteredCanon ? nextState.visibleState : (nextState.present ? 'VISIBLE_PENDING' : 'ABSENT')
+  )
+
+  return nextState
+}
+
+function getPropSentenceEvidence(scene, prop) {
+  const sceneText = `${scene?.text || ''}`.trim()
+  if (!sceneText) {
+    return {
+      hasFaceCue: false,
+      hasContentRevealCue: false,
+      hasFrontCue: false,
+      hasBackCue: false,
+      hasFaceUpCue: false,
+      hasFaceDownCue: false,
+    }
+  }
+
+  const relevantText = sceneText
+    .split(/[\n.!?]+/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+    .filter((sentence) => sceneMentionsProp({ ...scene, text: sentence }, prop))
+    .join(' ')
+
+  if (!relevantText) {
+    return {
+      hasFaceCue: false,
+      hasContentRevealCue: false,
+      hasFrontCue: false,
+      hasBackCue: false,
+      hasFaceUpCue: false,
+      hasFaceDownCue: false,
+    }
+  }
+
+  return {
+    hasFaceCue: FACE_VISIBILITY_RE.test(relevantText),
+    hasContentRevealCue: CONTENT_REVEAL_RE.test(relevantText),
+    hasFrontCue: FRONT_VISIBLE_RE.test(relevantText),
+    hasBackCue: BACK_VISIBLE_RE.test(relevantText),
+    hasFaceUpCue: FACE_UP_RE.test(relevantText),
+    hasFaceDownCue: FACE_DOWN_RE.test(relevantText),
+  }
 }
 
 function isReadableSurfaceProp(prop, visualContentKey = '') {
@@ -255,19 +1254,52 @@ function isReadableSurfaceProp(prop, visualContentKey = '') {
   return READABLE_SURFACE_RE.test(haystack) || PROP_CONTENT_RE.test(haystack)
 }
 
-function requiresVisibleFace(scene, prop, visualContentKey, explicitlyPresent, continuityCarryForward) {
-  if (!explicitlyPresent && !continuityCarryForward) return false
+function getFocusedTargetDiagnostics(scene, prop, propState, visibleFaceResolution) {
+  const targetId = normalizeText(scene?.camera_directive?.focus_target_id)
+  const targetType = normalizeText(scene?.camera_directive?.focus_target_type).toLowerCase()
+  const candidateIds = [prop?.prop_id, prop?.name, ...(prop?.aliases || [])]
+    .map((value) => normalizeText(value).toLowerCase())
+    .filter(Boolean)
+  const focusTargetMatches = Boolean(targetId) && candidateIds.includes(targetId.toLowerCase())
 
-  const sceneText = `${scene?.text || ''} ${scene?.summary || ''}`.trim()
-  const focusedPropId = normalizeText(scene?.camera_directive?.focus_target_id)
-  return (
-    isReadableSurfaceProp(prop, visualContentKey)
-    || (sceneMentionsProp(scene, prop) && (CONTENT_REVEAL_RE.test(sceneText) || FACE_VISIBILITY_RE.test(sceneText)))
-    || focusedPropId === normalizeText(prop?.prop_id)
-  )
+  if (!focusTargetMatches || (targetType && targetType !== 'prop' && targetType !== 'vehicle')) {
+    return {
+      isFocusTarget: false,
+      diagnostic: '',
+    }
+  }
+
+  if (!isPromptRelevantPropState(propState)) {
+    return {
+      isFocusTarget: true,
+      diagnostic: 'focus-target-prop-not-present',
+    }
+  }
+
+  if (visibleFaceResolution.required && !visibleFaceResolution.value) {
+    return {
+      isFocusTarget: true,
+      diagnostic: 'focus-target-prop-face-unresolved',
+    }
+  }
+
+  return {
+    isFocusTarget: true,
+    diagnostic: '',
+  }
 }
 
-function resolveVisibleFace(scene, prop, previousState, override, legacyVisibleFace, visualContentKey, explicitlyPresent, continuityCarryForward) {
+function requiresVisibleFace(scene, prop, previousState, explicitlyPresent, continuityCarryForward, canCarryVisibleFace) {
+  if (!explicitlyPresent && !continuityCarryForward) return false
+
+  const evidence = getPropSentenceEvidence(scene, prop)
+  if (evidence.hasFaceCue || evidence.hasContentRevealCue) return true
+
+  const carriedFace = normalizeText(previousState?.visibleFace)
+  return continuityCarryForward && canCarryVisibleFace && PROP_FACE_VALUES.has(carriedFace)
+}
+
+function resolveVisibleFace(scene, prop, previousState, override, legacyVisibleFace, visualContentKey, explicitlyPresent, continuityCarryForward, canCarryVisibleFace) {
   const manualFace = normalizeText(override.visibleFace)
   if (PROP_FACE_VALUES.has(manualFace)) {
     return { value: manualFace, source: 'manual-override', required: true, invalid: false }
@@ -276,32 +1308,30 @@ function resolveVisibleFace(scene, prop, previousState, override, legacyVisibleF
   const required = requiresVisibleFace(
     scene,
     prop,
-    visualContentKey,
+    previousState,
     explicitlyPresent,
-    continuityCarryForward
+    continuityCarryForward,
+    canCarryVisibleFace
   )
   if (!required) {
     return { value: '', source: '', required: false, invalid: false }
   }
 
-  const sceneText = `${scene?.text || ''} ${scene?.summary || ''}`.trim()
-  const propMentioned = sceneMentionsProp(scene, prop)
-  const focusedPropId = normalizeText(scene?.camera_directive?.focus_target_id)
-  const sceneTargetsProp = propMentioned || focusedPropId === normalizeText(prop?.prop_id)
+  const evidence = getPropSentenceEvidence(scene, prop)
 
-  if (sceneTargetsProp && FACE_DOWN_RE.test(sceneText)) {
+  if (evidence.hasFaceDownCue) {
     return { value: 'on_surface_face_down', source: 'deterministic-face-down', required: true, invalid: false }
   }
 
-  if (sceneTargetsProp && FACE_UP_RE.test(sceneText)) {
+  if (evidence.hasFaceUpCue) {
     return { value: 'on_surface_face_up', source: 'deterministic-face-up', required: true, invalid: false }
   }
 
-  if (sceneTargetsProp && BACK_VISIBLE_RE.test(sceneText)) {
+  if (evidence.hasBackCue) {
     return { value: 'away_from_camera', source: 'deterministic-back-surface', required: true, invalid: false }
   }
 
-  if (sceneTargetsProp && FRONT_VISIBLE_RE.test(sceneText)) {
+  if (evidence.hasFrontCue) {
     return { value: 'toward_camera', source: 'deterministic-front-facing', required: true, invalid: false }
   }
 
@@ -310,12 +1340,12 @@ function resolveVisibleFace(scene, prop, previousState, override, legacyVisibleF
   }
 
   const carriedFace = normalizeText(previousState?.visibleFace)
-  if (PROP_FACE_VALUES.has(carriedFace)) {
+  if (continuityCarryForward && canCarryVisibleFace && PROP_FACE_VALUES.has(carriedFace)) {
     return { value: carriedFace, source: 'carry-forward', required: true, invalid: false }
   }
 
-  if ((sceneTargetsProp && CONTENT_REVEAL_RE.test(sceneText)) || isReadableSurfaceProp(prop, visualContentKey)) {
-    return { value: 'toward_camera', source: 'deterministic-front-readability', required: true, invalid: false }
+  if (evidence.hasContentRevealCue && isReadableSurfaceProp(prop, visualContentKey)) {
+    return { value: 'toward_camera', source: 'deterministic-front-reveal', required: true, invalid: false }
   }
 
   return { value: '', source: 'missing-required', required: true, invalid: true }
@@ -482,17 +1512,14 @@ export function resolveCharacterState(scene, projectData, previousScene, environ
     const charKey = getCharacterKey(char)
     const present = selectedCharacters.has(char.name)
     const previousState = previousCharacterStates[charKey] || previousCharacterStates[char.name] || null
-    const variantResolution = resolveActiveVariant(char, scene, previousState, environmentState)
+    const variantResolution = resolveActiveVariant(char, scene, previousState)
     const variants = Array.isArray(char.variants) ? char.variants : []
     const activeVariant = variants.find((variant) => variant.variant_id === variantResolution.activeVariantId) || null
     const identityAnchor = getIdentityAnchor(char)
     const baseAppearanceInit = getBaseAppearanceInit(char)
-    const carryForwardBase = previousState?.resolvedAppearanceState
-      ? previousState.resolvedAppearanceState
-      : baseAppearanceInit
     const resolvedAppearanceState = buildResolvedAppearanceState(
       identityAnchor,
-      carryForwardBase || baseAppearanceInit,
+      baseAppearanceInit,
       activeVariant?.description_en || ''
     )
 
@@ -518,28 +1545,54 @@ export function resolveCharacterState(scene, projectData, previousScene, environ
   }, {})
 }
 
-export function resolvePropState(scene, projectData, previousScene) {
+export function resolvePropState(scene, projectData, previousScene, environmentState, interactionAnalysis = []) {
   const previousPropStates = getPropStateMap(previousScene)
+  const previousEnvironment = getSceneRenderState(previousScene).environment || null
   const presentPropIds = new Set(Array.isArray(scene?.props_in_scene) ? scene.props_in_scene : [])
   const allProps = Array.isArray(projectData?.props) ? projectData.props : []
+  const sceneHasBreak = hasExplicitSceneBreak(scene)
 
   return allProps.reduce((acc, prop) => {
     const previousState = previousPropStates[prop.prop_id] || null
     const override = getPropOverride(scene, prop.prop_id)
-    const explicitlyPresent = presentPropIds.has(prop.prop_id)
-    const continuityCarryForward = !explicitlyPresent && (
-      isPromptRelevantPropState(previousState) || hasObjectValues(override)
+    const classification = classifyPropForScene(prop, scene, previousState, interactionAnalysis)
+    const carryForwardPolicy = getPropCarryForwardPolicy(prop)
+    const baselineState = buildCarryForwardBaseline(
+      { ...prop, propClass: classification.propClass },
+      previousState,
+      carryForwardPolicy,
+      sceneHasBreak,
+      environmentState,
+      previousEnvironment,
+      scene,
+      previousScene
     )
+    const eventBundle = extractPropEvents(
+      scene,
+      { ...prop, propClass: classification.propClass },
+      previousState,
+      baselineState,
+      override,
+      sceneHasBreak,
+      presentPropIds,
+      interactionAnalysis,
+      environmentState
+    )
+    const nextState = applyPropEvents({
+      ...baselineState,
+      propClass: classification.propClass,
+      propClassSource: classification.source,
+    }, eventBundle.events, { ...prop, propClass: classification.propClass }, override)
+    const activePropVariant = Array.isArray(prop?.variants)
+      ? prop.variants.find((entry) => entry?.variant_id === normalizeText(nextState.activeVariantId))
+      : null
     const legacyVisibleFace = extractLegacyPropFace(scene, prop.prop_id, prop.name)
     const visualContentKey = normalizeText(
       override.visualContentKey
       || override.contentOverride
       || override.visual_content
       || scene?.prop_visual_content_overrides?.[prop.prop_id]
-      || previousState?.visualContentKey
-      || prop.visualContentKey
-      || prop.visual_content
-      || ''
+      || nextState.visualContentKey
     )
 
     const visibleFaceResolution = resolveVisibleFace(
@@ -549,46 +1602,155 @@ export function resolvePropState(scene, projectData, previousScene) {
       override,
       legacyVisibleFace,
       visualContentKey,
-      explicitlyPresent,
-      continuityCarryForward
+      nextState.present,
+      nextState.continuityCarryForward,
+      allowsCarryForward(carryForwardPolicy.visibleFace)
     )
 
     const condition = normalizeText(
       override.condition
-      || previousState?.condition
-      || prop.condition
-      || ''
+      || nextState.condition
+    )
+
+    const provisionalState = {
+      present: nextState.present,
+      continuityCarryForward: nextState.continuityCarryForward,
+    }
+    const focusDiagnostics = getFocusedTargetDiagnostics(
+      scene,
+      prop,
+      provisionalState,
+      visibleFaceResolution
     )
 
     acc[prop.prop_id] = {
       propId: prop.prop_id,
       name: prop.name,
-      present: explicitlyPresent,
-      continuityCarryForward,
-      holder: normalizeText(override.holder || previousState?.holder || ''),
-      location: normalizeText(override.location || previousState?.location || ''),
+      propClass: classification.propClass,
+      propClassSource: normalizeText(nextState.propClassSource || classification.source),
+      present: nextState.present,
+      sceneLocalVisible: Boolean(nextState.sceneLocalVisible),
+      localVisibilityOnly: Boolean(nextState.localVisibilityOnly),
+      presentEvidence: nextState.presentEvidence,
+      continuityCarryForward: nextState.continuityCarryForward,
+      continuityState: normalizePropContinuityState(nextState.continuityState, nextState.present ? 'VISIBLE_PENDING' : 'ABSENT'),
+      visibleState: normalizePropContinuityState(nextState.visibleState, nextState.present ? 'VISIBLE_PENDING' : 'ABSENT'),
+      enteredCanon: Boolean(nextState.enteredCanon),
+      continuityPlacementAuthority: normalizeText(nextState.continuityPlacementAuthority),
+      holder: normalizeText(nextState.holder),
+      location: normalizeText(nextState.location),
+      locationAnchor: normalizeText(nextState.locationAnchor),
+      containerId: normalizeText(nextState.containerId),
+      containedPropIds: Array.isArray(nextState.containedPropIds) ? nextState.containedPropIds : [],
+      containmentVisibility: normalizeText(nextState.containmentVisibility),
+      containmentAnchor: normalizeText(nextState.containmentAnchor),
+      presentViaContainer: Boolean(nextState.presentViaContainer),
       condition,
-      appearanceState: {
-        foldState: normalizeText(override.foldState || previousState?.appearanceState?.foldState || ''),
-        wetness: normalizeText(override.wetness || previousState?.appearanceState?.wetness || ''),
-        crease: normalizeText(override.crease || previousState?.appearanceState?.crease || ''),
-        tear: normalizeText(override.tear || previousState?.appearanceState?.tear || ''),
-        damage: normalizeText(override.damage || previousState?.appearanceState?.damage || ''),
-      },
+      activeVariantId: normalizeText(nextState.activeVariantId),
+      activeVariantDescription: normalizeText(activePropVariant?.description_en || nextState.activeVariantDescription),
+      appearanceState: nextState.appearanceState,
       visibleFace: PROP_FACE_VALUES.has(visibleFaceResolution.value) ? visibleFaceResolution.value : '',
       visibleFaceSource: visibleFaceResolution.source,
       visibleFaceRequired: visibleFaceResolution.required,
       visibleFaceInvalid: visibleFaceResolution.invalid,
       visualContentKey,
       legacyPropFace: legacyVisibleFace,
+      isFocusTarget: focusDiagnostics.isFocusTarget,
+      focusTargetDiagnostic: focusDiagnostics.diagnostic,
+      carryForwardPolicy,
+      eventsApplied: nextState.eventsApplied,
+      stateSource: nextState.stateSource,
     }
 
     return acc
   }, {})
 }
 
-export function resolveRelationState(scene) {
-  const physicalInteractions = Array.isArray(scene?.physical_interactions) ? scene.physical_interactions : []
+function pickCharacterRelation(anchors = [], relationTypes = []) {
+  for (const relationType of relationTypes) {
+    const match = anchors.find((entry) => entry.relation === relationType)
+    if (match) return match
+  }
+  return null
+}
+
+function applyCharacterRelationAnchors(characterStates, relationState) {
+  const anchorsBySubject = relationState?.anchorsBySubject && typeof relationState.anchorsBySubject === 'object'
+    ? relationState.anchorsBySubject
+    : {}
+
+  return Object.fromEntries(
+    Object.entries(characterStates).map(([charKey, state]) => {
+      const subjectAnchors = anchorsBySubject[state.id]
+        || anchorsBySubject[state.name]
+        || []
+      const staging = pickCharacterRelation(subjectAnchors, ['boards', 'located_on', 'located_at'])
+      const gaze = pickCharacterRelation(subjectAnchors, ['looks_at'])
+      const movement = pickCharacterRelation(subjectAnchors, ['moves_toward'])
+
+      return [charKey, {
+        ...state,
+        stagingRelation: normalizeText(staging?.relation),
+        stagingTargetId: normalizeText(staging?.target_id),
+        stagingTargetType: normalizeText(staging?.target_type),
+        stagingAnchor: normalizeText(staging?.anchor),
+        gazeTargetId: normalizeText(gaze?.target_id),
+        gazeTargetType: normalizeText(gaze?.target_type),
+        movementTargetId: normalizeText(movement?.target_id),
+        movementTargetType: normalizeText(movement?.target_type),
+      }]
+    })
+  )
+}
+
+export function resolveRelationState(scene, interactionAnalysis = []) {
+  const physicalInteractions = Array.isArray(interactionAnalysis) && interactionAnalysis.length > 0
+    ? interactionAnalysis.map((entry) => ({
+        ...(entry.interaction || {}),
+        target_id: entry.canonicalPropId || normalizeText(entry?.interaction?.target_id || 'none') || 'none',
+      }))
+    : (Array.isArray(scene?.physical_interactions) ? scene.physical_interactions : [])
+  const relationAnchors = getSceneRelationAnchors(scene)
+    .map((entry) => ({
+      subject_id: normalizeText(entry?.subject_id),
+      relation: normalizeRelationType(entry?.relation),
+      target_id: normalizeText(entry?.target_id),
+      target_type: normalizeRelationTargetType(entry?.target_type),
+      anchor: normalizeText(entry?.anchor),
+      strength: normalizeText(entry?.strength),
+    }))
+    .filter((entry) => entry.subject_id || entry.relation || entry.target_id || entry.target_type || entry.anchor)
+
+  const anchorsBySubject = relationAnchors.reduce((acc, entry) => {
+    if (!entry.subject_id) return acc
+    if (!acc[entry.subject_id]) acc[entry.subject_id] = []
+    acc[entry.subject_id].push(entry)
+    return acc
+  }, {})
+
+  const containmentAnchors = getSceneContainmentAnchors(scene)
+    .map((entry) => ({
+      container_id: normalizeText(entry?.container_id),
+      contained_id: normalizeText(entry?.contained_id),
+      contained_type: normalizeRelationTargetType(entry?.contained_type || 'prop') || 'prop',
+      visibility: normalizeContainmentVisibility(entry?.visibility),
+      anchor: normalizeText(entry?.anchor),
+    }))
+    .filter((entry) => entry.container_id || entry.contained_id)
+
+  const containedBy = containmentAnchors.reduce((acc, entry) => {
+    if (!entry.contained_id) return acc
+    acc[entry.contained_id] = entry
+    return acc
+  }, {})
+
+  const containsMap = containmentAnchors.reduce((acc, entry) => {
+    if (!entry.container_id || !entry.contained_id) return acc
+    if (!acc[entry.container_id]) acc[entry.container_id] = []
+    acc[entry.container_id].push(entry)
+    return acc
+  }, {})
+
   return {
     physicalInteractions: physicalInteractions.map((entry) => ({
       subject_id: normalizeText(entry?.subject_id),
@@ -597,7 +1759,55 @@ export function resolveRelationState(scene) {
       spatial_vector: normalizeText(entry?.spatial_vector),
       prop_face: normalizeText(entry?.prop_face),
     })).filter((entry) => entry.subject_id || entry.target_id !== 'none'),
+    relationAnchors,
+    anchorsBySubject,
+    containmentAnchors,
+    containedBy,
+    containsMap,
+    cameraDirective: normalizeCameraDirective(scene?.camera_directive),
   }
+}
+
+function applyContainmentGraph(propStates, relationState) {
+  const nextPropStates = Object.fromEntries(
+    Object.entries(propStates || {}).map(([propId, state]) => [propId, {
+      ...state,
+      containedPropIds: Array.isArray(state?.containedPropIds) ? [...state.containedPropIds] : [],
+    }])
+  )
+  const containmentAnchors = Array.isArray(relationState?.containmentAnchors) ? relationState.containmentAnchors : []
+
+  containmentAnchors.forEach((entry) => {
+    const containerState = nextPropStates[entry.container_id]
+    const containedState = nextPropStates[entry.contained_id]
+    if (!containerState || !containedState) return
+
+    containerState.containedPropIds = Array.from(new Set([
+      ...(containerState.containedPropIds || []),
+      entry.contained_id,
+    ]))
+
+    if (!containerState.present) return
+
+    containedState.present = true
+    containedState.presentEvidence = containedState.presentEvidence || `contained:${entry.container_id}`
+    containedState.stateSource = containedState.stateSource === 'event' ? containedState.stateSource : 'container'
+    containedState.containerId = entry.container_id
+    containedState.containmentVisibility = entry.visibility
+    containedState.containmentAnchor = entry.anchor
+    containedState.presentViaContainer = true
+    if (!normalizeText(containedState.holder) && normalizeText(containerState.holder)) {
+      containedState.holder = normalizeText(containerState.holder)
+    }
+    if (!normalizeText(containedState.location) && normalizeText(containerState.location)) {
+      containedState.location = normalizeText(containerState.location)
+    }
+    if (!normalizeText(containedState.locationAnchor) && normalizeText(containerState.locationAnchor)) {
+      containedState.locationAnchor = normalizeText(containerState.locationAnchor)
+    }
+  })
+
+  return nextPropStates
 }
 
 export function buildDerivedPromptCaches(scene, renderState) {
@@ -620,9 +1830,9 @@ export function buildDerivedPromptCaches(scene, renderState) {
       usedFallback: sanitizedSeed.usedFallback,
       removed: sanitizedSeed.removed,
     },
-    camera_directive: scene?.camera_directive || null,
+    camera_directive: renderState?.relations?.cameraDirective || normalizeCameraDirective(scene?.camera_directive),
     physical_interactions: mirrorPropFaceFromState(
-      scene?.physical_interactions,
+      renderState?.relations?.physicalInteractions,
       propStateMap,
       propsByName
     ),
@@ -632,11 +1842,19 @@ export function buildDerivedPromptCaches(scene, renderState) {
 export function resolveSceneRenderState(scene, projectData, previousScene) {
   const environment = resolveEnvironmentState(scene, previousScene)
   const characters = resolveCharacterState(scene, projectData, previousScene, environment)
-  const props = resolvePropState(scene, projectData, previousScene, environment, characters)
-  const relations = resolveRelationState(scene, environment, characters, props)
+  const interactionAnalysis = analyzePhysicalInteractions(
+    scene?.physical_interactions,
+    Array.isArray(projectData?.props) ? projectData.props : []
+  )
+  const relations = resolveRelationState(scene, interactionAnalysis)
+  const props = applyContainmentGraph(
+    resolvePropState(scene, projectData, previousScene, environment, interactionAnalysis),
+    relations
+  )
+  const relationAwareCharacters = applyCharacterRelationAnchors(characters, relations)
   const renderState = {
     environment,
-    characters,
+    characters: relationAwareCharacters,
     props,
     relations,
   }
@@ -651,8 +1869,7 @@ export function resolveSceneRenderState(scene, projectData, previousScene) {
 export function normalizeSceneAuthoritativeState(scene, projectData, previousScene) {
   const render_state = resolveSceneRenderState(scene, projectData, previousScene)
   const derivedCaches = render_state.derivedCaches || {}
-
-  return {
+  const nextScene = {
     ...scene,
     render_state,
     visualPromptSeed: derivedCaches.visualPromptSeed || scene.visualPromptSeed || '',
@@ -666,16 +1883,34 @@ export function normalizeSceneAuthoritativeState(scene, projectData, previousSce
       : {},
     promptUserEdited: Boolean(scene?.promptUserEdited),
   }
+
+  return {
+    ...nextScene,
+    validation: buildSceneValidation(nextScene, projectData, previousScene),
+  }
 }
 
 export function recomputeProjectRenderStates(projectData) {
   if (!projectData || typeof projectData !== 'object') return projectData
   const nextScenes = []
   const scenes = Array.isArray(projectData.scenes) ? projectData.scenes : []
+  let previousAuthoritativeScene = null
+  let authoritativeChainIntact = true
 
   scenes.forEach((scene, index) => {
-    const previousScene = index > 0 ? nextScenes[index - 1] : null
-    nextScenes.push(normalizeSceneAuthoritativeState(scene, projectData, previousScene))
+    const authoritative = isAuthoritativeScene(scene)
+    const previousScene = authoritative && authoritativeChainIntact
+      ? previousAuthoritativeScene
+      : null
+    const normalizedScene = normalizeSceneAuthoritativeState(scene, projectData, previousScene)
+    nextScenes.push(normalizedScene)
+
+    if (authoritative) {
+      previousAuthoritativeScene = normalizedScene
+      authoritativeChainIntact = true
+    } else {
+      authoritativeChainIntact = false
+    }
   })
 
   return {

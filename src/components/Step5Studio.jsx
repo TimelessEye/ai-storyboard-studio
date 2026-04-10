@@ -1,13 +1,19 @@
 ﻿import { useState, useEffect, useRef, useCallback } from 'react'
 import JSZip from 'jszip'
 import { generateImage, STYLE_PROMPTS_FULL } from '../utils/gemini'
-import { buildPaletteAnchors, composeApiPrompt, buildFinalImagePrompt, resolveCharacterForPrompt, BLOCK_INSERT_SENTINEL, applyCameraOverride, buildTextAnchorBlock, TEXT_BEARING_RE, buildPropVisualContentBlock, buildPropFaceVisibilityBlock, validateProjectData } from '../utils/step5PromptComposer'
+import {
+  buildGroupedSceneWarningSummary,
+  buildProjectValidationReport,
+  buildSceneDiagnosticPackage,
+} from '../utils/renderValidation'
+import { buildPaletteAnchors, composeApiPrompt, buildFinalImagePrompt, resolveCharacterForPrompt, BLOCK_INSERT_SENTINEL, applyCameraOverride, buildPropVisualContentBlock, buildPropFaceVisibilityBlock, validateProjectData, buildSceneRenderPackage } from '../utils/step5PromptComposer'
 import { getCharacterReferenceCandidates, getPromptRelevantPropEntries, pickNeutralCharacterReference } from '../utils/renderState'
 import CharacterManageModal from './CharacterManageModal'
+import { DERIVED_SCENE_FIELDS, isAuthoritativeScene, markSceneDirtyFields } from '../utils/sceneWorkflow.js'
 
 const NON_READABLE_VISIBLE_FACES = new Set(['away_from_camera', 'on_surface_face_down', 'edge_on'])
 const READABILITY_SENSITIVE_PROP_RE = /\b(photo|photograph|portrait|picture|image|letter|letters|document|documents|note|notes|book|books|paper|papers|page|pages|sign|signs|screen|screens|newspaper|newspapers|magazine|magazines|poster|posters)\b/i
-const SYSTEM_PROMPT_PARAGRAPH_RE = /^(CHARACTER CONSISTENCY REQUIREMENTS:|CHARACTER INTERACTION:|INTERACTION:|\[REFERENCE IMAGE POLICY\]|\[PROP ANCHOR|\[PROP VISUAL CONTENT|\[PROP FACE VISIBILITY|\[TEXT ANCHOR|\[WORLDVIEW CONTEXT\]|\[CHARACTER EXCEPTION\]|\[CRITICAL RULE - NO TEXT\]|\[NEGATIVE \/ AVOID\]|REFERENCE IMAGE USAGE RULES:|RENDER AND MOOD PRIORITY:|PALETTE ANCHORS:|ACTION FIDELITY RULES:|WEATHER CONTINUITY:|CAST PLANNER:|WARDROBE CONTINUITY:|SHOT ROLE:|CHARACTER STAGING RULES:|DESELECTED CHARACTER POLICY:|DESELECTED MENTIONED CHARACTER RULES:|SPATIAL CONTINUITY AND ROOM DENSITY RULES:|SPATIAL CONTINUITY:|SETTING:|Camera:|Create a |ULTRA HIGH DEFINITION:|Ultra high quality render\.|Scene Description:|\[CAMERA\]|\[PHYSICAL STAGING\]|Scene context:|__BLOCK_INSERT__)/i
+const SYSTEM_PROMPT_PARAGRAPH_RE = /^(CHARACTER CONSISTENCY REQUIREMENTS:|CHARACTER INTERACTION:|INTERACTION:|\[REFERENCE IMAGE POLICY\]|\[PROP ANCHOR|\[PROP VISUAL CONTENT|\[PROP FACE VISIBILITY|\[WORLDVIEW CONTEXT\]|\[CHARACTER EXCEPTION\]|\[CRITICAL RULE - NO TEXT\]|\[NEGATIVE \/ AVOID\]|REFERENCE IMAGE USAGE RULES:|RENDER AND MOOD PRIORITY:|PALETTE ANCHORS:|ACTION FIDELITY RULES:|WEATHER CONTINUITY:|CAST PLANNER:|WARDROBE CONTINUITY:|SHOT ROLE:|CHARACTER STAGING RULES:|DESELECTED CHARACTER POLICY:|DESELECTED MENTIONED CHARACTER RULES:|SPATIAL CONTINUITY AND ROOM DENSITY RULES:|SPATIAL CONTINUITY:|SETTING:|Camera:|Create a |ULTRA HIGH DEFINITION:|Ultra high quality render\.|Scene Description:|\[CAMERA\]|\[PHYSICAL STAGING\]|Scene context:|__BLOCK_INSERT__)/i
 const UI_STRINGS = Object.freeze({
   generatingImage: 'Generating image...',
   retryGeneration: 'Retry generation',
@@ -22,12 +28,15 @@ const UI_STRINGS = Object.freeze({
   sceneContextNeedsRefresh: 'Scene context needs refresh. Run the Step 4 final context pass again before relying on this prompt.',
   characterPromptStale: 'Character prompt state is outdated. Refresh scene context or regenerate after character-related changes.',
   openCharacterManager: 'Open character manager',
-  textAnchorSuffix: 'text anchor',
-  textAnchorHelp: 'Use text anchors only for short controlled text on letters, notes, or similar props. Leave blank to keep visible writing intentionally unreadable.',
   settingLabel: 'Setting:',
   timeLabel: 'Time:',
   weatherLabel: 'Weather:',
   manualPromptNotesHelp: 'Prompt edits are saved as manual notes, but authoritative character and prop state still come from resolved scene state. Regenerate to preview the latest result.',
+  generateBlocked: 'Generate blocked',
+  generateBlockedHelp: 'Resolve Step 4 blocking issues before generating this scene.',
+  blockingIssues: 'Blocking issues',
+  warningIssues: 'Warnings',
+  blockedQueueHelp: 'Some scenes have blocking validation issues. Step5 review is allowed, but generation stays disabled until Step4 authority errors are resolved.',
   upscale2k: 'Upscale to 2K',
   noGeneratedImages: 'There are no generated images to export yet.',
   preparingZip: 'Preparing ZIP export...',
@@ -650,13 +659,12 @@ function buildSceneImagePrompt(scene, projectData, mode = 'full', context = {}) 
     propBlock,
     buildPropVisualContentBlock(scene, projectData),
     buildPropFaceVisibilityBlock(scene, projectData),
-    buildTextAnchorBlock(scene, projectData),
     buildWorldviewBlock(projectData),
     (locDesc || normalizedSetting || scene.setting)
       ? `SETTING: ${locDesc || normalizedSetting || scene.setting}`
       : null,
     BLOCK_INSERT_SENTINEL,
-    `[CRITICAL RULE - NO TEXT]\n- The image must be purely visual with ZERO text elements.\n- Do NOT render ANY text, letters, words, numbers, signs, labels, captions, titles, watermarks, signatures, or written characters of any language anywhere in the image.\n- This includes book spines, license plates, newspaper headlines, computer screens, graffiti, street signs, tattoos with lettering, and abstract squiggles that resemble writing.\n- If a sign, book cover, banner, scroll, or screen appears in the scene, leave its surface blank, illegible, or filled with non-linguistic decorative patterns only.\n- EXCEPTION: If a [TEXT ANCHOR - CONTROLLED RENDERING] block appears earlier in this prompt, render ONLY the text explicitly specified there for the listed props. All other surfaces remain text-free.`,
+    `[CRITICAL RULE - NO TEXT]\n- The image must be purely visual with ZERO text elements.\n- Do NOT render ANY text, letters, words, numbers, signs, labels, captions, titles, watermarks, signatures, or written characters of any language anywhere in the image.\n- This includes book spines, license plates, newspaper headlines, computer screens, graffiti, street signs, tattoos with lettering, and abstract squiggles that resemble writing.\n- If a sign, book cover, banner, scroll, or screen appears in the scene, leave its surface blank, illegible, or filled with non-linguistic decorative patterns only.`,
     buildNegativeAvoidBlock(scene),
   ]
   return parts.filter(Boolean).join('\n\n')
@@ -721,9 +729,10 @@ function IconBtn({ onClick, title, children, className = '' }) {
 }
 
 // Scene card for text editing, prompt review, and per-scene generation controls.
-function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpdate, onDelete, isGenerating, onManageChars, onSplit }) {
+function SceneCard({ scene, index, projectData, renderPackage, diagnosticPackage, suppressedWarningCodes = [], onGenerate, onGenerateHD, onUpdate, onDelete, isGenerating, onManageChars, onSplit }) {
   const [showPrompt, setShowPrompt]       = useState(false)
-  const [promptVal, setPromptVal]         = useState(scene.prompt || '')
+  const [showPackagePreview, setShowPackagePreview] = useState(false)
+  const [promptVal, setPromptVal]         = useState(renderPackage?.apiPrompt || '')
   const [promptDirty, setPromptDirty]     = useState(false)
   const [hovered, setHovered]             = useState(false)
   const [editingText, setEditingText]     = useState(false)
@@ -734,10 +743,10 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
   // Reset the local prompt editor when the stored prompt changes or the panel closes.
   useEffect(() => {
     if (!showPrompt || !promptDirty) {
-      setPromptVal(scene.prompt || '')
+      setPromptVal(renderPackage?.apiPrompt || '')
       setPromptDirty(false)
     }
-  }, [scene.prompt])
+  }, [renderPackage?.apiPrompt, showPrompt, promptDirty])
   useEffect(() => { setTextVal(scene.text || '') }, [scene.text])
 
   const ratio = projectData.ratio || '16:9'
@@ -746,25 +755,29 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
 
   const hasImage  = !!scene.generatedImage
   const isError   = scene.imageStatus === 'error'
-
-  const handlePropTextAnchor = (propId, text) => {
-    const updated = { ...(scene.prop_text_anchors || {}) }
-    if (!text.trim()) delete updated[propId]
-    else updated[propId] = text.trim()
-    onUpdate({ ...scene, prop_text_anchors: updated })
-  }
+  const isRenderBlocked = !diagnosticPackage?.renderSafe
+  const blockingIssues = diagnosticPackage?.blockingIssues || []
+  const warningIssues = (diagnosticPackage?.warnings || []).filter((issue) => !suppressedWarningCodes.includes(issue.code))
+  const badges = diagnosticPackage?.badges || []
+  const userFacingInfo = diagnosticPackage?.userFacingInfo || []
+  const internalDiagnostics = diagnosticPackage?.internalDiagnostics || []
+  const internalBadges = diagnosticPackage?.internalBadges || []
+  const promptContextValues = renderPackage?.promptContext?.values || {}
+  const promptContextSources = renderPackage?.promptContext?.sources || {}
+  const packageBlockStates = [
+    ['relation/staging', renderPackage?.propBlocks?.relationStagingBlock],
+    ['containment', renderPackage?.propBlocks?.containmentGraphBlock],
+    ['prop anchors', renderPackage?.propBlocks?.propAnchorBlock],
+    ['prop content', renderPackage?.propBlocks?.propVisualContentBlock],
+    ['prop face', renderPackage?.propBlocks?.propFaceVisibilityBlock],
+    ['worldview', renderPackage?.propBlocks?.worldviewBlock],
+  ].filter(([, value]) => Boolean(value))
 
   const handleToggleChar = (name) => {
     const active = (scene.characters || []).includes(name)
     const newChars = active
       ? (scene.characters || []).filter(n => n !== name)
       : [...(scene.characters || []), name]
-    const updatedScene = {
-      ...scene,
-      characters: newChars,
-      sceneContextNeedsRefresh: true,
-      characterPromptNeedsRefresh: true,
-    }
     onUpdate({
       characters: newChars,
       focusCharacters: [],
@@ -773,7 +786,8 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
       backgroundPresence: '',
       shotRefinement: '',
       visualPromptSeed: scene.visualPromptSeed || '',
-      prompt: buildSceneImagePrompt(updatedScene, projectData),
+      prompt: undefined,
+      promptUserEdited: false,
       sceneContextNeedsRefresh: true,
       characterPromptNeedsRefresh: true,
       characterSelectionLocked: true,
@@ -790,7 +804,7 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
       text: newText,
       textModified: !!scene.generatedImage,
       is_manually_edited: true,
-      prompt: buildSceneImagePrompt({ ...scene, text: newText }, projectData),
+      prompt: undefined,
       promptUserEdited: false,
       sceneContextNeedsRefresh: true,
       characterPromptNeedsRefresh: false,
@@ -854,8 +868,12 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
             <div className="text-center px-4">
               <div className="text-2xl mb-1">!</div>
               <p className="text-xs text-red-400 mb-2">{scene.imageError?.slice(0, 80)}</p>
-              <button onClick={onGenerate} className="text-xs px-3 py-1 rounded-lg bg-red-900/30 border border-red-700/40 text-red-400 hover:bg-red-900/50">
-                {UI_STRINGS.retryGeneration}
+              <button
+                onClick={onGenerate}
+                disabled={isRenderBlocked}
+                className="text-xs px-3 py-1 rounded-lg bg-red-900/30 border border-red-700/40 text-red-400 hover:bg-red-900/50 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isRenderBlocked ? UI_STRINGS.generateBlocked : UI_STRINGS.retryGeneration}
               </button>
             </div>
           ) : (
@@ -865,9 +883,12 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
                   <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
                 </svg>
               </div>
-              <button onClick={onGenerate}
-                className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-medium transition-colors">
-                {UI_STRINGS.generateImage}
+              <button
+                onClick={onGenerate}
+                disabled={isRenderBlocked}
+                className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isRenderBlocked ? UI_STRINGS.generateBlocked : UI_STRINGS.generateImage}
               </button>
             </div>
           )}
@@ -876,12 +897,15 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
               className="absolute inset-0 bg-black/50 flex items-center justify-center gap-2 cursor-zoom-in"
               onClick={() => setPreviewOpen(true)}
             >
-              <button onClick={(e) => { e.stopPropagation(); onGenerate() }}
-                className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-sm">
+              <button
+                onClick={(e) => { e.stopPropagation(); onGenerate() }}
+                disabled={isRenderBlocked}
+                className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-sm disabled:opacity-40 disabled:cursor-not-allowed"
+              >
                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
-                {UI_STRINGS.regenerate}
+                {isRenderBlocked ? UI_STRINGS.generateBlocked : UI_STRINGS.regenerate}
               </button>
               <button onClick={(e) => { e.stopPropagation(); handleDownload() }}
                 className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-sm">
@@ -998,6 +1022,89 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
                 {UI_STRINGS.characterPromptStale}
               </p>
             )}
+            {badges.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {badges.map((badge) => (
+                  <span
+                    key={badge.id}
+                    className={`px-2.5 py-1 rounded-full text-[11px] border ${
+                      badge.tone === 'error'
+                        ? 'bg-red-900/30 border-red-700/40 text-red-300'
+                        : 'bg-amber-900/30 border-amber-700/40 text-amber-300'
+                    }`}
+                  >
+                    {badge.label}
+                  </span>
+                ))}
+              </div>
+            )}
+            {blockingIssues.length > 0 && (
+              <div className="mt-3 rounded-xl border border-red-700/30 bg-red-900/20 px-3 py-3">
+                <p className="text-xs font-semibold text-red-200 mb-2">{UI_STRINGS.blockingIssues}</p>
+                <ul className="space-y-1.5">
+                  {blockingIssues.map((issue, issueIndex) => (
+                    <li key={`${issue.code}_${issueIndex}`} className="text-xs text-red-100/90">
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-[11px] text-red-200/80">{UI_STRINGS.generateBlockedHelp}</p>
+              </div>
+            )}
+            {userFacingInfo.length > 0 && (
+              <div className="mt-3 rounded-xl border border-sky-700/30 bg-sky-900/20 px-3 py-3">
+                <p className="text-xs font-semibold text-sky-200 mb-2">자동 처리 안내</p>
+                <ul className="space-y-1.5">
+                  {userFacingInfo.map((item) => (
+                    <li key={item.id} className="text-xs text-sky-100/90">
+                      <div>{item.label}</div>
+                      {item.detail && (
+                        <div className="mt-0.5 text-[11px] text-sky-200/70">{item.detail}</div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {warningIssues.length > 0 && (
+              <div className="mt-3 rounded-xl border border-amber-700/30 bg-amber-900/20 px-3 py-3">
+                <p className="text-xs font-semibold text-amber-200 mb-2">{UI_STRINGS.warningIssues}</p>
+                <ul className="space-y-1.5">
+                  {warningIssues.map((issue, issueIndex) => (
+                    <li key={`${issue.code}_${issueIndex}`} className="text-xs text-amber-100/90">
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {(internalDiagnostics.length > 0 || internalBadges.length > 0) && (
+              <details className="mt-3 rounded-xl border border-gray-800 bg-gray-950/70 px-3 py-3">
+                <summary className="cursor-pointer list-none text-xs font-semibold text-gray-300">
+                  고급 진단 보기
+                </summary>
+                <div className="mt-3 space-y-3">
+                  {internalBadges.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {internalBadges.map((badge) => (
+                        <span key={badge.id} className="px-2.5 py-1 rounded-full text-[11px] border bg-gray-900 border-gray-700 text-gray-300">
+                          {badge.label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {internalDiagnostics.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {internalDiagnostics.map((issue, issueIndex) => (
+                        <li key={`${issue.code}_${issueIndex}`} className="text-xs text-gray-300">
+                          {issue.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </details>
+            )}
           </div>
         )}
         {(projectData.characters || []).length > 0 && (
@@ -1029,30 +1136,6 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
             </p>
           </div>
         )}
-        {(() => {
-          const textBearingProps = getPromptRelevantPropEntries(scene, projectData)
-            .map((entry) => entry.prop)
-            .filter(p => TEXT_BEARING_RE.test(p.name))
-          if (textBearingProps.length === 0) return null
-          return (
-            <div className="flex flex-col gap-1">
-              {textBearingProps.map(p => (
-                <div key={`anchor-${p.prop_id}`} className="flex items-center gap-1.5">
-                  <span className="text-xs text-gray-600 whitespace-nowrap shrink-0">{p.name} {UI_STRINGS.textAnchorSuffix}</span>
-                  <input
-                    type="text"
-                    value={(scene.prop_text_anchors || {})[p.prop_id] || ''}
-                    onChange={e => handlePropTextAnchor(p.prop_id, e.target.value)}
-                    placeholder="1-3 English words (e.g. Dear Miriam)"
-                    maxLength={40}
-                    className="flex-1 text-xs bg-gray-800 border border-gray-700 rounded-lg px-2 py-0.5 text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500 min-w-0"
-                  />
-                </div>
-              ))}
-              <p className="text-xs text-gray-700">{UI_STRINGS.textAnchorHelp}</p>
-            </div>
-          )
-        })()}
         {(scene.setting || scene.timeOfDay || scene.weatherCondition) && (
           <div className="flex items-center gap-2 text-xs text-gray-600">
             {scene.setting && <span>{UI_STRINGS.settingLabel} {scene.setting}</span>}
@@ -1062,6 +1145,56 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
             {scene.weatherCondition && <span>{UI_STRINGS.weatherLabel} {scene.weatherCondition}</span>}
           </div>
         )}
+        {(scene.backgroundPresence || scene.shotRefinement) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
+            {scene.backgroundPresence && <span>Background: {scene.backgroundPresence}</span>}
+            {scene.backgroundPresence && scene.shotRefinement && <span>/</span>}
+            {scene.shotRefinement && <span>Shot: {scene.shotRefinement}</span>}
+          </div>
+        )}
+        <div>
+          <button onClick={() => setShowPackagePreview((open) => !open)}
+            className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors">
+            <svg className={`w-3.5 h-3.5 transition-transform ${showPackagePreview ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+            {showPackagePreview ? '패키지 미리보기 닫기' : '패키지 미리보기'}
+          </button>
+          {showPackagePreview && (
+            <div className="mt-2 rounded-xl border border-gray-800 bg-gray-950/70 px-3 py-3 text-xs text-gray-300">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Soft Context</div>
+                  <div>timeOfDay: {scene.timeOfDay || '(empty)'}</div>
+                  <div>weatherCondition: {scene.weatherCondition || '(empty)'}</div>
+                  <div>backgroundPresence: {scene.backgroundPresence || '(empty)'}</div>
+                  <div>shotRefinement: {scene.shotRefinement || '(empty)'}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Prompt Context</div>
+                  <div>setting: {(promptContextValues.setting || scene.setting || '(empty)')} <span className="text-gray-500">[{promptContextSources.setting || 'missing'}]</span></div>
+                  <div>timeOfDay: {(promptContextValues.timeOfDay || scene.timeOfDay || '(empty)')} <span className="text-gray-500">[{promptContextSources.timeOfDay || 'missing'}]</span></div>
+                  <div>weather: {(promptContextValues.weatherCondition || scene.weatherCondition || '(empty)')} <span className="text-gray-500">[{promptContextSources.weatherCondition || 'missing'}]</span></div>
+                  <div>background: {(promptContextValues.backgroundPresence || scene.backgroundPresence || '(empty)')} <span className="text-gray-500">[{promptContextSources.backgroundPresence || 'missing'}]</span></div>
+                  <div>shot: {(promptContextValues.shotRefinement || scene.shotRefinement || '(empty)')} <span className="text-gray-500">[{promptContextSources.shotRefinement || 'missing'}]</span></div>
+                </div>
+              </div>
+              <div className="mt-3">
+                <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Package Blocks</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="px-2 py-0.5 rounded-full border border-gray-700 bg-gray-900 text-gray-300">
+                    refs {renderPackage?.refImagePlan?.images?.length || 0} ({renderPackage?.refImagePlan?.type || 'none'})
+                  </span>
+                  {packageBlockStates.map(([label]) => (
+                    <span key={label} className="px-2 py-0.5 rounded-full border border-gray-700 bg-gray-900 text-gray-300">
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
         <div>
           <button onClick={() => setShowPrompt(s => !s)}
             className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors">
@@ -1087,7 +1220,7 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
                 </p>
               )}
               <div className="flex gap-2 justify-end">
-                <button onClick={() => { setPromptVal(scene.prompt || ''); setPromptDirty(false); setShowPrompt(false) }}
+                <button onClick={() => { setPromptVal(renderPackage?.apiPrompt || ''); setPromptDirty(false); setShowPrompt(false) }}
                   className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-500 hover:text-gray-300">
                   {UI_STRINGS.cancel}
                 </button>
@@ -1112,15 +1245,18 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
             )}
             <div className="ml-auto flex items-center gap-2">
               {hasImage && !isGenerating && (
-                <button onClick={onGenerateHD}
-                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl font-medium bg-amber-900/30 border border-amber-700/50 text-amber-400 hover:bg-amber-900/50 transition-colors">
+                <button
+                  onClick={onGenerateHD}
+                  disabled={isRenderBlocked}
+                  className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl font-medium bg-amber-900/30 border border-amber-700/50 text-amber-400 hover:bg-amber-900/50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                  {UI_STRINGS.upscale2k}
+                  {isRenderBlocked ? UI_STRINGS.generateBlocked : UI_STRINGS.upscale2k}
                 </button>
               )}
-              <button onClick={onGenerate} disabled={isGenerating}
+              <button onClick={onGenerate} disabled={isGenerating || isRenderBlocked}
                 className={`flex items-center gap-1.5 text-xs px-4 py-2 rounded-xl font-medium transition-all
-                  ${isGenerating
+                  ${isGenerating || isRenderBlocked
                     ? 'bg-gray-800 text-gray-600 border border-gray-700 cursor-not-allowed'
                     : hasImage
                       ? 'bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200'
@@ -1128,7 +1264,7 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
                   }`}>
                 {isGenerating ? (
                   <><svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>Generating...</>
-                ) : hasImage ? UI_STRINGS.regenerate : UI_STRINGS.generateImage}
+                ) : (isRenderBlocked ? UI_STRINGS.generateBlocked : (hasImage ? UI_STRINGS.regenerate : UI_STRINGS.generateImage))}
               </button>
             </div>
           </div>
@@ -1139,24 +1275,52 @@ function SceneCard({ scene, index, projectData, onGenerate, onGenerateHD, onUpda
 }
 
 // Step 5 studio for reviewing prompts, generating images, exporting results, and saving projects.
-export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
+export default function Step5Studio({ data, onChange, onPrev, onSaveProject, onRequestLoadProject, apiKey }) {
   // Sanitize incoming project data so legacy gaps do not leak into Step 5 UI or generation.
 
   const projectData  = validateProjectData(data)
-  const scenes       = projectData.scenes || []
+  const allScenes    = projectData.scenes || []
+  const scenes       = allScenes.filter((scene) => isAuthoritativeScene(scene))
   const [generatingIds, setGeneratingIds] = useState(new Set())
   const [showCharModal, setShowCharModal] = useState(false)
   const [isQueueRunning, setIsQueueRunning] = useState(false)
   const shouldStopRef = useRef(false)
   const [showExport, setShowExport]       = useState(false)
   const [exportMsg,  setExportMsg]        = useState(null)
-  const loadFileRef = useRef(null)
 
   const generatedCount = scenes.filter(s => s.generatedImage).length
+  const sceneDiagnostics = scenes.map((scene, index) => ({
+    sceneId: scene.id,
+    diagnosticPackage: buildSceneDiagnosticPackage(scene, {
+      previousAuthoritativeScene: index > 0 ? scenes[index - 1] : null,
+    }),
+  }))
+  const diagnosticsBySceneId = new Map(
+    sceneDiagnostics.map(({ sceneId, diagnosticPackage }) => [sceneId, diagnosticPackage])
+  )
+  const flattenedWarnings = sceneDiagnostics.flatMap(({ sceneId, diagnosticPackage }, index) =>
+    (diagnosticPackage?.warnings || []).map((issue) => ({
+      ...issue,
+      sceneId,
+      sceneLabel: scenes[index]?.id || scenes[index]?.scene_id || `scene_${index + 1}`,
+    }))
+  )
+  const groupedWarningSummaries = buildGroupedSceneWarningSummary(flattenedWarnings)
+  const suppressedWarningCodes = groupedWarningSummaries.map((group) => group.code)
+  const validationReport = buildProjectValidationReport(projectData)
+  const projectUserFacingInfo = validationReport.userFacingInfo || []
+  const internalGroupedWarnings = validationReport.internalGroupedWarnings || []
+  const variantAudits = (validationReport.variantAudits || [])
+    .map((audit) => ({
+      ...audit,
+      variants: (audit.variants || []).filter((variant) => variant.verdict === 'non-activatable'),
+    }))
+    .filter((audit) => audit.variants.length > 0)
+  const blockedSceneCount = sceneDiagnostics.filter(({ diagnosticPackage }) => !diagnosticPackage.renderSafe).length
+  const renderableSceneCount = sceneDiagnostics.length - blockedSceneCount
 
   useEffect(() => {
     const needsInit = scenes.some(s => (
-      !s.prompt ||
       typeof s.imageStatus === 'undefined' ||
       typeof s.imageError === 'undefined' ||
       typeof s.generatedImage === 'undefined'
@@ -1169,7 +1333,6 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
         imageError: null,
         generatedImage: null,
         ...s,
-        prompt: s.prompt || buildSceneImagePrompt(s, prev),
       })),
     }))
   }, [onChange, scenes])
@@ -1183,18 +1346,23 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
 
   const generateOne = useCallback(async (sceneId, mode = 'full') => {
     if (!apiKey) return
-    const scene = projectData.scenes?.find(s => s.id === sceneId)
+    const scene = scenes.find(s => s.id === sceneId)
     if (!scene) return
-    const sceneIndex = projectData.scenes?.findIndex(s => s.id === sceneId) ?? -1
+    const sceneIndex = scenes.findIndex(s => s.id === sceneId)
+    const diagnosticPackage = buildSceneDiagnosticPackage(scene, {
+      previousAuthoritativeScene: sceneIndex > 0 ? scenes?.[sceneIndex - 1] : null,
+    })
+    if (!diagnosticPackage.renderSafe) {
+      setExportMsg(UI_STRINGS.generateBlockedHelp)
+      return
+    }
     const sceneContext = {
-      previousScene: sceneIndex > 0 ? projectData.scenes?.[sceneIndex - 1] : null,
-      nextScene: sceneIndex >= 0 ? projectData.scenes?.[sceneIndex + 1] : null,
+      previousScene: sceneIndex > 0 ? scenes?.[sceneIndex - 1] : null,
+      nextScene: sceneIndex >= 0 ? scenes?.[sceneIndex + 1] : null,
     }
 
-    const authoritativePrompt = buildSceneImagePrompt(scene, projectData, mode, sceneContext)
-    const authoritativeApiPrompt = buildApiPrompt(scene, projectData, mode, sceneContext)
-    const { images: authoritativeRefImages, type: authoritativeRefType } = collectRefImages(scene, projectData)
-    const storedPrompt = scene.promptUserEdited ? scene.prompt : authoritativePrompt
+    const renderPackage = buildSceneRenderPackage(scene, projectData, sceneContext, mode)
+    const storedPrompt = scene.promptUserEdited ? scene.prompt : renderPackage.apiPrompt
 
     setGeneratingIds(prev => new Set([...prev, sceneId]))
     updateScene(sceneId, {
@@ -1208,13 +1376,13 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
     try {
       console.log(
         `[Scene ${scene.id.slice(-6)}] mode: ${mode} | characters: [${(scene.characters || []).join(', ')}] | seed: "${scene.visualPromptSeed?.slice(0, 80) || '(none)'}"\n` +
-        `Reference images: ${authoritativeRefImages.length} (${authoritativeRefType})\n\n==== API PROMPT ====\n${authoritativeApiPrompt}\n====================`
+        `Reference images: ${renderPackage.refImagePlan.images.length} (${renderPackage.refImagePlan.type})\n\n==== API PROMPT ====\n${renderPackage.apiPrompt}\n====================`
       )
 
       const authoritativeImageUrl = await generateImage({
-        prompt: authoritativeApiPrompt,
+        prompt: renderPackage.apiPrompt,
         apiKey,
-        referenceImages: authoritativeRefImages,
+        referenceImages: renderPackage.refImagePlan.images,
         mode,
       })
 
@@ -1242,9 +1410,18 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
     shouldStopRef.current = false
     setIsQueueRunning(true)
 
-    const pending = scope === 'all'
+    const pending = (scope === 'all'
       ? scenes
-      : scenes.filter(s => !s.generatedImage)
+      : scenes.filter(s => !s.generatedImage))
+      .filter((scene, index) => buildSceneDiagnosticPackage(scene, {
+        previousAuthoritativeScene: index > 0 ? scenes[index - 1] : null,
+      }).renderSafe)
+
+    if (pending.length === 0) {
+      setExportMsg(UI_STRINGS.generateBlockedHelp)
+      setIsQueueRunning(false)
+      return
+    }
     const CONCURRENCY = 3
 
     for (let i = 0; i < pending.length; i += CONCURRENCY) {
@@ -1265,88 +1442,68 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
     }))
   }, [onChange])
 
-  // Split one scene into two text segments and reset Step 4-derived context fields.
+  // Split one scene into two text segments and demote both halves back to Step4 suggestion state.
   const splitScene = useCallback((sceneId, firstText, secondText) => {
     onChange(prev => {
       const idx = prev.scenes.findIndex(s => s.id === sceneId)
       if (idx === -1) return prev
       const orig = prev.scenes[idx]
-      const updatedOrig = {
-        ...orig,
+      const updatedOrig = markSceneDirtyFields(orig, DERIVED_SCENE_FIELDS, {
         text: firstText,
-        summary: '',
-        setting: '',
-        weatherCondition: '',
-        spatialGroupId: '',
-        spatialRole: '',
-        spatialContinuity: '',
-        focusCharacters: [],
-        supportingCharacters: [],
-        offscreenCharacters: [],
-        backgroundPresence: '',
-        wardrobeContinuity: '',
-        shotRefinement: '',
-        timeOfDay: '',
-        visualPromptSeed: '',   // Cleared until Step 4 regenerates context for the edited first half.
         textModified: !!orig.generatedImage,
-        sceneContextNeedsRefresh: true,
-        characterPromptNeedsRefresh: false,
-        prompt: buildSceneImagePrompt({ ...orig, text: firstText, visualPromptSeed: '' }, prev),
-      }
-      const newScene = {
+        promptUserEdited: false,
+        prompt: undefined,
+      }, {
+        authorityStatus: 'suggestion',
+        boundarySource: 'manual_split',
+        resetReviewRequired: true,
+      })
+      const newScene = markSceneDirtyFields({
         id: `scene_${Date.now()}`,
         text: secondText,
-        summary: '',
+        summary: orig.summary || '',
         characters: [...(orig.characters || [])],
         characterSelectionLocked: !!orig.characterSelectionLocked,
-        setting: '',
-        weatherCondition: '',
-        spatialGroupId: '',
-        spatialRole: '',
-        spatialContinuity: '',
-        focusCharacters: [],
-        supportingCharacters: [],
-        offscreenCharacters: [],
-        backgroundPresence: '',
-        wardrobeContinuity: '',
-        shotRefinement: '',
-        timeOfDay: '',
-        visualPromptSeed: '',
-        sceneContextNeedsRefresh: true,
-        characterPromptNeedsRefresh: false,
-        textModified: !!orig.generatedImage,
+        setting: orig.setting || '',
+        weatherCondition: orig.weatherCondition || '',
+        spatialGroupId: orig.spatialGroupId || '',
+        spatialRole: orig.spatialRole || '',
+        spatialContinuity: orig.spatialContinuity || '',
+        focusCharacters: [...(orig.focusCharacters || [])],
+        supportingCharacters: [...(orig.supportingCharacters || [])],
+        offscreenCharacters: [...(orig.offscreenCharacters || [])],
+        backgroundPresence: orig.backgroundPresence || '',
+        wardrobeContinuity: orig.wardrobeContinuity || '',
+        shotRefinement: orig.shotRefinement || '',
+        timeOfDay: orig.timeOfDay || '',
+        visualPromptSeed: orig.visualPromptSeed || '',
         backgroundId: orig.backgroundId,
+        props_in_scene: [...(orig.props_in_scene || [])],
+        variant_assignments: { ...(orig.variant_assignments || {}) },
+        scenePropOverrides: { ...(orig.scenePropOverrides || {}) },
+        physical_interactions: Array.isArray(orig.physical_interactions) ? [...orig.physical_interactions] : [],
+        relation_anchors: Array.isArray(orig.relation_anchors) ? [...orig.relation_anchors] : [],
+        containment_anchors: Array.isArray(orig.containment_anchors) ? [...orig.containment_anchors] : [],
+        continuityMode: orig.continuityMode || '',
+        sceneGroupId: orig.sceneGroupId || '',
+        camera_directive: orig.camera_directive ? { ...orig.camera_directive } : null,
         imageStatus: 'idle',
         imageError: null,
         generatedImage: null,
-      }
-      newScene.prompt = buildSceneImagePrompt(newScene, prev)
+        prompt: undefined,
+        promptUserEdited: false,
+        characterPromptNeedsRefresh: false,
+        textModified: !!orig.generatedImage,
+      }, DERIVED_SCENE_FIELDS, {}, {
+        authorityStatus: 'suggestion',
+        boundarySource: 'manual_split',
+        resetReviewRequired: true,
+      })
       const next = [...prev.scenes]
       next.splice(idx, 1, updatedOrig, newScene)
       return { ...prev, scenes: next }
     })
   }, [onChange])
-
-  // Save the current project as JSON.
-  const saveProject = () => {
-    const payload = JSON.stringify({ ...data, _savedAt: new Date().toISOString(), _version: '1.0' }, null, 2)
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([payload], { type: 'application/json' }))
-    a.download = `storyboard_${Date.now()}.json`
-    a.click()
-  }
-
-  // Load a project JSON file and sanitize it before replacing current state.
-  const handleLoad = (e) => {
-    const file = e.target.files[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = (ev) => {
-      try { onChange(validateProjectData(JSON.parse(ev.target.result))) } catch {}
-    }
-    reader.readAsText(file)
-    e.target.value = ''
-  }
 
   // Export generated images as a ZIP archive.
   const exportZip = async () => {
@@ -1383,7 +1540,7 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
                 {UI_STRINGS.stopQueue}
               </button>
             ) : (
-              <button onClick={() => generateAll('full', generatedCount > 0 ? 'all' : 'pending')} disabled={!apiKey || total === 0}
+              <button onClick={() => generateAll('full', generatedCount > 0 ? 'all' : 'pending')} disabled={!apiKey || total === 0 || renderableSceneCount === 0}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-brand-600 hover:bg-brand-500 text-white shadow-md shadow-brand-600/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
                 {generatedCount > 0 ? 'Generate all images again' : 'Generate all images'}
@@ -1428,17 +1585,16 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
                 </div>
               )}
             </div>
-            <button onClick={saveProject}
+            <button onClick={() => onSaveProject?.()}
               className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200 transition-colors">
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" /></svg>
               {UI_STRINGS.saveProject}
             </button>
-            <button onClick={() => loadFileRef.current?.click()}
+            <button onClick={() => onRequestLoadProject?.()}
               className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-400 hover:border-gray-600 hover:text-gray-200 transition-colors">
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5L7.5 3m0 0L12 7.5M7.5 3v13.5m13.5 0L16.5 21m0 0L12 16.5m4.5 4.5V7.5" /></svg>
               {UI_STRINGS.loadProject}
             </button>
-            <input ref={loadFileRef} type="file" accept=".json" className="hidden" onChange={handleLoad} />
           </div>
         </div>
         {exportMsg && (
@@ -1454,13 +1610,69 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
           </div>
         )}
       </div>
+      {blockedSceneCount > 0 && (
+        <div className="mb-4 p-3 rounded-xl border border-red-700/30 bg-red-900/20 text-xs text-red-200">
+          {UI_STRINGS.blockedQueueHelp}
+        </div>
+      )}
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-white mb-1">Studio</h1>
         <p className="text-gray-500 text-sm">
           {total} scenes / {generatedCount} generated
           {generatedCount < total && ` (${total - generatedCount} remaining)`}
+          {blockedSceneCount > 0 && ` / ${blockedSceneCount} blocked`}
         </p>
       </div>
+      {projectUserFacingInfo.length > 0 && (
+        <div className="mb-4 p-3 rounded-xl border border-sky-700/30 bg-sky-900/20 text-xs text-sky-100/90">
+          <div className="font-semibold text-sky-300 mb-2">자동 처리 안내</div>
+          <ul className="space-y-2">
+            {projectUserFacingInfo.map((item) => (
+              <li key={item.id}>
+                <div className="font-medium">{item.label}</div>
+                {item.detail && (
+                  <div className="text-[11px] text-sky-300/80">{item.detail}</div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {(internalGroupedWarnings.length > 0 || variantAudits.length > 0) && (
+        <details className="mb-4 p-3 rounded-xl border border-gray-800 bg-gray-950/70 text-xs text-gray-200">
+          <summary className="cursor-pointer list-none font-semibold text-gray-300">고급 진단 보기</summary>
+          <div className="mt-3 space-y-4">
+            {internalGroupedWarnings.length > 0 && (
+              <div>
+                <div className="font-semibold text-amber-300 mb-2">Grouped diagnostics</div>
+                <ul className="space-y-2">
+                  {internalGroupedWarnings.map((group) => (
+                    <li key={group.code}>
+                      <div className="font-medium">{group.groupedMessage}</div>
+                      <div className="text-[11px] text-amber-300/80">{group.classification}</div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {variantAudits.length > 0 && (
+              <div>
+                <div className="font-semibold text-amber-300 mb-2">Variant contract audit</div>
+                <ul className="space-y-2">
+                  {variantAudits.map((audit) => (
+                    audit.variants.map((variant) => (
+                      <li key={`${audit.characterId}_${variant.variantId}`}>
+                        <div className="font-medium">{audit.characterName} · {variant.variantId || 'variant'}</div>
+                        <div>explicit assignment: {variant.explicitAssignment ? 'yes' : 'no'} / activationEvidence: {variant.hasActivationEvidence ? 'yes' : 'no'} / top-level setting-time match: {variant.hasTopLevelAuthorityMatch ? 'yes' : 'no'} / usable continuityMode: {variant.hasUsableContinuityMode ? 'yes' : 'no'}</div>
+                      </li>
+                    ))
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </details>
+      )}
       {scenes.length === 0 ? (
         <div className="text-center py-20 border border-dashed border-gray-800 rounded-2xl text-gray-600 text-sm">
           <div className="text-3xl mb-3">No Scenes</div>
@@ -1471,22 +1683,35 @@ export default function Step5Studio({ data, onChange, onPrev, apiKey }) {
         </div>
       ) : (
         <div className="space-y-2">
-          {scenes.map((scene, idx) => (
-            <SceneCard
-              key={scene.id}
-              scene={scene}
-              index={idx}
-              projectData={projectData}
-              isGenerating={generatingIds.has(scene.id)}
-              onGenerate={() => generateOne(scene.id)}
-              onUpdate={(updates) => updateScene(scene.id, updates)}
-              onDelete={() => deleteScene(scene.id)}
-              onGenerateHD={() => generateOne(scene.id, 'hd')}
-              apiKey={apiKey}
-              onManageChars={() => setShowCharModal(true)}
-              onSplit={(first, second) => splitScene(scene.id, first, second)}
-            />
-          ))}
+          {scenes.map((scene, idx) => {
+            const diagnosticPackage = diagnosticsBySceneId.get(scene.id) || buildSceneDiagnosticPackage(scene, {
+              previousAuthoritativeScene: idx > 0 ? scenes[idx - 1] : null,
+            })
+            const renderPackage = buildSceneRenderPackage(scene, projectData, {
+              previousScene: idx > 0 ? scenes[idx - 1] : null,
+              nextScene: idx < scenes.length - 1 ? scenes[idx + 1] : null,
+            })
+
+            return (
+              <SceneCard
+                key={scene.id}
+                scene={scene}
+                index={idx}
+                projectData={projectData}
+                renderPackage={renderPackage}
+                diagnosticPackage={diagnosticPackage}
+                suppressedWarningCodes={suppressedWarningCodes}
+                isGenerating={generatingIds.has(scene.id)}
+                onGenerate={() => generateOne(scene.id)}
+                onUpdate={(updates) => updateScene(scene.id, updates)}
+                onDelete={() => deleteScene(scene.id)}
+                onGenerateHD={() => generateOne(scene.id, 'hd')}
+                apiKey={apiKey}
+                onManageChars={() => setShowCharModal(true)}
+                onSplit={(first, second) => splitScene(scene.id, first, second)}
+              />
+            )
+          })}
         </div>
       )}
       <div className="mt-8">

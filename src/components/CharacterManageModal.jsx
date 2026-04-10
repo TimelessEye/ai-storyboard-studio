@@ -12,6 +12,16 @@ const EMOTIONS = [
 ]
 
 // ─── 감정 슬롯 ────────────────────────────────────────────────────────────────
+function buildCanonicalCharacterUpdate(character, patch = {}) {
+  const next = { ...character, ...patch }
+  const canonicalBase = (next.base_styling_core_en || next.styling_description_en || '').trim()
+  return {
+    ...next,
+    base_styling_core_en: canonicalBase,
+    styling_description_en: next.styling_description_en || canonicalBase,
+  }
+}
+
 function EmotionSlot({ emotion, imageUrl, onUpload }) {
   const fileRef = useRef(null)
   const meta = EMOTIONS.find(e => e.id === emotion)
@@ -52,7 +62,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   const [editingStyling,   setEditingStyling]   = useState(false)
   const [nameVal,          setNameVal]          = useState(character.name)
   const [bioVal,           setBioVal]           = useState(character.biometric_description_en || '')
-  const [stylingVal,       setStylingVal]       = useState(character.styling_description_en   || '')
+  const [stylingVal,       setStylingVal]       = useState(character.base_styling_core_en || character.styling_description_en || '')
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
   const [variantsExpanded, setVariantsExpanded] = useState(false)
@@ -68,7 +78,10 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     setEditingBiometric(false)
   }
   const handleStylingSave = () => {
-    onUpdate({ ...character, styling_description_en: stylingVal.trim() })
+    onUpdate(buildCanonicalCharacterUpdate(character, {
+      base_styling_core_en: stylingVal.trim(),
+      styling_description_en: stylingVal.trim(),
+    }))
     setEditingStyling(false)
   }
   const toggleEmotion = (id) => {
@@ -186,8 +199,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.styling_description_en || '(없음)'}</p>
-                  <button onClick={() => { setStylingVal(character.styling_description_en || ''); setEditingStyling(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.base_styling_core_en || character.styling_description_en || '(없음)'}</p>
+                  <button onClick={() => { setStylingVal(character.base_styling_core_en || character.styling_description_en || ''); setEditingStyling(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -357,7 +370,7 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
     try {
       const result = await generateStructuredText({ prompt: buildDescriptionPrompt(trimName, context), apiKey, schema: CHARACTER_DESCRIPTION_SCHEMA, maxOutputTokens: 2048 })
       setBioDesc(result.biometric_description_en?.trim() || '')
-      setStylingDesc(result.styling_description_en?.trim() || '')
+      setStylingDesc(result.base_styling_core_en?.trim() || result.styling_description_en?.trim() || '')
       setGenStatus('done')
     } catch (e) {
       setBioDesc(`A character named ${trimName} in the story.`)
@@ -372,10 +385,12 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
       id: `char_${Date.now()}`,
       name: name.trim(),
       biometric_description_en: bioDesc     || `A character named ${name.trim()} in the story.`,
+      base_styling_core_en:     stylingDesc || '',
       styling_description_en:   stylingDesc || '',
       emotions: selectedEmotions,
       combinedSheet: null,
       variants: [],
+      variantSuggestions: [],
     })
   }
 
@@ -411,8 +426,8 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
           <label className="text-xs text-gray-500 mb-1.5 block">
             영문 설명 {genStatus === 'done' && <span className="text-brand-400">· AI 생성 완료</span>}
           </label>
-          <textarea value={desc} onChange={e => setDesc(e.target.value)}
-            placeholder="AI가 자동 생성하거나 직접 입력하세요..."
+          <textarea value={stylingDesc} onChange={e => setStylingDesc(e.target.value)}
+            placeholder="Neutral, persistent default styling only"
             rows={3}
             className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500 resize-none"
           />

@@ -10,6 +10,43 @@ export const STYLE_PROMPTS_FULL = {
 }
 
 // ─── 텍스트 생성 스키마 ──────────────────────────────────────────────────────
+const ACTIVATION_EVIDENCE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    locationIds: { type: 'ARRAY', items: { type: 'STRING' } },
+    timeOfDay: { type: 'ARRAY', items: { type: 'STRING' } },
+    keywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    continuityModes: { type: 'ARRAY', items: { type: 'STRING' } },
+    priority: { type: 'NUMBER' },
+  },
+  required: ['locationIds', 'timeOfDay', 'keywords', 'continuityModes', 'priority'],
+}
+
+const REMOVABLE_LAYER_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    layer_id: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    category: { type: 'STRING' },
+    evidenceScenes: { type: 'ARRAY', items: { type: 'STRING' } },
+  },
+  required: ['layer_id', 'description_en', 'category', 'evidenceScenes'],
+}
+
+const GENERATED_VARIANT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    variant_id: { type: 'STRING' },
+    variant_name: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    activationEvidence: ACTIVATION_EVIDENCE_SCHEMA,
+    evidenceScenes: { type: 'ARRAY', items: { type: 'STRING' } },
+    generatedBy: { type: 'STRING' },
+    generationConfidence: { type: 'NUMBER' },
+  },
+  required: ['variant_id', 'variant_name', 'description_en', 'activationEvidence', 'evidenceScenes', 'generatedBy', 'generationConfidence'],
+}
+
 export const SCRIPT_ANALYSIS_SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -20,10 +57,19 @@ export const SCRIPT_ANALYSIS_SCHEMA = {
         properties: {
           name:                    { type: 'STRING' },
           biometric_description_en:{ type: 'STRING' }, // 불변 생체 특성 (골격·이목구비·인종·기본 피부톤·눈동자 색·나이대·골격 크기와 키). ※ 머리카락 속성 전체(색·길이·모질·스타일) 절대 포함 금지. ※ 체중·근육량 등 가변 신체 상태도 제외
-          styling_description_en:  { type: 'STRING' }, // 가변 스타일링 전체: 기본 의상·악세서리·메이크업 + 모든 헤어 속성(색·기장·모질·스타일) + 현재 체중·체형 상태(야위었음·근육질 등 배리언트로 교체 가능한 신체 상태 포함)
+          base_styling_core_en:    { type: 'STRING' }, // story-wide canonical default styling only
+          styling_description_en:  { type: 'STRING' }, // legacy mirror of base_styling_core_en for backward compatibility
+          removable_layers: {
+            type: 'ARRAY',
+            items: REMOVABLE_LAYER_SCHEMA,
+          },
+          generated_variants: {
+            type: 'ARRAY',
+            items: GENERATED_VARIANT_SCHEMA,
+          },
           emotions_detected:       { type: 'ARRAY', items: { type: 'STRING' } },
         },
-        required: ['name', 'biometric_description_en', 'styling_description_en', 'emotions_detected'],
+        required: ['name', 'biometric_description_en', 'base_styling_core_en', 'styling_description_en', 'removable_layers', 'generated_variants', 'emotions_detected'],
       },
     },
     places: {
@@ -65,9 +111,18 @@ export const CHARACTER_DESCRIPTION_SCHEMA = {
   type: 'OBJECT',
   properties: {
     biometric_description_en: { type: 'STRING' }, // 불변 생체 특성 (얼굴 골격·이목구비·인종·피부톤·눈동자 색·나이대·골격 크기와 키). 머리카락·체중 완전 제외
-    styling_description_en:   { type: 'STRING' }, // 가변 스타일링 전체 (의상·악세서리·메이크업 + 모든 헤어 속성 + 체중/체형 상태)
+    base_styling_core_en:     { type: 'STRING' },
+    styling_description_en:   { type: 'STRING' },
+    removable_layers: {
+      type: 'ARRAY',
+      items: REMOVABLE_LAYER_SCHEMA,
+    },
+    generated_variants: {
+      type: 'ARRAY',
+      items: GENERATED_VARIANT_SCHEMA,
+    },
   },
-  required: ['biometric_description_en', 'styling_description_en'],
+  required: ['biometric_description_en', 'base_styling_core_en', 'styling_description_en', 'removable_layers', 'generated_variants'],
 }
 
 // ─── Step5 장면 설명 재생성용 스키마 (fallback seed 경로에서 사용) ──────────────
@@ -290,19 +345,50 @@ Era and Setting Context: ${filledBgs.map(b => b.description.trim()).join('; ')}.
 `
     : ''
 
-  return `You are an art director for an animated production. Based on the following Korean script excerpt, describe the character "${name}"'s physical appearance in English, split into two strictly separated fields.
+  return `You are an art director for an animated production. Based on the following Korean script excerpt, describe the character "${name}"'s physical appearance in English as a canonical base package plus optional activation-ready variants.
 
 FIELD 1 — biometric_description_en (immutable biological traits, 1-2 sentences):
 - Include ONLY: facial bone structure, facial features (eye/nose/lip shape), race/ethnicity, base skin tone, eye color, approximate age range, skeletal frame size and height, and overall visual impression.
 - STRICTLY EXCLUDE: any hair attributes (color, length, texture, style), body weight/muscle mass, clothing, accessories.
 
-FIELD 2 — styling_description_en (mutable styling, 1-2 sentences):
-- Include: ALL hair attributes (color, length, texture, style) + default clothing + accessories + makeup + default body condition (slim, muscular, etc.).
-- Describe all as the character's DEFAULT state. These are variant-replaceable elements — they can be overridden or changed per scene via variant.
+FIELD 2 — base_styling_core_en (canonical mutable default, 1-2 sentences):
+- Include ONLY the neutral, persistent default look that should survive across the story: hairstyle, base outfit, accessories, makeup, and default body condition if they are stable.
+- Keep the base specific enough to anchor the character across shots. If stable in the excerpt, include default footwear, whether outerwear is normally absent or present, basic silhouette, and basic hair layering/length.
+- STRICTLY EXCLUDE temporary outerwear, removable scene-specific layers, weather gear, momentary styling changes, and any item that appears only in a subset of scenes unless it is clearly the lasting default.
+- If the evidence is ambiguous, prefer a weaker/sparser base over an overcommitted wrong base.
 
-Rules for BOTH fields:
+FIELD 3 — styling_description_en:
+- Mirror FIELD 2 exactly for backward compatibility. Do not add extra detail that is not present in base_styling_core_en.
+
+FIELD 4 — removable_layers:
+- Return an array of removable styling layers that should NOT pollute the canonical base.
+- Typical examples: cardigan, coat, jacket, scarf, apron, hat, gloves, temporary accessory, weather-specific layer.
+- Each item must contain:
+  - layer_id
+  - description_en
+  - category
+  - evidenceScenes (scene labels or short evidence references from the excerpt if available, otherwise [])
+
+FIELD 5 — generated_variants:
+- Return only activation-ready variants, not drafts.
+- Create a variant ONLY when it adds a clear visual delta relative to FIELD 2 and that delta can be tied to usable activationEvidence.
+- If a candidate merely repeats FIELD 2, restates the same default outfit, or only says the character is wearing the base clothes, DO NOT return it as a variant.
+- A removable layer by itself is not enough to force a variant. If it is just a temporary layer with weak activation evidence, keep it in removable_layers and return [] for generated_variants.
+- Each variant MUST include:
+  - variant_id
+  - variant_name
+  - description_en
+  - activationEvidence
+  - evidenceScenes
+  - generatedBy = "auto"
+  - generationConfidence (0 to 1)
+- Do NOT return description-only variants.
+- If there is not enough evidence for a safe variant, return [].
+
+Rules for ALL fields:
 - DIRECTOR'S CALL: If the script gives few details, you as the director MUST commit to ONE specific, definitive visual choice. State it with certainty. NEVER use hedging words: "or", "maybe", "either", "could be", "possibly", "perhaps". (Wrong: "bob or long hair". Right: "shoulder-length bob".)
 - Do NOT describe scene-specific actions or momentary states.
+- Base must represent the story-wide canonical default, not the most visually striking local scene cue.
 - Do NOT use vague phrases like "a male figure", "a female figure", "a person", or "someone".
 - Each character must have a visually distinct identity point.
 - Infer a plausible, period-appropriate appearance from role, era, tone, and story context when explicit details are missing.
@@ -326,16 +412,27 @@ export function buildScriptAnalysisPrompt(script, customStyleDescription = '') {
 - 대본에 명시적으로 나오는 인물만 추출. 추측으로 추가하지 마.
 - 개인 이름뿐 아니라 중요한 집단이나 무명 인물(이스라엘 백성, 제자들, 엄마 등)도 추출.
 - 단, 대본에 전혀 언급되지 않은 인물은 절대 추가하지 마.
-- 각 인물의 외형을 두 필드로 엄격히 분리하여 영문으로 묘사해줘:
+- 각 인물의 외형을 canonical base와 activation-ready variant bundle로 구조화하여 영문으로 묘사해줘:
   · biometric_description_en — 불변 생체 특성만 (1~2문장):
     얼굴 골격, 이목구비(눈·코·입 형태), 인종, 기본 피부톤, 눈동자 색, 나이대, 골격 크기와 키, 전반적 인상.
     ※ 머리카락(색·길이·모질·스타일) 절대 포함 금지.
     ※ 체중·근육량 등 가변 신체 상태, 의상, 악세서리 절대 포함 금지.
-  · styling_description_en — 가변 스타일링 전체 (1~2문장):
-    모든 헤어 속성(머리색·기장·모질·스타일) + 기본 의상·악세서리·메이크업 + 기본 체형 상태(날씬함·근육질 등).
-    ※ 이 필드의 모든 요소는 캐릭터의 기본(default) 상태이며, 장면에 따라 배리언트(Variant)로 교체될 수 있는 연출 대상이어야 한다.
-  · 두 필드 모두 특정 장면의 행동(타고 있다, 들고 있다 등)은 절대 포함하지 마라.
-  · 캐릭터 시트는 어떤 장면에서든 재사용 가능한 범용 외형이어야 한다.
+  · base_styling_core_en — story-wide canonical default styling (1~2문장):
+    모든 헤어 속성 + 가장 지속적이고 중립적인 기본 의상/악세서리/메이크업/기본 체형 상태만 포함.
+    ※ 장면 사이 드리프트를 막을 만큼은 구체적이어야 한다. 안정적으로 유지되는 경우 신발, 기본 겉옷 유무, 실루엣, 기본 헤어 레이어/길이도 포함하라.
+    ※ 가디건, 코트, 임시 겉옷, 장면 전용 스타일링은 base에 넣지 마라.
+    ※ 애매하면 과하게 단정하지 말고 더 희소한 base를 택해라.
+  · styling_description_en — base_styling_core_en을 그대로 복제한 legacy mirror.
+  · removable_layers — base에 들어가면 안 되는 removable styling layer 배열.
+    예: cardigan, coat, jacket, scarf, apron, hat, temporary accessory.
+  · generated_variants — activation-ready variant 배열.
+    base 대비 명확한 시각적 delta가 있고, 그 delta를 activationEvidence로 실제 장면에 연결할 수 있을 때만 만들어라.
+    base를 다시 말한 variant, 기본 의상 재진술, "기본 옷을 입고 있다" 수준의 설명은 variant로 만들지 마라.
+    removable layer가 있다는 이유만으로 variant를 만들지 마라. 임시 겹옷이고 activationEvidence가 약하면 removable_layers에만 남기고 generated_variants는 빈 배열로 둬라.
+    각 variant는 description_en만 있으면 안 되고, activationEvidence + evidenceScenes + generatedBy + generationConfidence를 반드시 함께 가져야 한다.
+    안전한 evidence가 없으면 빈 배열을 반환해라.
+  · 모든 필드에서 특정 장면의 행동(타고 있다, 들고 있다 등)은 절대 포함하지 마라.
+  · 캐릭터 시트 base는 어떤 장면에서든 재사용 가능한 neutral canonical default여야 한다.
   · 대본에 직접 외형 단서가 적더라도, 시대/역할/분위기/맥락에 맞춰 구체적이고 일관된 외형을 합리적으로 추론해라.
   · "a male figure", "a female figure", "a person"처럼 모호한 표현으로 끝내지 마라.
   · 인물마다 서로 구분되는 외형 포인트가 반드시 있어야 한다.
@@ -499,7 +596,7 @@ The reference image governs art style (line quality, shading, color treatment) o
   // 배리언트 시트 생성 시: 3단 Cascading Override 구조 사용 (biometric + baseStyling + variantOverride)
   // Base 시트 생성 시: biometric + styling 결합 (완전한 캐릭터 묘사)
   const biometric   = (character.biometric_description_en || character.description || '').trim()
-  const baseStyling = (character.styling_description_en  || '').trim()
+  const baseStyling = (character.base_styling_core_en || character.styling_description_en || '').trim()
   const appearanceBlock = variantDescription
     ? `[BIOMETRIC IDENTITY]: ${biometric}
 [BASE STYLING]: ${baseStyling}

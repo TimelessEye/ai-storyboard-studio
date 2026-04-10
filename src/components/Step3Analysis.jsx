@@ -1,6 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { generateText, generateStructuredText, generateImage, buildDescriptionPrompt, buildSheetPrompt, buildLocationPrompt, buildScriptAnalysisPrompt, buildSceneSplitPrompt, SCRIPT_ANALYSIS_SCHEMA, SCENE_SPLIT_SCHEMA, CHARACTER_DESCRIPTION_SCHEMA } from '../utils/gemini'
 import { splitImageHorizontally, fileToDataUrl } from '../utils/imageUtils'
+import {
+  assessVariantAuthority,
+  buildNormalizedVariantBundle,
+  buildNormalizedVariantSuggestion,
+  hasActivationEvidence as hasVariantActivationEvidence,
+} from '../utils/variantPolicy'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -52,6 +58,96 @@ function buildCharacterContext(script, characterName) {
   return source.slice(Math.max(0, idx - 1200), Math.min(source.length, idx + 1200))
 }
 
+function buildEmptyActivationEvidence() {
+  return {
+    locationIds: [],
+    timeOfDay: [],
+    keywords: [],
+    continuityModes: [],
+    priority: 0,
+  }
+}
+
+function parseCommaSeparatedList(value) {
+  return String(value || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
+
+function stringifyCommaSeparatedList(values) {
+  return Array.isArray(values) ? values.filter(Boolean).join(', ') : ''
+}
+
+function hasActivationEvidence(variant) {
+  return hasVariantActivationEvidence(variant)
+}
+
+function normalizeVariantBundle(variant = {}, owner = 'user') {
+  return {
+    variant_id: variant.variant_id || `variant_${Date.now()}`,
+    variant_name: variant.variant_name || '',
+    description_en: variant.description_en || '',
+    reference_image: variant.reference_image || null,
+    evidenceScenes: Array.isArray(variant.evidenceScenes) ? variant.evidenceScenes.filter(Boolean) : [],
+    ...buildNormalizedVariantBundle({
+      ...variant,
+      activationEvidence: {
+        ...buildEmptyActivationEvidence(),
+        ...(variant.activationEvidence && typeof variant.activationEvidence === 'object' ? variant.activationEvidence : {}),
+      },
+    }, owner),
+  }
+}
+
+function normalizeVariantSuggestion(variant = {}, owner = 'auto') {
+  return {
+    ...normalizeVariantBundle(variant, owner),
+    ...buildNormalizedVariantSuggestion(variant, owner),
+  }
+}
+
+function filterVariantSuggestions(baseDescription, variants = []) {
+  return variants
+    .map((variant) => normalizeVariantSuggestion(variant, variant.generatedBy || 'auto'))
+    .filter((variant) => {
+      const assessment = assessVariantAuthority({
+        variant,
+        baseDescription,
+        scenes: [],
+      })
+      return !assessment.reasons.includes('duplicate_base')
+    })
+}
+
+function buildCharacterRecord({
+  id,
+  name,
+  biometric_description_en = '',
+  base_styling_core_en = '',
+  styling_description_en = '',
+  removable_layers = [],
+  authoritative_variants = [],
+  generated_variants = [],
+  emotions = ['neutral'],
+  combinedSheet = null,
+}) {
+  const canonicalBase = (base_styling_core_en || styling_description_en || '').trim()
+  return {
+    id,
+    name,
+    biometric_description_en: biometric_description_en || '',
+    base_styling_core_en: canonicalBase,
+    styling_description_en: styling_description_en || canonicalBase,
+    removable_layers: Array.isArray(removable_layers) ? removable_layers.filter(Boolean) : [],
+    baseStyleReviewRequired: false,
+    emotions,
+    combinedSheet,
+    variants: (authoritative_variants || []).map((variant) => normalizeVariantBundle(variant, variant.generatedBy || 'user')),
+    variantSuggestions: filterVariantSuggestions(canonicalBase, generated_variants || []),
+  }
+}
+
 // ─── 개별 감정 슬롯 표시 ─────────────────────────────────────────────────────
 function EmotionSlot({ emotion, imageUrl, onUpload }) {
   const fileRef = useRef(null)
@@ -94,13 +190,13 @@ function EmotionSlot({ emotion, imageUrl, onUpload }) {
 }
 
 // ─── 캐릭터 카드 ─────────────────────────────────────────────────────────────
-function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customImagePreviews = [], customStyleDescription = '', customPalette = [], backgrounds = [] }) {
+function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customImagePreviews = [], customStyleDescription = '', customPalette = [], backgrounds = [], scenes = [] }) {
   const [editingName,      setEditingName]      = useState(false)
   const [editingBiometric, setEditingBiometric] = useState(false)
   const [editingStyling,   setEditingStyling]   = useState(false)
   const [nameVal,          setNameVal]          = useState(character.name)
   const [bioVal,           setBioVal]           = useState(character.biometric_description_en || '')
-  const [stylingVal,       setStylingVal]       = useState(character.styling_description_en   || '')
+  const [stylingVal,       setStylingVal]       = useState(character.base_styling_core_en || character.styling_description_en || '')
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
 
@@ -113,7 +209,13 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     setEditingBiometric(false)
   }
   const handleStylingSave = () => {
-    onUpdate({ ...character, styling_description_en: stylingVal.trim() })
+    const nextStyling = stylingVal.trim()
+    onUpdate({
+      ...character,
+      base_styling_core_en: nextStyling,
+      styling_description_en: nextStyling,
+      baseStyleReviewRequired: false,
+    })
     setEditingStyling(false)
   }
 
@@ -213,8 +315,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.styling_description_en || '(없음)'}</p>
-                  <button onClick={() => { setStylingVal(character.styling_description_en || ''); setEditingStyling(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.base_styling_core_en || character.styling_description_en || '(없음)'}</p>
+                  <button onClick={() => { setStylingVal(character.base_styling_core_en || character.styling_description_en || ''); setEditingStyling(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -315,6 +417,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
 
       {/* 캐릭터 배리언트 (상태 변화 관리) */}
       <CharacterVariantsSection character={character} onUpdate={onUpdate} />
+      <CharacterVariantSuggestionsSection character={character} onUpdate={onUpdate} scenes={scenes} />
     </div>
   )
 }
@@ -322,33 +425,38 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
 // ─── 캐릭터 배리언트 섹션 ─────────────────────────────────────────────────────
 function CharacterVariantsSection({ character, onUpdate }) {
   const [expanded, setExpanded] = useState(false)
-  const [showAddForm, setShowAddForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const variants = character.variants || []
-  const fileRefs = useRef({})
 
   const addVariant = () => {
-    const newVariant = {
+    const newVariant = normalizeVariantBundle({
       variant_id: `${character.id}_v${Date.now()}`,
       variant_name: '',
       description_en: '',
       reference_image: null,
-    }
+      activationEvidence: buildEmptyActivationEvidence(),
+      evidenceScenes: [],
+      generatedBy: 'user',
+      generationConfidence: 1,
+    }, 'user')
     onUpdate({ ...character, variants: [...variants, newVariant] })
     setEditingId(newVariant.variant_id)
-    setShowAddForm(false)
     setExpanded(true)
   }
 
   const updateVariant = (variantId, patch) => {
     onUpdate({
       ...character,
-      variants: variants.map(v => v.variant_id === variantId ? { ...v, ...patch } : v),
+      variants: variants.map((variant) => (
+        variant.variant_id === variantId
+          ? normalizeVariantBundle({ ...variant, ...patch }, patch.generatedBy || variant.generatedBy || 'user')
+          : variant
+      )),
     })
   }
 
   const deleteVariant = (variantId) => {
-    onUpdate({ ...character, variants: variants.filter(v => v.variant_id !== variantId) })
+    onUpdate({ ...character, variants: variants.filter((variant) => variant.variant_id !== variantId) })
     if (editingId === variantId) setEditingId(null)
   }
 
@@ -362,7 +470,7 @@ function CharacterVariantsSection({ character, onUpdate }) {
   return (
     <div className="border-t border-gray-800">
       <button
-        onClick={() => setExpanded(e => !e)}
+        onClick={() => setExpanded((prev) => !prev)}
         className="w-full px-5 py-3 flex items-center justify-between text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800/40 transition-colors"
       >
         <span className="flex items-center gap-2">
@@ -378,61 +486,141 @@ function CharacterVariantsSection({ character, onUpdate }) {
 
       {expanded && (
         <div className="px-5 pb-5 space-y-3">
-          <p className="text-xs text-gray-600">같은 인물의 외형이 달라지는 상태(예: 부활 전/후, 상처 입은 상태 등)를 별도 배리언트로 관리하세요.</p>
+          <p className="text-xs text-gray-600">배리언트는 description-only가 아니라 activation bundle까지 함께 저장해야 실제로 활성화됩니다.</p>
 
-          {variants.map(variant => (
-            <div key={variant.variant_id} className="bg-gray-800 border border-gray-700 rounded-xl p-3 space-y-2">
-              {editingId === variant.variant_id ? (
-                <>
-                  <input
-                    autoFocus
-                    value={variant.variant_name}
-                    onChange={e => updateVariant(variant.variant_id, { variant_name: e.target.value })}
-                    placeholder="상태 이름 (예: 부활한 예수)"
-                    className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-brand-500"
-                  />
-                  <textarea
-                    value={variant.description_en}
-                    onChange={e => updateVariant(variant.variant_id, { description_en: e.target.value })}
-                    placeholder="이 상태의 외형 영문 설명 (기본 설명과 다른 점 위주로)"
-                    rows={2}
-                    className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500 resize-none"
-                  />
-                  <div className="flex items-center gap-2">
-                    <label className="cursor-pointer flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-300 px-2 py-1 rounded-lg bg-gray-900 border border-gray-700 hover:border-gray-600 transition-colors">
-                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                      </svg>
-                      참조 이미지 {variant.reference_image ? '교체' : '업로드'}
-                      <input type="file" accept="image/*" className="hidden" onChange={e => { if (e.target.files[0]) handleImageUpload(variant.variant_id, e.target.files[0]); e.target.value = '' }} />
-                    </label>
-                    {variant.reference_image && <span className="text-xs text-brand-400">· 이미지 있음</span>}
-                    <button onClick={() => setEditingId(null)} className="ml-auto text-xs px-3 py-1 rounded-lg bg-brand-600 hover:bg-brand-500 text-white">완료</button>
-                  </div>
-                </>
-              ) : (
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0">
-                    {variant.reference_image && (
-                      <img src={variant.reference_image} alt={variant.variant_name} className="w-8 h-8 rounded object-cover flex-shrink-0" />
+          {variants.map((variant) => {
+            const activationEvidence = variant.activationEvidence || buildEmptyActivationEvidence()
+            const canClose = !variant.description_en.trim() || hasActivationEvidence(variant)
+
+            return (
+              <div key={variant.variant_id} className="bg-gray-800 border border-gray-700 rounded-xl p-3 space-y-2">
+                {editingId === variant.variant_id ? (
+                  <>
+                    <input
+                      autoFocus
+                      value={variant.variant_name}
+                      onChange={(e) => updateVariant(variant.variant_id, { variant_name: e.target.value })}
+                      placeholder="상태 이름"
+                      className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                    />
+                    <textarea
+                      value={variant.description_en}
+                      onChange={(e) => updateVariant(variant.variant_id, { description_en: e.target.value })}
+                      placeholder="이 상태의 외형 영문 설명"
+                      rows={2}
+                      className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500 resize-none"
+                    />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      <input
+                        value={stringifyCommaSeparatedList(activationEvidence.locationIds)}
+                        onChange={(e) => updateVariant(variant.variant_id, {
+                          activationEvidence: { ...activationEvidence, locationIds: parseCommaSeparatedList(e.target.value) },
+                          activationBundleReviewRequired: false,
+                        })}
+                        placeholder="activation locations"
+                        className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                      />
+                      <input
+                        value={stringifyCommaSeparatedList(activationEvidence.timeOfDay)}
+                        onChange={(e) => updateVariant(variant.variant_id, {
+                          activationEvidence: { ...activationEvidence, timeOfDay: parseCommaSeparatedList(e.target.value) },
+                          activationBundleReviewRequired: false,
+                        })}
+                        placeholder="activation timeOfDay"
+                        className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                      />
+                      <input
+                        value={stringifyCommaSeparatedList(activationEvidence.keywords)}
+                        onChange={(e) => updateVariant(variant.variant_id, {
+                          activationEvidence: { ...activationEvidence, keywords: parseCommaSeparatedList(e.target.value) },
+                          activationBundleReviewRequired: false,
+                        })}
+                        placeholder="activation keywords"
+                        className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                      />
+                      <input
+                        value={stringifyCommaSeparatedList(activationEvidence.continuityModes)}
+                        onChange={(e) => updateVariant(variant.variant_id, {
+                          activationEvidence: { ...activationEvidence, continuityModes: parseCommaSeparatedList(e.target.value) },
+                          activationBundleReviewRequired: false,
+                        })}
+                        placeholder="continuity modes"
+                        className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      <input
+                        value={stringifyCommaSeparatedList(variant.evidenceScenes)}
+                        onChange={(e) => updateVariant(variant.variant_id, {
+                          evidenceScenes: parseCommaSeparatedList(e.target.value),
+                          activationBundleReviewRequired: false,
+                        })}
+                        placeholder="evidence scenes"
+                        className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={variant.generationConfidence ?? 1}
+                        onChange={(e) => updateVariant(variant.variant_id, {
+                          generationConfidence: Number(e.target.value),
+                        })}
+                        placeholder="generation confidence"
+                        className="w-full bg-gray-900 border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500"
+                      />
+                    </div>
+                    {variant.description_en.trim() && !hasActivationEvidence(variant) && (
+                      <div className="text-[11px] text-amber-400 bg-amber-900/20 border border-amber-700/40 rounded-lg px-2.5 py-2">
+                        Description-only variants are not valid. Add activation evidence before closing this variant.
+                      </div>
                     )}
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-gray-300 truncate">{variant.variant_name || '(이름 없음)'}</p>
-                      <p className="text-xs text-gray-600 line-clamp-1">{variant.description_en || '(설명 없음)'}</p>
+                    <div className="flex items-center gap-2">
+                      <label className="cursor-pointer flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-300 px-2 py-1 rounded-lg bg-gray-900 border border-gray-700 hover:border-gray-600 transition-colors">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                        </svg>
+                        참조 이미지 {variant.reference_image ? '교체' : '업로드'}
+                        <input type="file" accept="image/*" className="hidden" onChange={(e) => { if (e.target.files[0]) handleImageUpload(variant.variant_id, e.target.files[0]); e.target.value = '' }} />
+                      </label>
+                      {variant.reference_image && <span className="text-xs text-brand-400">· 이미지 있음</span>}
+                      <button
+                        onClick={() => setEditingId(null)}
+                        disabled={!canClose}
+                        className={`ml-auto text-xs px-3 py-1 rounded-lg ${canClose ? 'bg-brand-600 hover:bg-brand-500 text-white' : 'bg-gray-700 text-gray-500 cursor-not-allowed'}`}
+                      >
+                        완료
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {variant.reference_image && (
+                        <img src={variant.reference_image} alt={variant.variant_name} className="w-8 h-8 rounded object-cover flex-shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-gray-300 truncate">{variant.variant_name || '(이름 없음)'}</p>
+                        <p className="text-xs text-gray-600 line-clamp-1">{variant.description_en || '(설명 없음)'}</p>
+                        {!hasActivationEvidence(variant) && (
+                          <p className="text-[11px] text-amber-400 mt-1">activation bundle review required</p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 flex-shrink-0">
+                      <button onClick={() => setEditingId(variant.variant_id)} className="p-1 rounded text-gray-600 hover:text-gray-300 hover:bg-gray-700 transition-colors">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                      </button>
+                      <button onClick={() => deleteVariant(variant.variant_id)} className="p-1 rounded text-gray-600 hover:text-red-400 hover:bg-red-400/10 transition-colors">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-0.5 flex-shrink-0">
-                    <button onClick={() => setEditingId(variant.variant_id)} className="p-1 rounded text-gray-600 hover:text-gray-300 hover:bg-gray-700 transition-colors">
-                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                    </button>
-                    <button onClick={() => deleteVariant(variant.variant_id)} className="p-1 rounded text-gray-600 hover:text-red-400 hover:bg-red-400/10 transition-colors">
-                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            )
+          })}
 
           <button
             onClick={addVariant}
@@ -447,11 +635,109 @@ function CharacterVariantsSection({ character, onUpdate }) {
   )
 }
 
+function CharacterVariantSuggestionsSection({ character, onUpdate, scenes = [] }) {
+  const [expanded, setExpanded] = useState(false)
+  const suggestions = (character.variantSuggestions || []).filter((variant) => variant.reviewStatus !== 'accepted')
+
+  if (suggestions.length === 0) return null
+
+  const promoteSuggestion = (variantId) => {
+    const suggestion = suggestions.find((entry) => entry.variant_id === variantId)
+    if (!suggestion) return
+    const assessment = assessVariantAuthority({
+      variant: suggestion,
+      baseDescription: character.base_styling_core_en || character.styling_description_en || '',
+      scenes,
+      character,
+    })
+    if (!assessment.eligible) return
+
+    const authoritativeVariant = normalizeVariantBundle({
+      ...assessment.normalizedVariant,
+      activationBundleReviewRequired: false,
+    }, suggestion.generatedBy || 'auto')
+
+    onUpdate({
+      ...character,
+      variants: [...(character.variants || []), authoritativeVariant],
+      variantSuggestions: (character.variantSuggestions || []).map((entry) => (
+        entry.variant_id === variantId ? { ...entry, reviewStatus: 'accepted' } : entry
+      )),
+    })
+  }
+
+  return (
+    <div className="border-t border-gray-800">
+      <button
+        onClick={() => setExpanded((prev) => !prev)}
+        className="w-full px-5 py-3 flex items-center justify-between text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800/40 transition-colors"
+      >
+        <span className="flex items-center gap-2">
+          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          Variant Suggestions {suggestions.length > 0 ? `(${suggestions.length})` : ''}
+        </span>
+        <svg className={`w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {expanded && (
+        <div className="px-5 pb-5 space-y-3">
+          <p className="text-xs text-gray-600">
+            Step3 auto-generated variants stay here as review-required suggestions. Resolver does not read these suggestions directly.
+          </p>
+          {suggestions.map((variant) => {
+            const activationReady = hasActivationEvidence(variant)
+            const authorityAssessment = assessVariantAuthority({
+              variant,
+              baseDescription: character.base_styling_core_en || character.styling_description_en || '',
+              scenes,
+              character,
+            })
+            const promoteReady = activationReady && authorityAssessment.eligible
+            return (
+              <div key={variant.variant_id} className="bg-gray-800 border border-gray-700 rounded-xl p-3 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-gray-300 truncate">{variant.variant_name || '(unnamed suggestion)'}</p>
+                  <p className="text-xs text-gray-500 mt-1 leading-relaxed">{variant.description_en || '(no description)'}</p>
+                  <p className="text-[11px] text-gray-600 mt-1">
+                    source={variant.generatedBy || 'auto'} · confidence={Number(variant.generationConfidence ?? 0).toFixed(2)}
+                  </p>
+                  {!activationReady && (
+                    <p className="text-[11px] text-amber-400 mt-1">review required: activationEvidence is missing, so this suggestion cannot become authoritative yet.</p>
+                  )}
+                  {authorityAssessment.reasons.includes('duplicate_base') && (
+                    <p className="text-[11px] text-amber-400 mt-1">review required: this suggestion repeats the canonical base look instead of adding a distinct variant delta.</p>
+                  )}
+                  {authorityAssessment.reasons.includes('no_canonical_scene_match') && (
+                    <p className="text-[11px] text-amber-400 mt-1">review required: activationEvidence does not currently match canonical scene setting/time/continuity metadata.</p>
+                  )}
+                </div>
+                <button
+                  onClick={() => promoteSuggestion(variant.variant_id)}
+                  disabled={!promoteReady}
+                  className={`flex-shrink-0 text-xs px-3 py-1.5 rounded-lg ${promoteReady ? 'bg-brand-600 hover:bg-brand-500 text-white' : 'bg-gray-700 text-gray-500 cursor-not-allowed'}`}
+                >
+                  Promote
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ─── 인물 추가 폼 ─────────────────────────────────────────────────────────────
-function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
+function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescription = '', backgrounds = [] }) {
   const [name, setName]               = useState('')
   const [bioDesc,     setBioDesc]     = useState('')
-  const [stylingDesc, setStylingDesc] = useState('')
+  const [baseStylingCore, setBaseStylingCore] = useState('')
+  const [removableLayers, setRemovableLayers] = useState([])
+  const [generatedVariants, setGeneratedVariants] = useState([])
   const [genStatus, setGenStatus]     = useState('idle') // idle | loading | done | not_found
   const [selectedEmotions, setSelectedEmotions] = useState(['neutral'])
 
@@ -467,7 +753,10 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
     // 대본에서 이름 찾기
     if (!script.includes(trimName)) {
       setGenStatus('not_found')
-      setDesc('')
+      setBioDesc('')
+      setBaseStylingCore('')
+      setRemovableLayers([])
+      setGeneratedVariants([])
       return
     }
 
@@ -476,39 +765,49 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
     const context = script.slice(Math.max(0, idx - 300), idx + 300)
 
     if (!apiKey) {
-      // API 키 없으면 로컬 폴백
-      const fallback = CHAR_DB.find(c => c.keys.some(k => trimName.includes(k)))?.desc
-        ?? `A character named ${trimName}, wearing period-appropriate clothing with a distinctive appearance.`
-      setDesc(fallback)
+      setBioDesc(`A character named ${trimName} in the story.`)
+      setBaseStylingCore('')
+      setRemovableLayers([])
+      setGeneratedVariants([])
       setGenStatus('done')
       return
     }
 
     setGenStatus('loading')
     try {
-      const prompt = buildDescriptionPrompt(trimName, context, data.customStyleDescription || '', data.backgrounds || [])
+      const prompt = buildDescriptionPrompt(trimName, context, customStyleDescription, backgrounds)
       const result = await generateStructuredText({ prompt, apiKey, schema: CHARACTER_DESCRIPTION_SCHEMA, maxOutputTokens: 2048 })
       setBioDesc(result.biometric_description_en?.trim() || '')
-      setStylingDesc(result.styling_description_en?.trim() || '')
+      setBaseStylingCore(result.base_styling_core_en?.trim() || result.styling_description_en?.trim() || '')
+      setRemovableLayers(Array.isArray(result.removable_layers) ? result.removable_layers : [])
+      setGeneratedVariants(filterVariantSuggestions(
+        result.base_styling_core_en?.trim() || result.styling_description_en?.trim() || '',
+        Array.isArray(result.generated_variants) ? result.generated_variants : []
+      ))
       setGenStatus('done')
     } catch (e) {
       setBioDesc(`A character named ${trimName} in the story.`)
-      setStylingDesc('')
+      setBaseStylingCore('')
+      setRemovableLayers([])
+      setGeneratedVariants([])
       setGenStatus('done')
     }
   }
 
   const handleAdd = () => {
     if (!name.trim()) return
-    onAdd({
+    onAdd(buildCharacterRecord({
       id: `char_${Date.now()}`,
       name: name.trim(),
-      biometric_description_en: bioDesc     || `A character named ${name.trim()} in the story.`,
-      styling_description_en:   stylingDesc || '',
+      biometric_description_en: bioDesc || `A character named ${name.trim()} in the story.`,
+      base_styling_core_en: baseStylingCore || '',
+      styling_description_en: baseStylingCore || '',
+      removable_layers: removableLayers,
+      authoritative_variants: [],
+      generated_variants: generatedVariants,
       emotions: selectedEmotions,
       combinedSheet: null,
-      variants: [],
-    })
+    }))
   }
 
   return (
@@ -550,19 +849,25 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
           )}
         </div>
 
-        {/* 영문 설명 */}
+        {/* Canonical base styling */}
         <div>
           <label className="text-xs text-gray-500 mb-1.5 block">
-            영문 설명
+            Canonical Base Styling
             {genStatus === 'done' && <span className="ml-2 text-brand-400">· AI 생성 완료</span>}
           </label>
           <textarea
-            value={desc}
-            onChange={e => setDesc(e.target.value)}
-            placeholder="AI가 대본을 분석하여 자동 생성하거나 직접 입력하세요..."
+            value={baseStylingCore}
+            onChange={e => setBaseStylingCore(e.target.value)}
+            placeholder="Neutral, persistent default styling only"
             rows={3}
             className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2.5 text-xs text-gray-300 placeholder-gray-600 focus:outline-none focus:border-brand-500 transition-colors resize-none"
           />
+          {removableLayers.length > 0 && (
+            <p className="mt-2 text-[11px] text-gray-500">removable layers: {removableLayers.map((layer) => layer.description_en).join(' / ')}</p>
+          )}
+          {generatedVariants.length > 0 && (
+            <p className="mt-1 text-[11px] text-brand-400">variant suggestions: {generatedVariants.length}</p>
+          )}
         </div>
 
         {/* 감정 선택 */}
@@ -877,13 +1182,17 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const prompt = buildScriptAnalysisPrompt(data.script || '', data.customStyleDescription || '')
       const parsed = await generateStructuredText({ prompt, apiKey, schema: SCRIPT_ANALYSIS_SCHEMA, maxOutputTokens: 8192 })
       let chars = (parsed.characters || []).map((c, i) => ({
-        id: `char_${i}`,
-        name: c.name,
-        biometric_description_en: c.biometric_description_en || '',
-        styling_description_en:   c.styling_description_en   || '',
-        emotions: [...new Set(['neutral', ...(c.emotions_detected || []).filter(e => VALID_EMOTIONS.includes(e))])],
-        combinedSheet: null,
-        variants: [],
+        ...buildCharacterRecord({
+          id: `char_${i}`,
+          name: c.name,
+          biometric_description_en: c.biometric_description_en || '',
+          base_styling_core_en: c.base_styling_core_en || c.styling_description_en || '',
+          styling_description_en: c.styling_description_en || c.base_styling_core_en || '',
+          removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
+          generated_variants: Array.isArray(c.generated_variants) ? c.generated_variants : [],
+          emotions: [...new Set(['neutral', ...(c.emotions_detected || []).filter(e => VALID_EMOTIONS.includes(e))])],
+          combinedSheet: null,
+        }),
       }))
       // biometric이 모호한 캐릭터만 재생성 (styling은 비어있어도 허용)
       const genericChars = chars.filter((char) => isGenericCharacterDescription(char.biometric_description_en))
@@ -894,7 +1203,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             const refined = await generateStructuredText({ prompt: refinedPrompt, apiKey, schema: CHARACTER_DESCRIPTION_SCHEMA, maxOutputTokens: 2048 })
             return [char.id, {
               biometric_description_en: refined.biometric_description_en?.trim() || char.biometric_description_en,
-              styling_description_en:   refined.styling_description_en?.trim()   || char.styling_description_en,
+              base_styling_core_en: refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || char.base_styling_core_en || char.styling_description_en,
+              styling_description_en: refined.styling_description_en?.trim() || refined.base_styling_core_en?.trim() || char.styling_description_en,
+              removable_layers: Array.isArray(refined.removable_layers) ? refined.removable_layers : char.removable_layers,
+              variantSuggestions: Array.isArray(refined.generated_variants)
+                ? filterVariantSuggestions(
+                    refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || char.base_styling_core_en || char.styling_description_en || '',
+                    refined.generated_variants
+                  )
+                : char.variantSuggestions,
+              baseStyleReviewRequired: false,
             }]
           } catch {
             return [char.id, null]
@@ -1071,10 +1389,18 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               customStyleDescription={data.customStyleDescription || ''}
               customPalette={data.customPalette || []}
               backgrounds={data.backgrounds || []}
+              scenes={data.scenes || []}
             />
           ))}
           {showAddChar && (
-            <AddCharacterForm script={data.script || ''} apiKey={apiKey} onAdd={addChar} onCancel={() => setShowAddChar(false)} />
+            <AddCharacterForm
+              script={data.script || ''}
+              apiKey={apiKey}
+              customStyleDescription={data.customStyleDescription || ''}
+              backgrounds={data.backgrounds || []}
+              onAdd={addChar}
+              onCancel={() => setShowAddChar(false)}
+            />
           )}
           {characters.length === 0 && !showAddChar && (
             <div className="text-center py-10 text-gray-600 text-sm border border-dashed border-gray-800 rounded-2xl">
