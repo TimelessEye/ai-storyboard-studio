@@ -7,6 +7,7 @@ function normalizeToken(value) {
 }
 
 const TIME_OF_DAY_ALIASES = Object.freeze({
+  daybreak: 'dawn',
   sunrise: 'dawn',
   dawn: 'dawn',
   early_morning: 'early_morning',
@@ -80,6 +81,17 @@ const STYLE_STOP_WORDS = new Set([
   'with',
 ])
 
+const WARDROBE_LAYER_CATEGORY_TOKENS = new Set([
+  'outerwear',
+  'wardrobe',
+  'layer',
+  'costume',
+])
+
+const WARDROBE_ITEM_HINT_RE = /\b(cardigan|coat|jacket|scarf|apron|hat|gloves|hoodie|sweater|robe|boots|sandals|shoes)\b/i
+const EXPLICIT_WARDROBE_TRANSITION_RE = /\b(put(?:s|ting)? on|slip(?:s|ped|ping)? on|throw(?:s|ing)? on|pull(?:s|ing)? on|wear(?:s|ing)? for the first time|remove(?:s|d|ing)?|take(?:s|n)? off|dress(?:es|ed)? in)\b|걸친다|걸쳤다|걸치고|입는다|입었다|벗는다|벗었다|벗고/i
+const CARRY_FORWARD_WARDROBE_RE = /\b(continues? to wear|still wears?|keeps wearing|remains in|maintains?|wears? her existing|worn in subsequent scenes)\b|계속|계속해서|여전히|유지|이후 장면|다음 장면/i
+
 function tokenizeStyleDescription(value) {
   return new Set(
     normalizeText(value)
@@ -89,6 +101,10 @@ function tokenizeStyleDescription(value) {
       .map((token) => token.trim())
       .filter((token) => token && !STYLE_STOP_WORDS.has(token))
   )
+}
+
+function tokenizeWardrobeDescription(value) {
+  return Array.from(tokenizeStyleDescription(value)).filter((token) => token.length >= 3)
 }
 
 export function normalizeLocationId(value) {
@@ -103,6 +119,15 @@ export function normalizeTimeOfDayId(value) {
 export function normalizeContinuityModeId(value) {
   const token = normalizeToken(value)
   return CONTINUITY_MODE_ALIASES[token] || token
+}
+
+export function getCharacterDefaultOutfitState(character = {}) {
+  return normalizeText(character?.default_outfit_state_en || character?.defaultOutfitState || '')
+}
+
+export function getCharacterAppearanceBaseline(character = {}, fallbackBaseDescription = '') {
+  return getCharacterDefaultOutfitState(character)
+    || normalizeText(character?.base_styling_core_en || character?.styling_description_en || fallbackBaseDescription || '')
 }
 
 export function normalizeVariantActivationEvidence(value = {}) {
@@ -201,6 +226,83 @@ function sceneCharactersInclude(scene, character) {
   return sceneCharacters.some((entry) => characterIds.includes(normalizeText(entry)))
 }
 
+export function buildWardrobeAuthorityCandidate(variant, character) {
+  const layers = Array.isArray(character?.removable_layers) ? character.removable_layers : []
+  const variantTokens = tokenizeWardrobeDescription(variant?.description_en || '')
+  if (variantTokens.length === 0) return null
+
+  const matchedLayer = layers.find((layer) => {
+    const category = normalizeText(layer?.category).toLowerCase()
+    const layerTokens = tokenizeWardrobeDescription(layer?.description_en || layer?.layer_id || '')
+    const overlaps = layerTokens.filter((token) => variantTokens.includes(token))
+    return overlaps.length > 0 && (WARDROBE_LAYER_CATEGORY_TOKENS.has(category) || WARDROBE_ITEM_HINT_RE.test(layer?.description_en || ''))
+  })
+
+  if (!matchedLayer) return null
+
+  const layerTokens = tokenizeWardrobeDescription(matchedLayer?.description_en || matchedLayer?.layer_id || '')
+  if (layerTokens.length === 0) return null
+
+  return {
+    layer: matchedLayer,
+    tokens: layerTokens,
+    explicitKeywords: Array.isArray(variant?.activationEvidence?.keywords)
+      ? variant.activationEvidence.keywords.map((entry) => normalizeText(entry).toLowerCase()).filter(Boolean)
+      : [],
+  }
+}
+
+function sceneTextBundle(scene) {
+  return [
+    normalizeText(scene?.text),
+    normalizeText(scene?.wardrobeContinuity),
+  ].filter(Boolean).join('\n').toLowerCase()
+}
+
+function sceneShowsExplicitWardrobeTransition(scene, character, candidate) {
+  if (!sceneCharactersInclude(scene, character)) return false
+  const text = normalizeText(scene?.text).toLowerCase()
+  if (!text) return false
+  const mentionsLayer = candidate.tokens.some((token) => text.includes(token))
+  const matchesKeyword = candidate.explicitKeywords.some((keyword) => text.includes(keyword))
+  if (!mentionsLayer && !matchesKeyword) return false
+  return EXPLICIT_WARDROBE_TRANSITION_RE.test(text)
+}
+
+function sceneShowsWardrobeCarry(scene, character, candidate) {
+  if (!sceneCharactersInclude(scene, character)) return false
+  const text = sceneTextBundle(scene)
+  if (!text) return false
+  const mentionsLayer = candidate.tokens.some((token) => text.includes(token))
+  if (!mentionsLayer) return false
+  return CARRY_FORWARD_WARDROBE_RE.test(text)
+}
+
+function hasExplicitTransitionCarryAuthorityMatch(variant, scenes, character) {
+  const candidate = buildWardrobeAuthorityCandidate(variant, character)
+  if (!candidate) return false
+
+  const relevantScenes = Array.isArray(scenes)
+    ? scenes.filter((scene) => sceneCharactersInclude(scene, character))
+    : []
+
+  const explicitSceneIndex = relevantScenes.findIndex((scene) => (
+    sceneShowsExplicitWardrobeTransition(scene, character, candidate)
+  ))
+
+  if (explicitSceneIndex === -1) return false
+
+  const laterScenes = relevantScenes.slice(explicitSceneIndex + 1)
+  if (laterScenes.length === 0) return false
+
+  return laterScenes.some((scene) => sceneShowsWardrobeCarry(scene, character, candidate))
+}
+
+export function matchesExplicitTransitionCarryAuthority(variant, scenes = [], character = null) {
+  const normalizedVariant = buildNormalizedVariantBundle(variant, variant?.generatedBy || 'user')
+  return hasExplicitTransitionCarryAuthorityMatch(normalizedVariant, scenes, character)
+}
+
 export function matchesActivationLocationValue(sceneSetting, candidate) {
   const sceneLocationId = normalizeLocationId(sceneSetting)
   const candidateLocationId = normalizeLocationId(candidate)
@@ -286,8 +388,9 @@ export function assessVariantAuthority({
 }) {
   const normalizedVariant = buildNormalizedVariantBundle(variant, variant?.generatedBy || 'user')
   const reasons = []
+  const baselineDescription = getCharacterAppearanceBaseline(character, baseDescription)
 
-  if (!variantLooksDistinctFromBase(baseDescription, normalizedVariant.description_en || '')) {
+  if (!variantLooksDistinctFromBase(baselineDescription, normalizedVariant.description_en || '')) {
     reasons.push('duplicate_base')
   }
 
@@ -298,9 +401,19 @@ export function assessVariantAuthority({
   const relevantScenes = Array.isArray(scenes)
     ? scenes.filter((scene) => sceneCharactersInclude(scene, character))
     : []
-  const sceneAuthorityMatch = relevantScenes.length > 0
+  const hardAuthorityMatch = relevantScenes.length > 0
     ? relevantScenes.some((scene) => variantMatchesCanonicalScene(normalizedVariant, scene, character))
     : null
+  const transitionCarryAuthorityMatch = (
+    !reasons.includes('duplicate_base')
+    && hasActivationEvidence(normalizedVariant)
+    && relevantScenes.length > 0
+  )
+    ? hasExplicitTransitionCarryAuthorityMatch(normalizedVariant, relevantScenes, character)
+    : false
+  const sceneAuthorityMatch = hardAuthorityMatch === null
+    ? (transitionCarryAuthorityMatch ? true : null)
+    : (hardAuthorityMatch || transitionCarryAuthorityMatch)
 
   if (relevantScenes.length > 0 && sceneAuthorityMatch === false) {
     reasons.push('no_canonical_scene_match')

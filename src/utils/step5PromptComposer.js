@@ -2,6 +2,8 @@
 import { STYLE_PROMPTS_FULL } from './gemini.js'
 import { formatValidationIssues } from './renderValidation.js'
 import {
+  buildSceneAuthoritySignature,
+  getHistoricalPromptSnapshot,
   getPromptRelevantPropEntries,
   getPropFaceEntries as getResolvedPropFaceEntries,
   getPropVisualContentEntries as getResolvedPropVisualContentEntries,
@@ -9,6 +11,7 @@ import {
   getCharacterReferenceCandidates,
   isSceneLocalOnlyPropState,
   pickNeutralCharacterReference,
+  resolveSanitizedVisualPromptSeed,
 } from './renderState.js'
 import {
   buildEffectivePromptContext,
@@ -458,11 +461,12 @@ function weaveInteractionSentence(item) {
 export function buildFinalImagePrompt(scene) {
   const cd = scene.camera_directive
   const pi = Array.isArray(scene.physical_interactions) ? scene.physical_interactions : []
+  const promptSeed = resolveSanitizedVisualPromptSeed(scene, scene?.render_state).seed
 
   // Legacy-safe fallback when the scene has no structured camera data yet.
   if (!cd) {
-    return scene.visualPromptSeed
-      ? `Scene Description: ${scene.visualPromptSeed}`
+    return promptSeed
+      ? `Scene Description: ${promptSeed}`
       : null
   }
 
@@ -483,8 +487,8 @@ export function buildFinalImagePrompt(scene) {
     : null
 
   // Keep the seed as neutral scene context.
-  const seedBlock = scene.visualPromptSeed
-    ? `Scene context: ${scene.visualPromptSeed}`
+  const seedBlock = promptSeed
+    ? `Scene context: ${promptSeed}`
     : null
 
   // Join only the blocks that exist.
@@ -794,9 +798,13 @@ export function buildSceneRenderPackage(scene, projectData, context = {}, mode =
 
   const { style, ratio } = projectData
   const promptContext = buildEffectivePromptContext(scene, context.previousScene || null)
+  const sanitizedSeedData = resolveSanitizedVisualPromptSeed(scene, scene?.render_state)
+  const authoritySignature = scene?.render_state?.derivedCaches?.authoritySignature || buildSceneAuthoritySignature(scene)
+  const historicalPromptSnapshot = getHistoricalPromptSnapshot(scene)
   const promptScene = {
     ...scene,
     ...promptContext.values,
+    visualPromptSeed: sanitizedSeedData.seed || '',
   }
   const locations = getAllLocations(projectData)
   const dir = autoAssignDirection(promptScene)
@@ -861,6 +869,8 @@ export function buildSceneRenderPackage(scene, projectData, context = {}, mode =
   return {
     basePrompt,
     apiPrompt,
+    authoritySignature,
+    historicalPromptSnapshot,
     promptContext,
     characterBlock: replacementCharacterBlock,
     propBlocks: {
@@ -1003,6 +1013,7 @@ export function validateProjectData(projectData) {
     // Fall back to description when biometric text is missing.
     biometric_description_en: c.biometric_description_en || c.description || '',
     base_styling_core_en: c.base_styling_core_en || c.styling_description_en || '',
+    default_outfit_state_en: c.default_outfit_state_en || '',
     styling_description_en: c.styling_description_en || c.base_styling_core_en || '',
     removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
     aliases: normalizeAliases(c.aliases),
@@ -1051,6 +1062,9 @@ export function validateProjectData(projectData) {
       ? Number(s.contextRefreshAttemptCount)
       : 0,
     lastRefreshStatus: normalizeRefreshStatus(s.lastRefreshStatus, 'ok'),
+    historicalPromptSnapshot: (s.historicalPromptSnapshot && typeof s.historicalPromptSnapshot === 'object')
+      ? s.historicalPromptSnapshot
+      : undefined,
   }))
 
   return { ...projectData, schema_version: '1.9.0', characters, props, scenes }

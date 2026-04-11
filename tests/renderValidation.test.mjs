@@ -369,6 +369,471 @@ test('variant authority gate rejects duplicate-base variant and keeps distinct s
   assert.equal(distinctAssessment.eligible, true)
 })
 
+test('daybreak activation evidence canonically matches dawn scene metadata', () => {
+  const assessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_cardigan_daybreak',
+      description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+      activationEvidence: {
+        locationIds: ['quiet_room'],
+        timeOfDay: ['daybreak'],
+      },
+    },
+    baseDescription: 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.',
+    scenes: [createScene({
+      id: 'scene_daybreak',
+      text: 'Ella stands by the window before heading out.',
+      characters: ['Ella'],
+      setting: 'Quiet Room',
+      timeOfDay: 'dawn',
+    })],
+    character: { id: 'char_0', name: 'Ella' },
+  })
+
+  assert.equal(assessment.sceneAuthorityMatch, true)
+  assert.equal(assessment.eligible, true)
+})
+
+test('explicit wardrobe transition plus subsequent carry can satisfy variant authority gate for removable layer states', () => {
+  const assessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_cardigan_transition',
+      description_en: 'Ella wears a light pink cardigan over her sleeveless cream dress.',
+      activationEvidence: {
+        locationIds: ['wrong_place'],
+        timeOfDay: ['daybreak'],
+        keywords: ['카디건을 집어 들어 급히 걸친다'],
+      },
+    },
+    baseDescription: 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.',
+    scenes: [
+      createScene({
+        id: 'scene_transition',
+        text: '엘라는 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다.',
+        characters: ['Ella'],
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+      }),
+      createScene({
+        id: 'scene_carry',
+        text: 'Ella hurries outside toward the dock.',
+        wardrobeContinuity: 'Ella continues to wear the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Dock Path',
+        timeOfDay: 'morning',
+      }),
+    ],
+    character: {
+      id: 'char_0',
+      name: 'Ella',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+    },
+  })
+
+  assert.equal(assessment.sceneAuthorityMatch, true)
+  assert.equal(assessment.eligible, true)
+})
+
+test('explicit wardrobe transition without subsequent carry remains ineligible', () => {
+  const assessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_cardigan_oneoff',
+      description_en: 'Ella wears a light pink cardigan over her sleeveless cream dress.',
+      activationEvidence: {
+        locationIds: ['wrong_place'],
+        keywords: ['카디건을 집어 들어 급히 걸친다'],
+      },
+    },
+    baseDescription: 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.',
+    scenes: [createScene({
+      id: 'scene_transition_only',
+      text: '엘라는 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다.',
+      characters: ['Ella'],
+      setting: 'Quiet Room',
+      timeOfDay: 'dawn',
+    })],
+    character: {
+      id: 'char_0',
+      name: 'Ella',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+    },
+  })
+
+  assert.equal(assessment.sceneAuthorityMatch, false)
+  assert.equal(assessment.eligible, false)
+  assert.ok(assessment.reasons.includes('no_canonical_scene_match'))
+})
+
+test('carry wording without explicit wardrobe transition remains ineligible', () => {
+  const assessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_cardigan_carry_only',
+      description_en: 'Ella wears a light pink cardigan over her sleeveless cream dress.',
+      activationEvidence: {
+        locationIds: ['wrong_place'],
+      },
+    },
+    baseDescription: 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.',
+    scenes: [
+      createScene({
+        id: 'scene_carry_1',
+        text: 'Ella hurries outside toward the dock.',
+        wardrobeContinuity: 'Ella continues to wear the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Dock Path',
+        timeOfDay: 'morning',
+      }),
+      createScene({
+        id: 'scene_carry_2',
+        text: 'Ella stops at the pier.',
+        wardrobeContinuity: 'Ella still wears the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Pier',
+        timeOfDay: 'morning',
+      }),
+    ],
+    character: {
+      id: 'char_0',
+      name: 'Ella',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+    },
+  })
+
+  assert.equal(assessment.sceneAuthorityMatch, false)
+  assert.equal(assessment.eligible, false)
+  assert.ok(assessment.reasons.includes('no_canonical_scene_match'))
+})
+
+test('duplicate-base removable-layer variant stays ineligible even with explicit transition and carry', () => {
+  const assessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'ella_duplicate_base',
+      description_en: 'Ella is dressed in a simple light sleeveless dress.',
+      activationEvidence: {
+        locationIds: ['wrong_place'],
+        keywords: ['카디건을 집어 들어 급히 걸친다'],
+      },
+    },
+    baseDescription: 'Ella is dressed in a simple light sleeveless dress.',
+    scenes: [
+      createScene({
+        id: 'scene_transition',
+        text: '엘라는 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다.',
+        characters: ['Ella'],
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+      }),
+      createScene({
+        id: 'scene_carry',
+        wardrobeContinuity: 'Ella continues to wear the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Dock Path',
+        timeOfDay: 'morning',
+      }),
+    ],
+    character: {
+      id: 'char_0',
+      name: 'Ella',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+    },
+  })
+
+  assert.equal(assessment.eligible, false)
+  assert.ok(assessment.reasons.includes('duplicate_base'))
+})
+
+test('sister coat does not promote from carry wording without an explicit wardrobe transition', () => {
+  const assessment = assessVariantAuthority({
+    variant: {
+      variant_id: 'sister_coat_variant',
+      description_en: 'Sella wears a long dark navy wool coat over her forest green dress.',
+      activationEvidence: {
+        locationIds: ['wrong_place'],
+      },
+    },
+    baseDescription: 'Sella wears an elegant long-sleeved midi-length dress in deep forest green.',
+    scenes: [
+      createScene({
+        id: 'scene_boat_1',
+        text: 'A woman stands on the boat.',
+        wardrobeContinuity: 'Her sister remains in her coat on the boat.',
+        characters: ['Sella'],
+        setting: 'Dock',
+        timeOfDay: 'morning',
+      }),
+      createScene({
+        id: 'scene_boat_2',
+        text: 'The boat draws closer.',
+        wardrobeContinuity: 'Her sister is still wearing her coat.',
+        characters: ['Sella'],
+        setting: 'Dock',
+        timeOfDay: 'morning',
+      }),
+    ],
+    character: {
+      id: 'char_sister',
+      name: 'Sella',
+      removable_layers: [{
+        layer_id: 'sister_coat',
+        description_en: 'A long dark navy wool coat.',
+        category: 'outerwear',
+      }],
+    },
+  })
+
+  assert.equal(assessment.sceneAuthorityMatch, false)
+  assert.equal(assessment.eligible, false)
+  assert.ok(assessment.reasons.includes('no_canonical_scene_match'))
+})
+
+test('activation-ready wardrobe variant carries forward after explicit on until explicit off', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Ella wears a simple sleeveless cream dress with shoulder-length dark hair.',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+      variants: [{
+        variant_id: 'ella_cardigan_variant',
+        description_en: 'Ella wears a light pink cardigan over her sleeveless cream dress.',
+        activationEvidence: {
+          locationIds: ['quiet_room'],
+          timeOfDay: ['daybreak'],
+          keywords: ['puts on a pink cardigan'],
+          continuityModes: ['worn_after_event'],
+        },
+      }],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella wakes up in her cream dress and has not yet put on the cardigan.',
+        wardrobeContinuity: 'Ella is still without the cardigan.',
+        characters: ['Ella'],
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella grabs the pink cardigan and puts on a pink cardigan before leaving the room.',
+        wardrobeContinuity: 'Ella puts on the cardigan here and will wear it in later scenes.',
+        characters: ['Ella'],
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+      }),
+      createScene({
+        id: 'scene_3',
+        text: 'Ella hurries outside toward the dock.',
+        wardrobeContinuity: 'Ella continues to wear the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Village Path',
+        timeOfDay: 'morning',
+      }),
+      createScene({
+        id: 'scene_4',
+        text: 'Ella reaches the pier and still wears the light pink cardigan.',
+        wardrobeContinuity: 'Ella remains in the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Pier',
+        timeOfDay: 'day',
+      }),
+      createScene({
+        id: 'scene_5',
+        text: 'Inside the cabin, Ella removes the pink cardigan and folds it over her arm.',
+        characters: ['Ella'],
+        setting: 'Boat Cabin',
+        timeOfDay: 'day',
+      }),
+      createScene({
+        id: 'scene_6',
+        text: 'Ella waits in her cream dress by the window.',
+        wardrobeContinuity: 'Ella now wears only the cream dress.',
+        characters: ['Ella'],
+        setting: 'Boat Cabin',
+        timeOfDay: 'evening',
+      }),
+    ],
+  }))
+
+  const state1 = scenes[0].render_state.characters.char_ella
+  const state2 = scenes[1].render_state.characters.char_ella
+  const state3 = scenes[2].render_state.characters.char_ella
+  const state4 = scenes[3].render_state.characters.char_ella
+  const state5 = scenes[4].render_state.characters.char_ella
+  const state6 = scenes[5].render_state.characters.char_ella
+
+  assert.equal(state1.activeVariantId, null)
+  assert.equal(state1.variantResolverReason, 'base')
+  assert.equal(state2.activeVariantId, 'ella_cardigan_variant')
+  assert.equal(state2.variantResolverReason, 'hard-match')
+  assert.equal(state3.activeVariantId, 'ella_cardigan_variant')
+  assert.equal(state3.variantResolverReason, 'wardrobe-carry-forward')
+  assert.equal(state4.activeVariantId, 'ella_cardigan_variant')
+  assert.equal(state4.variantResolverReason, 'wardrobe-carry-forward')
+  assert.equal(state5.activeVariantId, null)
+  assert.equal(state5.variantResolverReason, 'base')
+  assert.equal(state6.activeVariantId, null)
+  assert.equal(state6.variantResolverReason, 'base')
+})
+
+test('carry-only wardrobe wording does not auto-activate authoritative wardrobe state', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Ella wears a simple sleeveless cream dress.',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+      variants: [{
+        variant_id: 'ella_cardigan_variant',
+        description_en: 'Ella wears a light pink cardigan over her sleeveless cream dress.',
+        activationEvidence: {
+          locationIds: ['quiet_room'],
+          timeOfDay: ['daybreak'],
+          keywords: ['puts on a pink cardigan'],
+          continuityModes: ['worn_after_event'],
+        },
+      }],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella walks toward the dock.',
+        wardrobeContinuity: 'Ella continues to wear the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Village Path',
+        timeOfDay: 'morning',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella reaches the pier.',
+        wardrobeContinuity: 'Ella still wears the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Pier',
+        timeOfDay: 'day',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.characters.char_ella.activeVariantId, null)
+  assert.equal(scenes[0].render_state.characters.char_ella.variantResolverReason, 'base')
+  assert.equal(scenes[1].render_state.characters.char_ella.activeVariantId, null)
+  assert.equal(scenes[1].render_state.characters.char_ella.variantResolverReason, 'base')
+})
+
+test('duplicate-base removable-layer variant does not auto-activate or carry in render state', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Ella wears a simple sleeveless cream dress.',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink open-front knit cardigan.',
+        category: 'outerwear',
+      }],
+      variants: [{
+        variant_id: 'ella_duplicate_variant',
+        description_en: 'Ella wears a simple sleeveless cream dress.',
+        activationEvidence: {
+          locationIds: ['quiet_room'],
+          timeOfDay: ['daybreak'],
+          keywords: ['puts on a pink cardigan'],
+          continuityModes: ['worn_after_event'],
+        },
+      }],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'Ella grabs the pink cardigan and puts on a pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Quiet Room',
+        timeOfDay: 'dawn',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'Ella hurries outside.',
+        wardrobeContinuity: 'Ella continues to wear the light pink cardigan.',
+        characters: ['Ella'],
+        setting: 'Village Path',
+        timeOfDay: 'morning',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.characters.char_ella.activeVariantId, null)
+  assert.equal(scenes[1].render_state.characters.char_ella.activeVariantId, null)
+})
+
+test('sister coat carry-only wording does not activate or carry a wardrobe variant in render state', () => {
+  const scenes = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_sister',
+      name: 'Sella',
+      base_styling_core_en: 'Sella wears a long-sleeved forest green dress.',
+      removable_layers: [{
+        layer_id: 'sister_coat',
+        description_en: 'A long dark navy wool coat.',
+        category: 'outerwear',
+      }],
+      variants: [{
+        variant_id: 'sister_coat_variant',
+        description_en: 'Sella wears a long dark navy wool coat over her forest green dress.',
+        activationEvidence: {
+          locationIds: ['dock'],
+          timeOfDay: ['morning'],
+          continuityModes: ['worn_after_event'],
+        },
+      }],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        text: 'A woman stands on the boat.',
+        wardrobeContinuity: 'Her sister remains in her coat on the boat.',
+        characters: ['Sella'],
+        setting: 'Dock',
+        timeOfDay: 'morning',
+      }),
+      createScene({
+        id: 'scene_2',
+        text: 'The boat draws closer.',
+        wardrobeContinuity: 'Her sister is still wearing her coat.',
+        characters: ['Sella'],
+        setting: 'Dock',
+        timeOfDay: 'morning',
+      }),
+    ],
+  }))
+
+  assert.equal(scenes[0].render_state.characters.char_sister.activeVariantId, null)
+  assert.equal(scenes[1].render_state.characters.char_sister.activeVariantId, null)
+})
+
 test('canonical scene vocabulary normalization activates matching variant across dawn and early_morning scenes', () => {
   const scenes = recomputeScenes(createProject({
     characters: [{
@@ -1607,6 +2072,187 @@ test('visual prompt seed fallback emits a warning only', () => {
   const issue = findIssue(scene, 'prompt.seed.fallback_used')
   assert.ok(issue)
   assert.equal(issue.severity, 'warning')
+})
+
+test('explicit current-scene wardrobe action survives prompt seed scrubbing', () => {
+  const project = createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Simple cream dress.',
+    }],
+    scenes: [createScene({
+      text: 'Ella grabs the pink cardigan and quickly puts it on before leaving the room.',
+      characters: ['Ella'],
+      setting: 'Quiet Room',
+      timeOfDay: 'morning',
+      shotRefinement: 'medium shot',
+      visualPromptSeed: 'Ella grabs the pink cardigan and quickly puts it on over her cream dress before heading out. Morning light fills the quiet room.',
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  assert.match(scene.visualPromptSeed, /cardigan/i)
+  assert.equal(findIssue(scene, 'prompt.appearance.parity_mismatch'), null)
+})
+
+test('continuity-only wardrobe wording is scrubbed from prompt seed and kept internal', () => {
+  const project = createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Simple cream dress.',
+    }],
+    scenes: [createScene({
+      text: 'Ella hurries outside toward the dock.',
+      characters: ['Ella'],
+      setting: 'Village Path',
+      timeOfDay: 'morning',
+      shotRefinement: 'tracking shot',
+      visualPromptSeed: 'Ella, wearing a soft pink cardigan over her cream dress, hurries outside toward the dock. The morning air feels cold.',
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const issue = findIssue(scene, 'prompt.appearance.parity_mismatch')
+  assert.ok(issue)
+  assert.doesNotMatch(scene.visualPromptSeed, /cardigan/i)
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'prompt.appearance.parity_mismatch'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'prompt.appearance.parity_mismatch'))
+
+  const renderPackage = buildSceneRenderPackage(scene, createProject({ characters: project.characters, scenes: [scene] }))
+  assert.doesNotMatch(renderPackage.basePrompt, /cardigan/i)
+})
+
+test('default outfit state becomes the authoritative baseline before variants', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Shoulder-length soft waves and a simple cream dress.',
+      default_outfit_state_en: 'A simple cream dress worn with a light pink cardigan as her recurring default outfit state.',
+      variants: [],
+    }],
+    scenes: [createScene({
+      text: 'Ella waits by the doorway.',
+      characters: ['Ella'],
+      setting: 'Quiet Room',
+      timeOfDay: 'morning',
+      visualPromptSeed: 'Ella waits by the doorway in the quiet room.',
+    })],
+  }))
+
+  const state = scene.render_state.characters.char_ella
+  assert.match(state.baseAppearanceInit, /cardigan/i)
+  assert.match(state.resolvedAppearanceState, /cardigan/i)
+  assert.equal(state.activeVariantId, null)
+  assert.equal(state.variantResolverReason, 'base')
+})
+
+test('historical prompt snapshot can go stale without overriding the current authoritative prompt', () => {
+  const project = createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Simple cream dress.',
+      variants: [],
+    }],
+    scenes: [createScene({
+      id: 'scene_snapshot',
+      text: 'Ella waits at the dock.',
+      characters: ['Ella'],
+      setting: 'Dock',
+      timeOfDay: 'morning',
+      visualPromptSeed: 'Ella waits at the dock in a simple cream dress.',
+      prompt: 'Scene Description: Ella wears a pink cardigan while waiting at the dock.',
+      generatedImage: 'data:image/png;base64,AAAA',
+      historicalPromptSnapshot: {
+        prompt: 'Scene Description: Ella wears a pink cardigan while waiting at the dock.',
+        authoritySignature: 'legacy_signature',
+        promptSource: 'current_authority',
+        imageMode: 'full',
+      },
+    })],
+  })
+
+  const [scene] = recomputeScenes(project)
+  const issue = findIssue(scene, 'scene.persistence.snapshot_stale')
+  assert.ok(issue)
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'scene.persistence.snapshot_stale'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'scene.persistence.snapshot_stale'))
+
+  const renderPackage = buildSceneRenderPackage(scene, createProject({ characters: project.characters, scenes: [scene] }))
+  assert.ok(renderPackage.historicalPromptSnapshot)
+  assert.match(renderPackage.historicalPromptSnapshot.prompt, /cardigan/i)
+  assert.doesNotMatch(renderPackage.apiPrompt, /cardigan/i)
+})
+
+test('legacy stored prompt/image snapshot stays internal when authority signature is missing', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: 'Simple cream dress.',
+      variants: [],
+    }],
+    scenes: [createScene({
+      id: 'scene_legacy_snapshot',
+      text: 'Ella waits at the dock.',
+      characters: ['Ella'],
+      setting: 'Dock',
+      timeOfDay: 'morning',
+      visualPromptSeed: 'Ella waits at the dock in a simple cream dress.',
+      prompt: 'Scene Description: Ella wears a pink cardigan while waiting at the dock.',
+      generatedImage: 'data:image/png;base64,AAAA',
+    })],
+  }))
+
+  const issue = findIssue(scene, 'scene.persistence.snapshot_untracked')
+  assert.ok(issue)
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'scene.persistence.snapshot_untracked'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'scene.persistence.snapshot_untracked'))
+})
+
+test('sister coat scene wording is classified as wardrobe authority mismatch without creating coat drift state', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_sister',
+      name: 'Sella',
+      base_styling_core_en: 'An elegant, long-sleeved midi-length dress in deep forest green.',
+      removable_layers: [{
+        layer_id: 'coat_layer',
+        description_en: 'A long dark navy wool coat.',
+        category: 'outerwear',
+        evidenceScenes: ['scene_boat'],
+      }],
+      variants: [],
+    }],
+    scenes: [createScene({
+      id: 'scene_boat',
+      text: 'A woman in a coat stands on the boat.',
+      wardrobeContinuity: 'Her sister remains in her coat on the boat.',
+      characters: ['Sella'],
+      setting: 'Dock',
+      timeOfDay: 'morning',
+      visualPromptSeed: 'A small boat approaches the dock.',
+      prompt: 'Scene Description: A woman in a coat stands on the boat.',
+    })],
+  }))
+
+  const issue = findIssue(scene, 'character.wardrobe.authority_mismatch')
+  assert.ok(issue)
+  assert.equal(scene.render_state.characters.char_sister.activeVariantId, null)
+  assert.doesNotMatch(scene.render_state.characters.char_sister.resolvedAppearanceState, /coat/i)
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'character.wardrobe.authority_mismatch'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'character.wardrobe.authority_mismatch'))
 })
 
 test('clean Korean scene text does not trigger encoding validation', () => {

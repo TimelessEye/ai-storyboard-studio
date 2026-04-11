@@ -34,6 +34,8 @@ const CONTENT_REVEAL_RE = /\b(read(?:ing|s)?|look(?:ing|s)? at|glance(?:s|d|ing)
 const WARDROBE_SPECIFICITY_RE = /\b(cardigan|dress|one[- ]piece|skirt|pants|trousers|jeans|coat|jacket|shirt|blouse|hoodie|sweater|uniform|robe|apron|boots|sandals|shoes|top)\b/i
 const WARDROBE_SCENE_CUE_RE = /\b(cardigan|dress|one[- ]piece|skirt|pants|trousers|jeans|coat|jacket|shirt|blouse|hoodie|sweater|uniform|robe|apron|boots|sandals|shoes|top)\b|가디건|원피스|바지|치마|드레스|코트|자켓|재킷|셔츠|블라우스|니트|후드|원피스|상의|하의/i
 
+const TAXONOMY_STOP_WORDS = new Set(['a', 'an', 'and', 'her', 'his', 'the', 'with', 'simple', 'soft', 'long', 'short'])
+
 const WARNING_CLASSIFICATION_BY_CODE = Object.freeze({
   'scene.context.cast_hint_corruption': 'parser ingress bug',
   'scene.context.soft_fallback_applied': 'parser ingress bug',
@@ -41,6 +43,10 @@ const WARNING_CLASSIFICATION_BY_CODE = Object.freeze({
   'rule.variant.activation': 'variant contract mismatch',
   'variant.activation.evidence_missing': 'variant contract mismatch',
   'character.variant.scene_conflict_possible': 'variant contract mismatch',
+  'prompt.appearance.parity_mismatch': 'prompt/state parity',
+  'character.wardrobe.authority_mismatch': 'authoring/authority mismatch',
+  'scene.persistence.snapshot_stale': 'persistence drift',
+  'scene.persistence.snapshot_untracked': 'persistence drift',
 })
 
 export const INTERNAL_ONLY_WARNING_CODES = Object.freeze([
@@ -56,6 +62,12 @@ export const INTERNAL_ONLY_WARNING_CODES = Object.freeze([
   'prop.visibility.pending_canon',
   'prop.carrier.state_incomplete',
   'prop.class.policy_mismatch',
+  'relation.staging.missing',
+  'rule.staging.anchor',
+  'prompt.appearance.parity_mismatch',
+  'character.wardrobe.authority_mismatch',
+  'scene.persistence.snapshot_stale',
+  'scene.persistence.snapshot_untracked',
 ])
 
 const TECHNICAL_INFO_WARNING_CODES = new Set([
@@ -79,6 +91,63 @@ function asArray(value) {
 
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+function getAuthoritySignature(scene) {
+  return normalizeText(scene?.render_state?.derivedCaches?.authoritySignature)
+}
+
+function getHistoricalPromptSnapshot(scene) {
+  const snapshot = scene?.historicalPromptSnapshot
+  if (snapshot && typeof snapshot === 'object') {
+    return {
+      prompt: normalizeText(snapshot.prompt),
+      authoritySignature: normalizeText(snapshot.authoritySignature),
+      promptSource: normalizeText(snapshot.promptSource),
+    }
+  }
+  if (scene?.promptUserEdited) {
+    return {
+      prompt: '',
+      authoritySignature: '',
+      promptSource: '',
+    }
+  }
+  return {
+    prompt: normalizeText(scene?.prompt),
+    authoritySignature: '',
+    promptSource: scene?.promptUserEdited ? 'manual_note' : 'legacy_snapshot',
+  }
+}
+
+function layerTokensFromDescription(layer = {}) {
+  return normalizeText(layer?.description_en || layer?.layer_id || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token && !TAXONOMY_STOP_WORDS.has(token))
+}
+
+function buildWardrobeAuthorityCorpus(scene, character) {
+  return [
+    scene?.text,
+    scene?.wardrobeContinuity,
+    getHistoricalPromptSnapshot(scene).prompt,
+    scene?.render_state?.derivedCaches?.visualPromptSeed,
+  ].map((value) => normalizeText(value).toLowerCase()).filter(Boolean).join('\n')
+}
+
+function authoritativeAppearanceIncludesLayer(character, state, layer) {
+  const layerTokens = layerTokensFromDescription(layer)
+  if (layerTokens.length === 0) return false
+  const authorityText = [
+    state?.baseAppearanceInit,
+    state?.resolvedAppearanceState,
+    state?.activeVariantDelta,
+    character?.default_outfit_state_en,
+  ].map((value) => normalizeText(value).toLowerCase()).filter(Boolean).join('\n')
+  return layerTokens.some((token) => authorityText.includes(token))
 }
 
 function normalizeLowerSet(values) {
@@ -279,6 +348,8 @@ function buildGroupedWarningMessage(code, count, sceneLabels = []) {
       return `The same scene-context refresh failure signature repeated across ${count} scenes${labels ? `: ${labels}` : ''}.`
     case 'rule.variant.activation':
       return `Variant activation contract warnings repeated across ${count} scenes${labels ? `: ${labels}` : ''}.`
+    case 'prompt.appearance.parity_mismatch':
+      return `Prompt/state parity warnings repeated across ${count} scenes${labels ? `: ${labels}` : ''}.`
     default:
       return `${count} scenes repeat warning code "${code}"${labels ? `: ${labels}` : ''}.`
   }
@@ -843,6 +914,35 @@ function buildBaseSceneValidation(scene, projectData, previousScene = null) {
         message: `Variant "${variant.variant_id || variant.name || 'unnamed variant'}" on "${character.name}" has no author-authored activation evidence.`,
         evidenceSource: 'activationEvidence',
         suggestedAction: 'Add activationEvidence metadata or rely on explicit scene assignment only.',
+      }))
+    })
+  })
+
+  characters.forEach((character) => {
+    const characterState = characterStates[character.id]
+      || characterStates[character.name]
+      || null
+    const removableLayers = Array.isArray(character?.removable_layers) ? character.removable_layers : []
+    if (!characterState || removableLayers.length === 0) return
+    if (sceneContainsWardrobeCueForCharacter(scene, character)) return
+
+    const authorityCorpus = buildWardrobeAuthorityCorpus(scene, character)
+    removableLayers.forEach((layer) => {
+      const layerTokens = layerTokensFromDescription(layer)
+      if (layerTokens.length === 0) return
+      const layerMentioned = layerTokens.some((token) => authorityCorpus.includes(token))
+      if (!layerMentioned) return
+      if (authoritativeAppearanceIncludesLayer(character, characterState, layer)) return
+
+      issues.push(makeIssue({
+        code: 'character.wardrobe.authority_mismatch',
+        severity: 'warning',
+        entityType: 'character',
+        entityId: character.id || character.name,
+        field: 'removable_layers',
+        message: `Wardrobe wording for "${character.name}" references removable layer "${layer.layer_id || layer.description_en || 'layer'}", but the current authoritative appearance state does not carry that layer.`,
+        evidenceSource: 'scene.text + wardrobeContinuity + historical prompt snapshot + render_state.characters',
+        suggestedAction: 'Review whether this layer should remain removable-only, become a default outfit state, or be promoted into an activation-ready variant.',
       }))
     })
   })
@@ -1467,6 +1567,66 @@ function buildBaseSceneValidation(scene, projectData, previousScene = null) {
     }))
   }
 
+  const historicalSnapshot = getHistoricalPromptSnapshot(scene)
+  const authoritySignature = getAuthoritySignature(scene)
+  if (
+    historicalSnapshot.prompt
+    && historicalSnapshot.authoritySignature
+    && authoritySignature
+    && historicalSnapshot.authoritySignature !== authoritySignature
+  ) {
+    issues.push(makeIssue({
+      code: 'scene.persistence.snapshot_stale',
+      severity: 'warning',
+      entityType: 'scene',
+      entityId: normalizeText(scene?.id || scene?.scene_id) || 'scene',
+      field: 'historicalPromptSnapshot',
+      message: 'Stored prompt/image snapshot no longer matches the current authoritative scene state and is now historical only.',
+      evidenceSource: 'historicalPromptSnapshot.authoritySignature + render_state.derivedCaches.authoritySignature',
+      suggestedAction: 'Regenerate if you want the saved image snapshot to reflect the current authoritative state. Historical snapshots must not overwrite current authority.',
+    }))
+  }
+  if (
+    historicalSnapshot.prompt
+    && scene?.generatedImage
+    && !historicalSnapshot.authoritySignature
+  ) {
+    issues.push(makeIssue({
+      code: 'scene.persistence.snapshot_untracked',
+      severity: 'warning',
+      entityType: 'scene',
+      entityId: normalizeText(scene?.id || scene?.scene_id) || 'scene',
+      field: 'historicalPromptSnapshot',
+      message: 'Stored prompt/image snapshot predates authority signatures and must be treated as historical only.',
+      evidenceSource: 'scene.prompt + scene.generatedImage',
+      suggestedAction: 'Regenerate once if you need a tracked snapshot that can be compared against current authority in inspection.',
+    }))
+  }
+
+  const parityScrubs = Array.isArray(seedMeta.removed)
+    ? seedMeta.removed.filter((entry) => (
+      entry?.type === 'wardrobe-continuity-only'
+      || entry?.type === 'wardrobe-parity-conflict'
+    ))
+    : []
+
+  if (parityScrubs.length > 0) {
+    const itemLabels = uniqueStrings(parityScrubs.flatMap((entry) => (
+      Array.isArray(entry?.wardrobeItemIds) ? entry.wardrobeItemIds : []
+    )))
+    const itemSuffix = itemLabels.length > 0 ? ` (${itemLabels.join(', ')})` : ''
+    issues.push(makeIssue({
+      code: 'prompt.appearance.parity_mismatch',
+      severity: 'warning',
+      entityType: 'scene',
+      entityId: normalizeText(scene?.id || scene?.scene_id) || 'scene',
+      field: 'visualPromptSeed',
+      message: `Prompt seed carried wardrobe wording without current-scene authoritative support${itemSuffix}; the prompt package will scrub it before generation.`,
+      evidenceSource: 'render_state.derivedCaches.visualPromptSeedMeta',
+      suggestedAction: 'Review scene-local wardrobe change evidence or variant activation if this styling should become authoritative.',
+    }))
+  }
+
   return createValidationRecord(issues)
 }
 
@@ -2057,6 +2217,18 @@ export function buildSceneDiagnosticPackage(scene, context = {}) {
   }
   if (seedMeta.usedFallback) {
     internalBadges.push({ id: 'seed-fallback-used', tone: 'warning', label: 'Seed fallback used' })
+  }
+  if (warnings.some((issue) => issue.code === 'prompt.appearance.parity_mismatch')) {
+    internalBadges.push({ id: 'prompt-appearance-parity', tone: 'warning', label: 'Prompt/appearance parity review' })
+  }
+  if (warnings.some((issue) => issue.code === 'scene.persistence.snapshot_stale')) {
+    internalBadges.push({ id: 'historical-snapshot-stale', tone: 'warning', label: 'Historical snapshot stale' })
+  }
+  if (warnings.some((issue) => issue.code === 'scene.persistence.snapshot_untracked')) {
+    internalBadges.push({ id: 'historical-snapshot-untracked', tone: 'warning', label: 'Historical snapshot untracked' })
+  }
+  if (warnings.some((issue) => issue.code === 'character.wardrobe.authority_mismatch')) {
+    internalBadges.push({ id: 'wardrobe-authority-mismatch', tone: 'warning', label: 'Wardrobe authority mismatch' })
   }
   if (blockingIssues.length > 0) {
     badges.push({ id: 'has-blocking-authority-issue', tone: 'error', label: 'Generate blocked' })

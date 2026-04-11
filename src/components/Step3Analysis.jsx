@@ -107,13 +107,18 @@ function normalizeVariantSuggestion(variant = {}, owner = 'auto') {
   }
 }
 
-function filterVariantSuggestions(baseDescription, variants = []) {
+function filterVariantSuggestions(baseDescription, variants = [], options = {}) {
+  const characterBaseline = {
+    base_styling_core_en: baseDescription,
+    default_outfit_state_en: options.defaultOutfitState || '',
+  }
   return variants
     .map((variant) => normalizeVariantSuggestion(variant, variant.generatedBy || 'auto'))
     .filter((variant) => {
       const assessment = assessVariantAuthority({
         variant,
         baseDescription,
+        character: characterBaseline,
         scenes: [],
       })
       return !assessment.reasons.includes('duplicate_base')
@@ -125,6 +130,7 @@ function buildCharacterRecord({
   name,
   biometric_description_en = '',
   base_styling_core_en = '',
+  default_outfit_state_en = '',
   styling_description_en = '',
   removable_layers = [],
   authoritative_variants = [],
@@ -138,14 +144,35 @@ function buildCharacterRecord({
     name,
     biometric_description_en: biometric_description_en || '',
     base_styling_core_en: canonicalBase,
+    default_outfit_state_en: (default_outfit_state_en || '').trim(),
     styling_description_en: styling_description_en || canonicalBase,
     removable_layers: Array.isArray(removable_layers) ? removable_layers.filter(Boolean) : [],
     baseStyleReviewRequired: false,
     emotions,
     combinedSheet,
     variants: (authoritative_variants || []).map((variant) => normalizeVariantBundle(variant, variant.generatedBy || 'user')),
-    variantSuggestions: filterVariantSuggestions(canonicalBase, generated_variants || []),
+    variantSuggestions: filterVariantSuggestions(canonicalBase, generated_variants || [], {
+      defaultOutfitState: (default_outfit_state_en || '').trim(),
+    }),
   }
+}
+
+function describeTaxonomyReview(character = {}) {
+  const defaultOutfit = (character.default_outfit_state_en || '').trim()
+  const removableCount = Array.isArray(character.removable_layers) ? character.removable_layers.length : 0
+  const variantCount = Array.isArray(character.variants) ? character.variants.length : 0
+  const suggestionCount = Array.isArray(character.variantSuggestions) ? character.variantSuggestions.length : 0
+
+  if (defaultOutfit) {
+    return 'internal taxonomy review: default outfit state is set and should act as the recurring outfit baseline before any variant delta.'
+  }
+  if (removableCount > 0 && (variantCount > 0 || suggestionCount > 0)) {
+    return 'internal taxonomy review: removable layers exist alongside variant candidates. Promote only when the layer needs authoritative scene-state activation, not just because it recurs in scene wording.'
+  }
+  if (removableCount > 0) {
+    return 'internal taxonomy review: removable layers stay non-authoritative until they are explicitly reviewed into a default outfit state or activation-ready variant.'
+  }
+  return ''
 }
 
 // ─── 개별 감정 슬롯 표시 ─────────────────────────────────────────────────────
@@ -736,6 +763,7 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
   const [name, setName]               = useState('')
   const [bioDesc,     setBioDesc]     = useState('')
   const [baseStylingCore, setBaseStylingCore] = useState('')
+  const [defaultOutfitState, setDefaultOutfitState] = useState('')
   const [removableLayers, setRemovableLayers] = useState([])
   const [generatedVariants, setGeneratedVariants] = useState([])
   const [genStatus, setGenStatus]     = useState('idle') // idle | loading | done | not_found
@@ -755,6 +783,7 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
       setGenStatus('not_found')
       setBioDesc('')
       setBaseStylingCore('')
+      setDefaultOutfitState('')
       setRemovableLayers([])
       setGeneratedVariants([])
       return
@@ -767,6 +796,7 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
     if (!apiKey) {
       setBioDesc(`A character named ${trimName} in the story.`)
       setBaseStylingCore('')
+      setDefaultOutfitState('')
       setRemovableLayers([])
       setGeneratedVariants([])
       setGenStatus('done')
@@ -779,15 +809,18 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
       const result = await generateStructuredText({ prompt, apiKey, schema: CHARACTER_DESCRIPTION_SCHEMA, maxOutputTokens: 2048 })
       setBioDesc(result.biometric_description_en?.trim() || '')
       setBaseStylingCore(result.base_styling_core_en?.trim() || result.styling_description_en?.trim() || '')
+      setDefaultOutfitState(result.default_outfit_state_en?.trim() || '')
       setRemovableLayers(Array.isArray(result.removable_layers) ? result.removable_layers : [])
       setGeneratedVariants(filterVariantSuggestions(
         result.base_styling_core_en?.trim() || result.styling_description_en?.trim() || '',
-        Array.isArray(result.generated_variants) ? result.generated_variants : []
+        Array.isArray(result.generated_variants) ? result.generated_variants : [],
+        { defaultOutfitState: result.default_outfit_state_en?.trim() || '' }
       ))
       setGenStatus('done')
     } catch (e) {
       setBioDesc(`A character named ${trimName} in the story.`)
       setBaseStylingCore('')
+      setDefaultOutfitState('')
       setRemovableLayers([])
       setGeneratedVariants([])
       setGenStatus('done')
@@ -801,6 +834,7 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
       name: name.trim(),
       biometric_description_en: bioDesc || `A character named ${name.trim()} in the story.`,
       base_styling_core_en: baseStylingCore || '',
+      default_outfit_state_en: defaultOutfitState || '',
       styling_description_en: baseStylingCore || '',
       removable_layers: removableLayers,
       authoritative_variants: [],
@@ -865,8 +899,21 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
           {removableLayers.length > 0 && (
             <p className="mt-2 text-[11px] text-gray-500">removable layers: {removableLayers.map((layer) => layer.description_en).join(' / ')}</p>
           )}
+          {defaultOutfitState && (
+            <p className="mt-1 text-[11px] text-gray-500">default outfit state: {defaultOutfitState}</p>
+          )}
           {generatedVariants.length > 0 && (
             <p className="mt-1 text-[11px] text-brand-400">variant suggestions: {generatedVariants.length}</p>
+          )}
+          {(defaultOutfitState || removableLayers.length > 0 || generatedVariants.length > 0) && (
+            <p className="mt-1 text-[11px] text-gray-600">
+              {describeTaxonomyReview({
+                default_outfit_state_en: defaultOutfitState,
+                removable_layers: removableLayers,
+                variantSuggestions: generatedVariants,
+                variants: [],
+              })}
+            </p>
           )}
         </div>
 
@@ -1182,14 +1229,15 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const prompt = buildScriptAnalysisPrompt(data.script || '', data.customStyleDescription || '')
       const parsed = await generateStructuredText({ prompt, apiKey, schema: SCRIPT_ANALYSIS_SCHEMA, maxOutputTokens: 8192 })
       let chars = (parsed.characters || []).map((c, i) => ({
-        ...buildCharacterRecord({
-          id: `char_${i}`,
-          name: c.name,
-          biometric_description_en: c.biometric_description_en || '',
-          base_styling_core_en: c.base_styling_core_en || c.styling_description_en || '',
-          styling_description_en: c.styling_description_en || c.base_styling_core_en || '',
-          removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
-          generated_variants: Array.isArray(c.generated_variants) ? c.generated_variants : [],
+          ...buildCharacterRecord({
+            id: `char_${i}`,
+            name: c.name,
+            biometric_description_en: c.biometric_description_en || '',
+            base_styling_core_en: c.base_styling_core_en || c.styling_description_en || '',
+            default_outfit_state_en: c.default_outfit_state_en || '',
+            styling_description_en: c.styling_description_en || c.base_styling_core_en || '',
+            removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
+            generated_variants: Array.isArray(c.generated_variants) ? c.generated_variants : [],
           emotions: [...new Set(['neutral', ...(c.emotions_detected || []).filter(e => VALID_EMOTIONS.includes(e))])],
           combinedSheet: null,
         }),
@@ -1204,12 +1252,14 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             return [char.id, {
               biometric_description_en: refined.biometric_description_en?.trim() || char.biometric_description_en,
               base_styling_core_en: refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || char.base_styling_core_en || char.styling_description_en,
+              default_outfit_state_en: refined.default_outfit_state_en?.trim() || char.default_outfit_state_en || '',
               styling_description_en: refined.styling_description_en?.trim() || refined.base_styling_core_en?.trim() || char.styling_description_en,
               removable_layers: Array.isArray(refined.removable_layers) ? refined.removable_layers : char.removable_layers,
               variantSuggestions: Array.isArray(refined.generated_variants)
                 ? filterVariantSuggestions(
                     refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || char.base_styling_core_en || char.styling_description_en || '',
-                    refined.generated_variants
+                    refined.generated_variants,
+                    { defaultOutfitState: refined.default_outfit_state_en?.trim() || char.default_outfit_state_en || '' }
                   )
                 : char.variantSuggestions,
               baseStyleReviewRequired: false,

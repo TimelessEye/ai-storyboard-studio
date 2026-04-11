@@ -32,6 +32,7 @@ const UI_STRINGS = Object.freeze({
   timeLabel: 'Time:',
   weatherLabel: 'Weather:',
   manualPromptNotesHelp: 'Prompt edits are saved as manual notes, but authoritative character and prop state still come from resolved scene state. Regenerate to preview the latest result.',
+  historicalSnapshotHelp: 'Stored prompt/image snapshots are historical records only. They never override the current authoritative scene state.',
   generateBlocked: 'Generate blocked',
   generateBlockedHelp: 'Resolve Step 4 blocking issues before generating this scene.',
   blockingIssues: 'Blocking issues',
@@ -731,7 +732,6 @@ function IconBtn({ onClick, title, children, className = '' }) {
 // Scene card for text editing, prompt review, and per-scene generation controls.
 function SceneCard({ scene, index, projectData, renderPackage, diagnosticPackage, suppressedWarningCodes = [], onGenerate, onGenerateHD, onUpdate, onDelete, isGenerating, onManageChars, onSplit }) {
   const [showPrompt, setShowPrompt]       = useState(false)
-  const [showPackagePreview, setShowPackagePreview] = useState(false)
   const [promptVal, setPromptVal]         = useState(renderPackage?.apiPrompt || '')
   const [promptDirty, setPromptDirty]     = useState(false)
   const [hovered, setHovered]             = useState(false)
@@ -761,7 +761,17 @@ function SceneCard({ scene, index, projectData, renderPackage, diagnosticPackage
   const badges = diagnosticPackage?.badges || []
   const userFacingInfo = diagnosticPackage?.userFacingInfo || []
   const internalDiagnostics = diagnosticPackage?.internalDiagnostics || []
+  const parityDiagnostics = internalDiagnostics.filter((issue) => issue.code === 'prompt.appearance.parity_mismatch')
+  const otherInternalDiagnostics = internalDiagnostics.filter((issue) => issue.code !== 'prompt.appearance.parity_mismatch')
   const internalBadges = diagnosticPackage?.internalBadges || []
+  const historicalPromptSnapshot = renderPackage?.historicalPromptSnapshot || null
+  const authoritySignature = renderPackage?.authoritySignature || ''
+  const historicalSnapshotStale = Boolean(
+    historicalPromptSnapshot?.prompt
+    && historicalPromptSnapshot?.authoritySignature
+    && authoritySignature
+    && historicalPromptSnapshot.authoritySignature !== authoritySignature
+  )
   const promptContextValues = renderPackage?.promptContext?.values || {}
   const promptContextSources = renderPackage?.promptContext?.sources || {}
   const packageBlockStates = [
@@ -772,6 +782,14 @@ function SceneCard({ scene, index, projectData, renderPackage, diagnosticPackage
     ['prop face', renderPackage?.propBlocks?.propFaceVisibilityBlock],
     ['worldview', renderPackage?.propBlocks?.worldviewBlock],
   ].filter(([, value]) => Boolean(value))
+  const hasInspectionPanel = Boolean(
+    scene.backgroundPresence
+    || scene.shotRefinement
+    || renderPackage
+    || internalBadges.length > 0
+    || internalDiagnostics.length > 0
+    || historicalPromptSnapshot?.prompt
+  )
 
   const handleToggleChar = (name) => {
     const active = (scene.characters || []).includes(name)
@@ -1078,33 +1096,6 @@ function SceneCard({ scene, index, projectData, renderPackage, diagnosticPackage
                 </ul>
               </div>
             )}
-            {(internalDiagnostics.length > 0 || internalBadges.length > 0) && (
-              <details className="mt-3 rounded-xl border border-gray-800 bg-gray-950/70 px-3 py-3">
-                <summary className="cursor-pointer list-none text-xs font-semibold text-gray-300">
-                  고급 진단 보기
-                </summary>
-                <div className="mt-3 space-y-3">
-                  {internalBadges.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {internalBadges.map((badge) => (
-                        <span key={badge.id} className="px-2.5 py-1 rounded-full text-[11px] border bg-gray-900 border-gray-700 text-gray-300">
-                          {badge.label}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {internalDiagnostics.length > 0 && (
-                    <ul className="space-y-1.5">
-                      {internalDiagnostics.map((issue, issueIndex) => (
-                        <li key={`${issue.code}_${issueIndex}`} className="text-xs text-gray-300">
-                          {issue.message}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </details>
-            )}
           </div>
         )}
         {(projectData.characters || []).length > 0 && (
@@ -1145,56 +1136,109 @@ function SceneCard({ scene, index, projectData, renderPackage, diagnosticPackage
             {scene.weatherCondition && <span>{UI_STRINGS.weatherLabel} {scene.weatherCondition}</span>}
           </div>
         )}
-        {(scene.backgroundPresence || scene.shotRefinement) && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
-            {scene.backgroundPresence && <span>Background: {scene.backgroundPresence}</span>}
-            {scene.backgroundPresence && scene.shotRefinement && <span>/</span>}
-            {scene.shotRefinement && <span>Shot: {scene.shotRefinement}</span>}
-          </div>
-        )}
-        <div>
-          <button onClick={() => setShowPackagePreview((open) => !open)}
-            className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors">
-            <svg className={`w-3.5 h-3.5 transition-transform ${showPackagePreview ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-            </svg>
-            {showPackagePreview ? '패키지 미리보기 닫기' : '패키지 미리보기'}
-          </button>
-          {showPackagePreview && (
-            <div className="mt-2 rounded-xl border border-gray-800 bg-gray-950/70 px-3 py-3 text-xs text-gray-300">
-              <div className="grid gap-2 sm:grid-cols-2">
+        {hasInspectionPanel && (
+          <details className="rounded-xl border border-gray-800 bg-gray-950/70 px-3 py-3">
+            <summary className="cursor-pointer list-none text-xs font-semibold text-gray-300">
+              Inspection
+            </summary>
+            <div className="mt-3 space-y-3 text-xs text-gray-300">
+              {(scene.backgroundPresence || scene.shotRefinement) && (
                 <div>
-                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Soft Context</div>
-                  <div>timeOfDay: {scene.timeOfDay || '(empty)'}</div>
-                  <div>weatherCondition: {scene.weatherCondition || '(empty)'}</div>
-                  <div>backgroundPresence: {scene.backgroundPresence || '(empty)'}</div>
-                  <div>shotRefinement: {scene.shotRefinement || '(empty)'}</div>
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Scene semantics</div>
+                  <div className="space-y-1">
+                    {scene.backgroundPresence && <div>backgroundPresence: {scene.backgroundPresence}</div>}
+                    {scene.shotRefinement && <div>shotRefinement: {scene.shotRefinement}</div>}
+                    <div className="text-[11px] text-gray-500">
+                      Background and shot moved here because they are prompt-inspection semantics, not default card status.
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Prompt Context</div>
-                  <div>setting: {(promptContextValues.setting || scene.setting || '(empty)')} <span className="text-gray-500">[{promptContextSources.setting || 'missing'}]</span></div>
-                  <div>timeOfDay: {(promptContextValues.timeOfDay || scene.timeOfDay || '(empty)')} <span className="text-gray-500">[{promptContextSources.timeOfDay || 'missing'}]</span></div>
-                  <div>weather: {(promptContextValues.weatherCondition || scene.weatherCondition || '(empty)')} <span className="text-gray-500">[{promptContextSources.weatherCondition || 'missing'}]</span></div>
-                  <div>background: {(promptContextValues.backgroundPresence || scene.backgroundPresence || '(empty)')} <span className="text-gray-500">[{promptContextSources.backgroundPresence || 'missing'}]</span></div>
-                  <div>shot: {(promptContextValues.shotRefinement || scene.shotRefinement || '(empty)')} <span className="text-gray-500">[{promptContextSources.shotRefinement || 'missing'}]</span></div>
+              )}
+              <div>
+                <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Package preview</div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Soft Context</div>
+                    <div>timeOfDay: {scene.timeOfDay || '(empty)'}</div>
+                    <div>weatherCondition: {scene.weatherCondition || '(empty)'}</div>
+                    <div>backgroundPresence: {scene.backgroundPresence || '(empty)'}</div>
+                    <div>shotRefinement: {scene.shotRefinement || '(empty)'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Prompt Context</div>
+                    <div>setting: {(promptContextValues.setting || scene.setting || '(empty)')} <span className="text-gray-500">[{promptContextSources.setting || 'missing'}]</span></div>
+                    <div>timeOfDay: {(promptContextValues.timeOfDay || scene.timeOfDay || '(empty)')} <span className="text-gray-500">[{promptContextSources.timeOfDay || 'missing'}]</span></div>
+                    <div>weather: {(promptContextValues.weatherCondition || scene.weatherCondition || '(empty)')} <span className="text-gray-500">[{promptContextSources.weatherCondition || 'missing'}]</span></div>
+                    <div>background: {(promptContextValues.backgroundPresence || scene.backgroundPresence || '(empty)')} <span className="text-gray-500">[{promptContextSources.backgroundPresence || 'missing'}]</span></div>
+                    <div>shot: {(promptContextValues.shotRefinement || scene.shotRefinement || '(empty)')} <span className="text-gray-500">[{promptContextSources.shotRefinement || 'missing'}]</span></div>
+                  </div>
                 </div>
-              </div>
-              <div className="mt-3">
-                <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Package Blocks</div>
-                <div className="flex flex-wrap gap-1.5">
-                  <span className="px-2 py-0.5 rounded-full border border-gray-700 bg-gray-900 text-gray-300">
-                    refs {renderPackage?.refImagePlan?.images?.length || 0} ({renderPackage?.refImagePlan?.type || 'none'})
-                  </span>
-                  {packageBlockStates.map(([label]) => (
-                    <span key={label} className="px-2 py-0.5 rounded-full border border-gray-700 bg-gray-900 text-gray-300">
-                      {label}
+                <div className="mt-3">
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Package Blocks</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full border border-gray-700 bg-gray-900 text-gray-300">
+                      refs {renderPackage?.refImagePlan?.images?.length || 0} ({renderPackage?.refImagePlan?.type || 'none'})
                     </span>
-                  ))}
+                    {packageBlockStates.map(([label]) => (
+                      <span key={label} className="px-2 py-0.5 rounded-full border border-gray-700 bg-gray-900 text-gray-300">
+                        {label}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
+              {parityDiagnostics.length > 0 && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Prompt / appearance parity</div>
+                  <ul className="space-y-1.5">
+                    {parityDiagnostics.map((issue, issueIndex) => (
+                      <li key={`${issue.code}_${issueIndex}`} className="text-xs text-gray-300">
+                        {issue.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {historicalPromptSnapshot?.prompt && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Historical snapshot</div>
+                  <div className="space-y-1.5 text-xs text-gray-300">
+                    <div>{UI_STRINGS.historicalSnapshotHelp}</div>
+                    <div>source: {historicalPromptSnapshot.promptSource || 'snapshot'}{historicalPromptSnapshot.imageMode ? ` / mode: ${historicalPromptSnapshot.imageMode}` : ''}</div>
+                    <div className={historicalSnapshotStale ? 'text-amber-400' : 'text-gray-400'}>
+                      {historicalSnapshotStale
+                        ? 'status: stale against current authority'
+                        : 'status: aligned with current authority or legacy snapshot without signature'}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {(internalBadges.length > 0 || otherInternalDiagnostics.length > 0) && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wide text-gray-500 mb-1">Advanced diagnostics</div>
+                  {internalBadges.length > 0 && (
+                    <div className="mb-3 flex flex-wrap gap-1.5">
+                      {internalBadges.map((badge) => (
+                        <span key={badge.id} className="px-2.5 py-1 rounded-full text-[11px] border bg-gray-900 border-gray-700 text-gray-300">
+                          {badge.label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {otherInternalDiagnostics.length > 0 && (
+                    <ul className="space-y-1.5">
+                      {otherInternalDiagnostics.map((issue, issueIndex) => (
+                        <li key={`${issue.code}_${issueIndex}`} className="text-xs text-gray-300">
+                          {issue.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </details>
+        )}
         <div>
           <button onClick={() => setShowPrompt(s => !s)}
             className="flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-400 transition-colors">
@@ -1363,12 +1407,20 @@ export default function Step5Studio({ data, onChange, onPrev, onSaveProject, onR
 
     const renderPackage = buildSceneRenderPackage(scene, projectData, sceneContext, mode)
     const storedPrompt = scene.promptUserEdited ? scene.prompt : renderPackage.apiPrompt
+    const historicalPromptSnapshot = {
+      prompt: renderPackage.apiPrompt,
+      authoritySignature: renderPackage.authoritySignature || '',
+      promptSource: 'current_authority',
+      imageMode: mode,
+      referenceCount: renderPackage.refImagePlan.images.length,
+    }
 
     setGeneratingIds(prev => new Set([...prev, sceneId]))
     updateScene(sceneId, {
       imageStatus: 'generating',
       imageError: null,
       prompt: storedPrompt,
+      historicalPromptSnapshot,
       sceneContextNeedsRefresh: scene.sceneContextNeedsRefresh,
       characterPromptNeedsRefresh: false,
     })
@@ -1391,6 +1443,7 @@ export default function Step5Studio({ data, onChange, onPrev, onSaveProject, onR
         imageStatus: 'done',
         imageMode: mode,
         prompt: storedPrompt,
+        historicalPromptSnapshot,
         sceneContextNeedsRefresh: scene.sceneContextNeedsRefresh,
         characterPromptNeedsRefresh: false,
       })

@@ -58,6 +58,7 @@ export const SCRIPT_ANALYSIS_SCHEMA = {
           name:                    { type: 'STRING' },
           biometric_description_en:{ type: 'STRING' }, // 불변 생체 특성 (골격·이목구비·인종·기본 피부톤·눈동자 색·나이대·골격 크기와 키). ※ 머리카락 속성 전체(색·길이·모질·스타일) 절대 포함 금지. ※ 체중·근육량 등 가변 신체 상태도 제외
           base_styling_core_en:    { type: 'STRING' }, // story-wide canonical default styling only
+          default_outfit_state_en: { type: 'STRING' }, // optional recurring default outfit state layered on top of the base
           styling_description_en:  { type: 'STRING' }, // legacy mirror of base_styling_core_en for backward compatibility
           removable_layers: {
             type: 'ARRAY',
@@ -112,6 +113,7 @@ export const CHARACTER_DESCRIPTION_SCHEMA = {
   properties: {
     biometric_description_en: { type: 'STRING' }, // 불변 생체 특성 (얼굴 골격·이목구비·인종·피부톤·눈동자 색·나이대·골격 크기와 키). 머리카락·체중 완전 제외
     base_styling_core_en:     { type: 'STRING' },
+    default_outfit_state_en:  { type: 'STRING' },
     styling_description_en:   { type: 'STRING' },
     removable_layers: {
       type: 'ARRAY',
@@ -384,6 +386,11 @@ FIELD 5 — generated_variants:
   - generationConfidence (0 to 1)
 - Do NOT return description-only variants.
 - If there is not enough evidence for a safe variant, return [].
+
+Optional taxonomy field:
+- default_outfit_state_en: an optional recurring default outfit state layered on top of base_styling_core_en.
+- Use it only when repeated outerwear or a repeated outfit combination behaves like a common default state but should still stay separate from the canonical base.
+- Leave it as an empty string when the excerpt does not justify a stable default outfit state.
 
 Rules for ALL fields:
 - DIRECTOR'S CALL: If the script gives few details, you as the director MUST commit to ONE specific, definitive visual choice. State it with certainty. NEVER use hedging words: "or", "maybe", "either", "could be", "possibly", "perhaps". (Wrong: "bob or long hair". Right: "shoulder-length bob".)

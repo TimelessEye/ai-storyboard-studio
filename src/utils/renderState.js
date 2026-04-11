@@ -2,15 +2,20 @@ import { buildSceneValidation } from './renderValidation.js'
 import { analyzePhysicalInteractions, matchesSceneCandidate } from './propReferenceResolution.js'
 import { isAuthoritativeScene } from './sceneWorkflow.js'
 import {
+  buildWardrobeAuthorityCandidate,
+  getCharacterAppearanceBaseline,
+  hasActivationEvidence,
   matchesActivationContinuityModeValue,
   matchesActivationLocationValue,
   matchesActivationTimeValue,
+  matchesExplicitTransitionCarryAuthority,
   normalizeContinuityModeId,
   normalizeLocationId,
   normalizeTimeOfDayId,
   normalizeVariantActivationEvidence,
   scoreActivationLocationMatch,
   scoreActivationTimeMatch,
+  variantLooksDistinctFromBase,
 } from './variantPolicy.js'
 
 const PROP_FACE_VALUES = new Set([
@@ -86,6 +91,23 @@ const FRONT_VISIBLE_RE = /\b(toward(?:s)? camera|facing the camera|front face vi
 const BACK_VISIBLE_RE = /\b(blank back|back surface|back side|backside|rear side|reverse side|away from camera|back facing|turned away|show(?:s|ing|ed)? the back|flip(?:s|ped|ping)?(?: it)? over)\b/i
 const CONTENT_REVEAL_RE = /\b(read(?:ing|s)?|look(?:ing|s)? at|glance(?:s|d|ing)? at|stare(?:s|d)? at|examin(?:e|es|ed|ing)|stud(?:y|ies|ied|ying)|show(?:s|ing|ed)?|reveal(?:s|ed|ing)|recogniz(?:e|es|ed|ing)|identify|identified|readable|visible)\b/i
 const SENTENCE_RE = /[^.!?]+[.!?]?/g
+const HUMAN_SUBJECT_RE = /\b(she|her|he|his|they|their|ella|sister|woman|girl|boy|man|female|male|person)\b|엘라|언니|여자|남자|소녀|소년/i
+const WARDROBE_STATE_RE = /\b(wearing|wears|wore|dressed|in (?:her|his|their|a|an)\b|still wearing|continues? to wear|remains? in)\b|입고\s*있|입은|걸치고\s*있|걸친|코트를\s*입은|원피스를\s*입은/i
+const EXPLICIT_WARDROBE_CHANGE_RE = /\b(puts?(?:\s+\w+){0,2}\s+on|putting(?:\s+\w+){0,2}\s+on|pulls?(?:\s+\w+){0,2}\s+on|slips?(?:\s+\w+){0,2}\s+on|shrugs?(?:\s+\w+){0,2}\s+on|dons?|takes?(?:\s+\w+){0,2}\s+off|removes?(?:\s+\w+){0,2}|slips?(?:\s+\w+){0,2}\s+off|buttons?(?:\s+\w+){0,2}\s+up|zips?(?:\s+\w+){0,2}\s+up)\b|갈아입는다|갈아입었다|입는다|입었다|걸친다|걸쳤다|벗는다|벗었다|두른다|여민다/i
+const WARDROBE_ITEM_PATTERNS = Object.freeze([
+  { id: 'cardigan', re: /\bcardigan\b|카디건/i },
+  { id: 'coat', re: /\bcoat\b|코트/i },
+  { id: 'dress', re: /\bdress\b|원피스|드레스/i },
+  { id: 'jacket', re: /\bjacket\b|재킷|자켓/i },
+  { id: 'shirt', re: /\bshirt\b|\bblouse\b|셔츠|블라우스|상의/i },
+  { id: 'pants', re: /\bpants\b|\btrousers\b|\bjeans\b|바지/i },
+  { id: 'skirt', re: /\bskirt\b|치마/i },
+  { id: 'shoes', re: /\bshoes?\b|신발/i },
+  { id: 'boots', re: /\bboots?\b|부츠/i },
+  { id: 'sandals', re: /\bsandals?\b|샌들/i },
+])
+const EXPLICIT_WARDROBE_OFF_RE = /\b(remove(?:s|d|ing)?|take(?:s|n)?(?:\s+\w+){0,2}\s+off|slip(?:s|ped|ping)?(?:\s+\w+){0,2}\s+off|pull(?:s|ed|ing)?(?:\s+\w+){0,2}\s+off|shrug(?:s|ged|ging)?(?:\s+\w+){0,2}\s+off|no longer wears?|stops? wearing|without(?:\s+\w+){0,3}\bwearing)\b|\uBC97\uB294\uB2E4|\uBC97\uC5C8\uB2E4|\uBC97\uACE0|\uBC97\uC5B4/i
+
 function asArray(value) {
   if (!value) return []
   return Array.isArray(value) ? value.filter(Boolean) : [value].filter(Boolean)
@@ -476,7 +498,7 @@ function getIdentityAnchor(char) {
 }
 
 function getBaseAppearanceInit(char) {
-  return normalizeText(char?.baseAppearanceInit || char?.base_styling_core_en || char?.styling_description_en || '')
+  return normalizeText(char?.baseAppearanceInit || getCharacterAppearanceBaseline(char))
 }
 
 function getVariantMetadata(variant) {
@@ -602,7 +624,59 @@ function metadataMatchesAuthoritativeSceneContext(metadata, scene) {
   return locationMatches && timeMatches
 }
 
-function resolveActiveVariant(char, scene, previousCharacterState) {
+function sceneIncludesCharacter(scene, char) {
+  const sceneCharacters = Array.isArray(scene?.characters) ? scene.characters : []
+  if (sceneCharacters.length === 0) return true
+  const characterKeys = [char?.id, char?.char_id, char?.name].map(normalizeText).filter(Boolean)
+  return sceneCharacters.some((entry) => characterKeys.includes(normalizeText(entry)))
+}
+
+function isDistinctAutoResolvableVariant(char, variant) {
+  const baselineDescription = getCharacterAppearanceBaseline(char)
+  return variantLooksDistinctFromBase(baselineDescription, variant?.description_en || '')
+}
+
+function buildSceneWardrobeText(scene) {
+  return [
+    normalizeText(scene?.text),
+    normalizeText(scene?.wardrobeContinuity),
+  ].filter(Boolean).join('\n').toLowerCase()
+}
+
+function sceneExplicitlyTurnsOffWardrobeVariant(scene, char, variant) {
+  if (!sceneIncludesCharacter(scene, char)) return false
+
+  const text = buildSceneWardrobeText(scene)
+  if (!text) return false
+
+  const itemIds = extractWardrobeItemIds(variant?.description_en || '')
+  const sceneItemIds = extractWardrobeItemIds(text)
+  const explicitKeywords = Array.isArray(variant?.activationEvidence?.keywords)
+    ? variant.activationEvidence.keywords.map((entry) => normalizeText(entry).toLowerCase()).filter(Boolean)
+    : []
+  const mentionsLayer = itemIds.some((itemId) => sceneItemIds.includes(itemId))
+    || explicitKeywords.some((keyword) => text.includes(keyword))
+
+  if (!mentionsLayer) return false
+  return EXPLICIT_WARDROBE_OFF_RE.test(text)
+}
+
+function variantSupportsAuthoritativeWardrobeCarry(variant, char, allScenes = []) {
+  if (!variant || !char) return false
+  if (!isDistinctAutoResolvableVariant(char, variant)) return false
+  if (!hasActivationEvidence(variant)) return false
+  if (!buildWardrobeAuthorityCandidate(variant, char)) return false
+  return matchesExplicitTransitionCarryAuthority(variant, allScenes, char)
+}
+
+function evaluateAutoResolvableHardActivation(variant, scene, char) {
+  const wardrobeCandidate = buildWardrobeAuthorityCandidate(variant, char)
+  const metadata = getVariantMetadata(variant)
+  if (wardrobeCandidate && metadata.keywords.size === 0) return false
+  return evaluateHardActivation(variant, scene)
+}
+
+function resolveActiveVariant(char, scene, previousCharacterState, allScenes = []) {
   const charKey = getCharacterKey(char)
   const manualOverride = getCharacterManualOverride(scene, charKey)
   const assignments = scene?.variant_assignments && typeof scene.variant_assignments === 'object'
@@ -610,6 +684,7 @@ function resolveActiveVariant(char, scene, previousCharacterState) {
     : {}
   const assignedVariantId = assignments[char?.id] || assignments[char?.name]
   const variants = Array.isArray(char?.variants) ? char.variants : []
+  const autoResolvableVariants = variants.filter((variant) => isDistinctAutoResolvableVariant(char, variant))
 
   if (manualOverride.explicitBreak || hasExplicitSceneBreak(scene)) {
     return { activeVariantId: null, reason: 'explicit-break' }
@@ -623,7 +698,7 @@ function resolveActiveVariant(char, scene, previousCharacterState) {
     return { activeVariantId: assignedVariantId, reason: 'user-assignment' }
   }
 
-  const hardMatches = variants.filter((variant) => evaluateHardActivation(variant, scene))
+  const hardMatches = autoResolvableVariants.filter((variant) => evaluateAutoResolvableHardActivation(variant, scene, char))
   if (hardMatches.length === 1) {
     return { activeVariantId: hardMatches[0].variant_id, reason: 'hard-match' }
   }
@@ -636,8 +711,15 @@ function resolveActiveVariant(char, scene, previousCharacterState) {
   if (previousCharacterState?.activeVariantId) {
     const previousVariant = variants.find((variant) => variant.variant_id === previousCharacterState.activeVariantId)
     const previousMetadata = previousVariant ? getVariantMetadata(previousVariant) : null
-    if (!previousMetadata || metadataMatchesAuthoritativeSceneContext(previousMetadata, scene)) {
+    if (previousVariant && previousMetadata && metadataMatchesAuthoritativeSceneContext(previousMetadata, scene)) {
       return { activeVariantId: previousCharacterState.activeVariantId, reason: 'carry-forward' }
+    }
+    if (
+      previousVariant
+      && variantSupportsAuthoritativeWardrobeCarry(previousVariant, char, allScenes)
+      && !sceneExplicitlyTurnsOffWardrobeVariant(scene, char, previousVariant)
+    ) {
+      return { activeVariantId: previousCharacterState.activeVariantId, reason: 'wardrobe-carry-forward' }
     }
   }
 
@@ -1395,6 +1477,57 @@ function splitSentences(text) {
   return normalizeText(text).match(SENTENCE_RE) || []
 }
 
+function extractWardrobeItemIds(text) {
+  const normalized = normalizeText(text)
+  if (!normalized) return []
+
+  return WARDROBE_ITEM_PATTERNS
+    .filter(({ re }) => re.test(normalized))
+    .map(({ id }) => id)
+}
+
+function sentenceMentionsWardrobeState(sentence, wardrobeItemIds = []) {
+  if (!normalizeText(sentence) || wardrobeItemIds.length === 0) return false
+  return HUMAN_SUBJECT_RE.test(sentence) || WARDROBE_STATE_RE.test(sentence)
+}
+
+function sentenceHasExplicitWardrobeAction(sentence, wardrobeItemIds = []) {
+  if (!normalizeText(sentence) || wardrobeItemIds.length === 0) return false
+  return EXPLICIT_WARDROBE_CHANGE_RE.test(sentence)
+}
+
+function sceneHasExplicitWardrobeCue(scene, wardrobeItemIds = []) {
+  if (wardrobeItemIds.length === 0) return false
+
+  return splitSentences(scene?.text || '').some((sentence) => (
+    wardrobeItemIds.some((itemId) => extractWardrobeItemIds(sentence).includes(itemId))
+    && sentenceHasExplicitWardrobeAction(sentence, wardrobeItemIds)
+  ))
+}
+
+function classifyWardrobeSentence(sentence, scene) {
+  const wardrobeItemIds = extractWardrobeItemIds(sentence)
+  if (wardrobeItemIds.length === 0) return null
+  if (!sentenceMentionsWardrobeState(sentence, wardrobeItemIds)) return null
+
+  const explicitSceneCue = sceneHasExplicitWardrobeCue(scene, wardrobeItemIds)
+  const explicitSentenceAction = sentenceHasExplicitWardrobeAction(sentence, wardrobeItemIds)
+
+  if (explicitSceneCue && explicitSentenceAction) {
+    return {
+      allow: true,
+      type: 'wardrobe-explicit-current-scene',
+      wardrobeItemIds,
+    }
+  }
+
+  return {
+    allow: false,
+    type: explicitSceneCue ? 'wardrobe-parity-conflict' : 'wardrobe-continuity-only',
+    wardrobeItemIds,
+  }
+}
+
 function sentenceMentionsPropContent(sentence, propNames) {
   const lower = sentence.toLowerCase()
   return propNames.some((name) => lower.includes(name)) && PROP_CONTENT_RE.test(lower)
@@ -1449,7 +1582,17 @@ export function sanitizeVisualPromptSeed(seed, scene, renderState) {
     const trimmed = normalizeText(sentence)
     if (!trimmed) return
 
-    if (sentenceMentionsNamedAppearance(trimmed, characterNames)) {
+    const wardrobeClassification = classifyWardrobeSentence(trimmed, scene)
+    if (wardrobeClassification && !wardrobeClassification.allow) {
+      removed.push({
+        sentence: trimmed,
+        type: wardrobeClassification.type,
+        wardrobeItemIds: wardrobeClassification.wardrobeItemIds,
+      })
+      return
+    }
+
+    if (!wardrobeClassification?.allow && sentenceMentionsNamedAppearance(trimmed, characterNames)) {
       removed.push({ sentence: trimmed, type: 'named-appearance' })
       return
     }
@@ -1485,6 +1628,18 @@ export function sanitizeVisualPromptSeed(seed, scene, renderState) {
   }
 }
 
+export function resolveSanitizedVisualPromptSeed(scene, renderState = null) {
+  const effectiveRenderState = renderState && typeof renderState === 'object'
+    ? renderState
+    : getSceneRenderState(scene)
+
+  return sanitizeVisualPromptSeed(
+    scene?.visualPromptSeed || '',
+    scene,
+    effectiveRenderState
+  )
+}
+
 export function resolveEnvironmentState(scene, previousScene) {
   const previousEnvironment = getSceneRenderState(previousScene).environment || {}
   const manualOverrides = getSceneManualOverrides(scene).environment || {}
@@ -1512,7 +1667,7 @@ export function resolveCharacterState(scene, projectData, previousScene, environ
     const charKey = getCharacterKey(char)
     const present = selectedCharacters.has(char.name)
     const previousState = previousCharacterStates[charKey] || previousCharacterStates[char.name] || null
-    const variantResolution = resolveActiveVariant(char, scene, previousState)
+    const variantResolution = resolveActiveVariant(char, scene, previousState, projectData?.scenes || [])
     const variants = Array.isArray(char.variants) ? char.variants : []
     const activeVariant = variants.find((variant) => variant.variant_id === variantResolution.activeVariantId) || null
     const identityAnchor = getIdentityAnchor(char)
@@ -1817,11 +1972,7 @@ export function buildDerivedPromptCaches(scene, renderState) {
       .filter((entry) => normalizeText(entry?.name))
       .map((entry) => [normalizeText(entry.name).toLowerCase(), entry])
   )
-  const sanitizedSeed = sanitizeVisualPromptSeed(
-    scene?.visualPromptSeed || '',
-    scene,
-    renderState
-  )
+  const sanitizedSeed = resolveSanitizedVisualPromptSeed(scene, renderState)
 
   return {
     visualPromptSeed: sanitizedSeed.seed,
@@ -1837,6 +1988,63 @@ export function buildDerivedPromptCaches(scene, renderState) {
       propsByName
     ),
   }
+}
+
+function buildCharacterAuthorityFingerprints(scene) {
+  return Object.values(scene?.render_state?.characters || {})
+    .map((entry) => ({
+      id: normalizeText(entry?.id || entry?.name),
+      activeVariantId: normalizeText(entry?.activeVariantId),
+      variantResolverReason: normalizeText(entry?.variantResolverReason),
+      baseAppearanceInit: normalizeText(entry?.baseAppearanceInit),
+      resolvedAppearanceState: normalizeText(entry?.resolvedAppearanceState),
+    }))
+    .filter((entry) => entry.id)
+    .sort((left, right) => left.id.localeCompare(right.id))
+}
+
+export function buildSceneAuthoritySignature(scene) {
+  const environment = scene?.render_state?.environment || {}
+  const payload = {
+    setting: normalizeText(environment.locationId || scene?.setting),
+    timeOfDay: normalizeText(environment.timeOfDay || scene?.timeOfDay),
+    weatherCondition: normalizeText(environment.weatherCondition || scene?.weatherCondition),
+    spatialGroupId: normalizeText(environment.spatialGroupId || scene?.spatialGroupId),
+    spatialRole: normalizeText(environment.spatialRole || scene?.spatialRole),
+    visualPromptSeed: normalizeText(scene?.render_state?.derivedCaches?.visualPromptSeed || scene?.visualPromptSeed),
+    characters: buildCharacterAuthorityFingerprints(scene),
+  }
+  return JSON.stringify(payload)
+}
+
+export function getHistoricalPromptSnapshot(scene) {
+  const snapshot = scene?.historicalPromptSnapshot
+  if (snapshot && typeof snapshot === 'object') {
+    return {
+      prompt: normalizeText(snapshot.prompt),
+      authoritySignature: normalizeText(snapshot.authoritySignature),
+      promptSource: normalizeText(snapshot.promptSource),
+      imageMode: normalizeText(snapshot.imageMode),
+      referenceCount: Number.isFinite(Number(snapshot.referenceCount)) ? Number(snapshot.referenceCount) : 0,
+    }
+  }
+
+  if (scene?.promptUserEdited) return null
+  const legacyPrompt = normalizeText(scene?.prompt)
+  if (!legacyPrompt && !scene?.generatedImage) return null
+  return {
+    prompt: legacyPrompt,
+    authoritySignature: '',
+    promptSource: scene?.promptUserEdited ? 'manual_note' : 'legacy_snapshot',
+    imageMode: normalizeText(scene?.imageMode),
+    referenceCount: 0,
+  }
+}
+
+export function isHistoricalPromptSnapshotStale(scene, authoritySignature = '') {
+  const snapshot = getHistoricalPromptSnapshot(scene)
+  if (!snapshot || !snapshot.prompt || !snapshot.authoritySignature || !authoritySignature) return false
+  return snapshot.authoritySignature !== authoritySignature
 }
 
 export function resolveSceneRenderState(scene, projectData, previousScene) {
@@ -1882,6 +2090,17 @@ export function normalizeSceneAuthoritativeState(scene, projectData, previousSce
       ? scene.prop_visual_content_overrides
       : {},
     promptUserEdited: Boolean(scene?.promptUserEdited),
+    historicalPromptSnapshot: scene?.historicalPromptSnapshot && typeof scene.historicalPromptSnapshot === 'object'
+      ? scene.historicalPromptSnapshot
+      : undefined,
+  }
+  const authoritySignature = buildSceneAuthoritySignature(nextScene)
+  nextScene.render_state = {
+    ...render_state,
+    derivedCaches: {
+      ...derivedCaches,
+      authoritySignature,
+    },
   }
 
   return {
