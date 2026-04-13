@@ -1,6 +1,14 @@
 import { useState, useRef } from 'react'
 import { generateStructuredText, generateImage, buildDescriptionPrompt, buildSheetPrompt, CHARACTER_DESCRIPTION_SCHEMA } from '../utils/gemini'
 import { splitImageHorizontally, fileToDataUrl } from '../utils/imageUtils'
+import {
+  getActiveEmotionSelection,
+  getCharacterSheetApprovedBiometricProse,
+  getCharacterSheetApprovedStylingProse,
+  getCharacterSheetDisplayBiometric,
+  getCharacterSheetDisplayStyling,
+  withCharacterEmotionAuthorIntent,
+} from '../utils/characterSheetStabilizer'
 
 const EMOTIONS = [
   { id: 'neutral',   label: '중립', emoji: '😐' },
@@ -15,11 +23,23 @@ const EMOTIONS = [
 function buildCanonicalCharacterUpdate(character, patch = {}) {
   const next = { ...character, ...patch }
   const canonicalBase = (next.base_styling_core_en || next.styling_description_en || '').trim()
+  const wardrobeNotes = (next.sheet_wardrobe_notes_en || '').trim()
   return {
     ...next,
     base_styling_core_en: canonicalBase,
     styling_description_en: next.styling_description_en || canonicalBase,
+    sheet_base_styling_en: next.sheet_base_styling_en || canonicalBase,
+    sheet_grounded_styling_en: next.sheet_grounded_styling_en || canonicalBase,
+    sheet_style_default_styling_en: next.sheet_style_default_styling_en || '',
+    sheet_unknown_styling_en: next.sheet_unknown_styling_en || '',
+    sheet_styling_summary_en: next.sheet_styling_summary_en || [canonicalBase, wardrobeNotes].filter(Boolean).join(' ').trim() || canonicalBase,
+    sheet_biometric_summary_en: next.sheet_biometric_summary_en || next.sheet_identity_summary_en || next.sheet_biometric_description_en || next.biometric_description_en || '',
+    sheet_identity_summary_en: next.sheet_identity_summary_en || next.sheet_biometric_summary_en || next.sheet_biometric_description_en || next.biometric_description_en || '',
   }
+}
+
+function getCharacterEmotionSelectionState(character) {
+  return getActiveEmotionSelection(character)
 }
 
 function EmotionSlot({ emotion, imageUrl, onUpload }) {
@@ -61,48 +81,66 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   const [editingBiometric, setEditingBiometric] = useState(false)
   const [editingStyling,   setEditingStyling]   = useState(false)
   const [nameVal,          setNameVal]          = useState(character.name)
-  const [bioVal,           setBioVal]           = useState(character.biometric_description_en || '')
-  const [stylingVal,       setStylingVal]       = useState(character.base_styling_core_en || character.styling_description_en || '')
+  const [bioVal,           setBioVal]           = useState(getCharacterSheetApprovedBiometricProse(character))
+  const [stylingVal,       setStylingVal]       = useState(getCharacterSheetApprovedStylingProse(character))
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
   const [variantsExpanded, setVariantsExpanded] = useState(false)
   const [generatingVariantId, setGeneratingVariantId] = useState(null)
   const [variantGenError, setVariantGenError] = useState(null)
+  const activeEmotions = getCharacterEmotionSelectionState(character)
+  const displayBiometric = getCharacterSheetDisplayBiometric(character)
+  const displayStyling = getCharacterSheetDisplayStyling(character)
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
     setEditingName(false)
   }
   const handleBiometricSave = () => {
-    onUpdate({ ...character, biometric_description_en: bioVal.trim() })
+    const nextBiometric = bioVal.trim()
+    onUpdate({
+      ...character,
+      biometric_description_en: nextBiometric,
+      sheet_biometric_description_en: nextBiometric,
+      sheet_grounded_biometric_en: nextBiometric,
+      sheet_style_default_biometric_en: '',
+      sheet_unknown_biometric_en: '',
+      sheet_biometric_summary_en: nextBiometric,
+      sheet_identity_summary_en: nextBiometric,
+    })
     setEditingBiometric(false)
   }
   const handleStylingSave = () => {
     onUpdate(buildCanonicalCharacterUpdate(character, {
       base_styling_core_en: stylingVal.trim(),
       styling_description_en: stylingVal.trim(),
+      sheet_base_styling_en: stylingVal.trim(),
+      sheet_grounded_styling_en: stylingVal.trim(),
+      sheet_style_default_styling_en: '',
+      sheet_unknown_styling_en: '',
+      sheet_styling_summary_en: [(stylingVal || '').trim(), (character.sheet_wardrobe_notes_en || '').trim()].filter(Boolean).join(' ').trim(),
     }))
     setEditingStyling(false)
   }
   const toggleEmotion = (id) => {
     if (id === 'neutral') return
-    const next = character.emotions.includes(id)
-      ? character.emotions.filter(e => e !== id)
-      : [...character.emotions, id]
-    onUpdate({ ...character, emotions: next })
+    const next = activeEmotions.includes(id)
+      ? activeEmotions.filter(e => e !== id)
+      : [...activeEmotions, id]
+    onUpdate(withCharacterEmotionAuthorIntent(character, next, 'character_manage_modal'))
   }
   const handleGenerateSheet = async () => {
     if (!apiKey) { setGenError('API 키를 먼저 설정해주세요'); return }
     setGenerating(true); setGenError(null)
     try {
-      const prompt = buildSheetPrompt(character, character.emotions, styleId, customStyleDescription, customPalette, '', backgrounds)
+      const prompt = buildSheetPrompt(character, activeEmotions, styleId, customStyleDescription, customPalette, '', backgrounds)
       const refImages = styleId === 'custom' ? customImagePreviews : []
       console.log(`[캐릭터 시트: ${character.name}] 스타일: ${styleId} | 참조 이미지: ${refImages.length}개\n\n── 프롬프트 ──\n${prompt}\n──────────────────`)
       const wideUrl = await generateImage({ prompt, apiKey, referenceImages: refImages })
-      const splits = character.emotions.length === 1
+      const splits = activeEmotions.length === 1
         ? [wideUrl]
-        : await splitImageHorizontally(wideUrl, character.emotions.length)
-      const splitMap = Object.fromEntries(character.emotions.map((e, i) => [e, splits[i]]))
+        : await splitImageHorizontally(wideUrl, activeEmotions.length)
+      const splitMap = Object.fromEntries(activeEmotions.map((e, i) => [e, splits[i]]))
       onUpdate({ ...character, combinedSheet: { imageUrl: wideUrl, splits: splitMap } })
     } catch (e) {
       setGenError(e.message)
@@ -178,8 +216,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.biometric_description_en || '(없음)'}</p>
-                  <button onClick={() => { setBioVal(character.biometric_description_en || ''); setEditingBiometric(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || '(없음)'}</p>
+                  <button onClick={() => { setBioVal(getCharacterSheetApprovedBiometricProse(character)); setEditingBiometric(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -199,8 +237,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.base_styling_core_en || character.styling_description_en || '(없음)'}</p>
-                  <button onClick={() => { setStylingVal(character.base_styling_core_en || character.styling_description_en || ''); setEditingStyling(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || '(없음)'}</p>
+                  <button onClick={() => { setStylingVal(getCharacterSheetApprovedStylingProse(character)); setEditingStyling(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -216,7 +254,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
 
         <div className="flex flex-wrap gap-1.5 mb-4">
           {EMOTIONS.map(em => {
-            const active = character.emotions.includes(em.id)
+            const active = activeEmotions.includes(em.id)
             return (
               <button key={em.id} onClick={() => toggleEmotion(em.id)} disabled={em.id === 'neutral'}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border transition-all
@@ -240,10 +278,10 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
               <><svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>생성 중...</>
             ) : (
               <><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-              {hasAnySheet ? '전체 재생성' : `AI 시트 생성 (${character.emotions.length}종)`}</>
+              {hasAnySheet ? '전체 재생성' : `AI 시트 생성 (${activeEmotions.length}종)`}</>
             )}
           </button>
-          {hasAnySheet && !generating && <span className="text-xs text-gray-600">{character.emotions.length}종 생성됨</span>}
+          {hasAnySheet && !generating && <span className="text-xs text-gray-600">{activeEmotions.length}종 생성됨</span>}
           {!apiKey && <span className="text-xs text-amber-500">API 키 필요</span>}
         </div>
 
@@ -262,8 +300,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             <p className="text-xs text-gray-500">캐릭터 시트 생성 중...</p>
           </div>
         ) : (
-          <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(character.emotions.length, 6)}, 1fr)` }}>
-            {character.emotions.map(emotionId => (
+          <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(activeEmotions.length, 6)}, 1fr)` }}>
+            {activeEmotions.map(emotionId => (
               <EmotionSlot key={emotionId} emotion={emotionId} imageUrl={splits[emotionId] ?? null} onUpload={handleSlotUpload} />
             ))}
           </div>
@@ -381,17 +419,16 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey }) {
 
   const handleAdd = () => {
     if (!name.trim()) return
-    onAdd({
+    onAdd(withCharacterEmotionAuthorIntent({
       id: `char_${Date.now()}`,
       name: name.trim(),
       biometric_description_en: bioDesc     || `A character named ${name.trim()} in the story.`,
       base_styling_core_en:     stylingDesc || '',
       styling_description_en:   stylingDesc || '',
-      emotions: selectedEmotions,
       combinedSheet: null,
       variants: [],
       variantSuggestions: [],
-    })
+    }, selectedEmotions, 'character_manage_manual_add'))
   }
 
   return (

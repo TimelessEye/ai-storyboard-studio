@@ -1,3 +1,8 @@
+import {
+  getCharacterSheetApprovedBiometricProse,
+  getCharacterSheetApprovedStylingProse,
+} from './characterSheetStabilizer.js'
+
 const BASE_V1BETA = 'https://generativelanguage.googleapis.com/v1beta'
 const BASE_V1     = 'https://generativelanguage.googleapis.com/v1'
 
@@ -45,6 +50,179 @@ const GENERATED_VARIANT_SCHEMA = {
     generationConfidence: { type: 'NUMBER' },
   },
   required: ['variant_id', 'variant_name', 'description_en', 'activationEvidence', 'evidenceScenes', 'generatedBy', 'generationConfidence'],
+}
+
+const STEP3_BLOCK_REF_SCHEMA = {
+  type: 'ARRAY',
+  items: { type: 'INTEGER' },
+}
+
+const STEP3_QUOTE_SNIPPET_SCHEMA = {
+  type: 'ARRAY',
+  items: { type: 'STRING' },
+}
+
+const STEP3_DISTINCTIVE_MARKER_SCHEMA = {
+  type: 'ARRAY',
+  items: { type: 'STRING' },
+}
+
+const STEP3_RECURRING_OUTFIT_CANDIDATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    candidate_id: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    evidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    quoteSnippets: STEP3_QUOTE_SNIPPET_SCHEMA,
+  },
+  required: ['candidate_id', 'description_en', 'evidenceBlockIds', 'quoteSnippets'],
+}
+
+const STEP3_REMOVABLE_LAYER_CANDIDATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    layer_id: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    category: { type: 'STRING' },
+    evidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    quoteSnippets: STEP3_QUOTE_SNIPPET_SCHEMA,
+  },
+  required: ['layer_id', 'description_en', 'category', 'evidenceBlockIds', 'quoteSnippets'],
+}
+
+const STEP3_ACTIVATION_STATE_CANDIDATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    state_id: { type: 'STRING' },
+    state_label: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    related_layer_id: { type: 'STRING' },
+    state_type: { type: 'STRING' },
+    transitionBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    carryBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    quoteSnippets: STEP3_QUOTE_SNIPPET_SCHEMA,
+    ownerStatus: { type: 'STRING' },
+  },
+  required: ['state_id', 'state_label', 'description_en', 'related_layer_id', 'state_type', 'transitionBlockIds', 'carryBlockIds', 'quoteSnippets', 'ownerStatus'],
+}
+
+export const STEP3_EVIDENCE_ANALYSIS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    characters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          roleAliases: { type: 'ARRAY', items: { type: 'STRING' } },
+          ownedIdentityBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          ambiguousIdentityBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          coreferenceClusterHints: { type: 'ARRAY', items: { type: 'STRING' } },
+          biometric_hint_en: { type: 'STRING' },
+          faceStructureHintEn: { type: 'STRING' },
+          faceStructureEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          eyeConstructionHintEn: { type: 'STRING' },
+          eyeConstructionEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          browHintEn: { type: 'STRING' },
+          browEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          noseMouthHintEn: { type: 'STRING' },
+          noseMouthEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          facialFeatureHintEn: { type: 'STRING' },
+          facialFeatureEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          bodyFrameHintEn: { type: 'STRING' },
+          bodyFrameEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          ageBandHintEn: { type: 'STRING' },
+          ageBandEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          skinToneHintEn: { type: 'STRING' },
+          skinToneEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          distinctiveMarkers: STEP3_DISTINCTIVE_MARKER_SCHEMA,
+          distinctiveMarkerEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_hair_hint_en: { type: 'STRING' },
+          stableHairEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_silhouette_hint_en: { type: 'STRING' },
+          stableSilhouetteEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_footwear_hint_en: { type: 'STRING' },
+          stableFootwearEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          firstAppearanceBlockId: { type: 'INTEGER' },
+          recurringDefaultCandidates: {
+            type: 'ARRAY',
+            items: STEP3_RECURRING_OUTFIT_CANDIDATE_SCHEMA,
+          },
+          removableLayerCandidates: {
+            type: 'ARRAY',
+            items: STEP3_REMOVABLE_LAYER_CANDIDATE_SCHEMA,
+          },
+          activationStateCandidates: {
+            type: 'ARRAY',
+            items: STEP3_ACTIVATION_STATE_CANDIDATE_SCHEMA,
+          },
+        },
+        required: [
+          'name',
+          'roleAliases',
+          'ownedIdentityBlockIds',
+          'ambiguousIdentityBlockIds',
+          'coreferenceClusterHints',
+          'biometric_hint_en',
+          'faceStructureHintEn',
+          'faceStructureEvidenceBlockIds',
+          'eyeConstructionHintEn',
+          'eyeConstructionEvidenceBlockIds',
+          'browHintEn',
+          'browEvidenceBlockIds',
+          'noseMouthHintEn',
+          'noseMouthEvidenceBlockIds',
+          'facialFeatureHintEn',
+          'facialFeatureEvidenceBlockIds',
+          'bodyFrameHintEn',
+          'bodyFrameEvidenceBlockIds',
+          'ageBandHintEn',
+          'ageBandEvidenceBlockIds',
+          'skinToneHintEn',
+          'skinToneEvidenceBlockIds',
+          'distinctiveMarkers',
+          'distinctiveMarkerEvidenceBlockIds',
+          'stable_hair_hint_en',
+          'stableHairEvidenceBlockIds',
+          'stable_silhouette_hint_en',
+          'stableSilhouetteEvidenceBlockIds',
+          'stable_footwear_hint_en',
+          'stableFootwearEvidenceBlockIds',
+          'firstAppearanceBlockId',
+          'recurringDefaultCandidates',
+          'removableLayerCandidates',
+          'activationStateCandidates',
+        ],
+      },
+    },
+    places: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+        },
+        required: ['name', 'description_en'],
+      },
+    },
+    props: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          prop_id: { type: 'STRING' },
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          asset_type: { type: 'STRING' },
+          visual_content: { type: 'STRING' },
+        },
+        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content'],
+      },
+    },
+  },
+  required: ['characters', 'places', 'props'],
 }
 
 export const SCRIPT_ANALYSIS_SCHEMA = {
@@ -125,6 +303,30 @@ export const CHARACTER_DESCRIPTION_SCHEMA = {
     },
   },
   required: ['biometric_description_en', 'base_styling_core_en', 'styling_description_en', 'removable_layers', 'generated_variants'],
+}
+
+export const BIOMETRIC_RECOVERY_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    faceStructureHintEn: { type: 'STRING' },
+    eyeConstructionHintEn: { type: 'STRING' },
+    browHintEn: { type: 'STRING' },
+    noseMouthHintEn: { type: 'STRING' },
+    bodyFrameHintEn: { type: 'STRING' },
+    ageBandHintEn: { type: 'STRING' },
+    skinToneHintEn: { type: 'STRING' },
+    distinctiveMarkers: STEP3_DISTINCTIVE_MARKER_SCHEMA,
+  },
+  required: [
+    'faceStructureHintEn',
+    'eyeConstructionHintEn',
+    'browHintEn',
+    'noseMouthHintEn',
+    'bodyFrameHintEn',
+    'ageBandHintEn',
+    'skinToneHintEn',
+    'distinctiveMarkers',
+  ],
 }
 
 // ─── Step5 장면 설명 재생성용 스키마 (fallback seed 경로에서 사용) ──────────────
@@ -227,11 +429,11 @@ export async function generateText({ prompt, apiKey, maxOutputTokens = 2048 }) {
 
 // ─── 구조화된 JSON 생성 (responseSchema 강제) ────────────────────────────────
 // thinkingBudget: 0이면 thinking 비활성화 (단순 출력 용도), null이면 모델 기본값 사용
-export async function generateStructuredText({ prompt, apiKey, schema, maxOutputTokens = 8192, thinkingBudget = null }) {
+export async function generateStructuredText({ prompt, apiKey, schema, maxOutputTokens = 8192, thinkingBudget = null, temperature = 0.7 }) {
   let lastError = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const generationConfig = {
-      temperature: 0.7,
+      temperature,
       maxOutputTokens,
       responseMimeType: 'application/json',
       responseSchema: schema,
@@ -330,6 +532,312 @@ function extractCharacterShapeLanguage(customStyleDescription = '') {
     : ''
 }
 
+export function buildStep3EvidencePrompt(blocks = [], customStyleDescription = '') {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const numberedBlocks = (blocks || []).map((entry, index) => `[${index}] ${entry}`).join('\n')
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this only as shape-language guidance for face, hair massing, silhouette, and outfit cut.\n- Do not copy a specific person or exact costume.\n- Shape language: ${characterShapeLanguage}\n`
+    : ''
+
+  return `You are running PASS 1 for a character-sheet authority pipeline. Extract script-anchored evidence only. Do not finalize the character sheet yet.
+
+Return JSON that matches the schema exactly.
+
+PASS 1 duties:
+- Extract the character roster, places, and props.
+- For each character, extract evidence that later helps decide base/default/removable/activation-ready layers.
+- Use the numbered script blocks as the evidence source of truth. Every wardrobe candidate must cite evidenceBlockIds taken from those block numbers.
+
+Character evidence rules:
+- ownedIdentityBlockIds: include only numbered blocks that safely belong to this character and support identity slots.
+- ambiguousIdentityBlockIds: include numbered blocks that mention appearance but whose owner is unresolved in a shared scene or pronoun chain.
+- coreferenceClusterHints: list the exact script-side names, role labels, and stable appositions that belong to this character's coreference cluster. Do not include unresolved pronouns.
+- biometric_hint_en: one short English summary of immutable biological traits only.
+- Identity slots must be character-owned and slot-specific. If ownership is unresolved, the evidence must not populate identity slots and may only appear in review diagnostics.
+- faceStructureHintEn: stable face geometry only, such as rounded-soft face, angular jawline, narrow oval face, or broad cheek planes.
+- faceStructureEvidenceBlockIds: include only owned blocks that directly support the face structure hint. If ownership is unresolved, return [] and leave the hint empty.
+- eyeConstructionHintEn: stable eye construction only, such as large wide-set eyes, clean outlined eyes with minimal internal detail, almond-shaped eyes, or heavy-lidded eyes.
+- eyeConstructionEvidenceBlockIds: include only owned blocks that directly support the eye construction hint. If ownership is unresolved, return [] and leave the hint empty.
+- browHintEn: stable brow description only, such as thin understated brows, soft straight brows, or defined arched brows.
+- browEvidenceBlockIds: include only owned blocks that directly support the brow hint. If ownership is unresolved, return [] and leave the hint empty.
+- noseMouthHintEn: stable nose and mouth treatment only, such as a tiny nose and small mouth treated as minimal marks, a compact nose-mouth grouping, or softly defined lips with a short nose.
+- noseMouthEvidenceBlockIds: include only owned blocks that directly support the nose/mouth hint. If ownership is unresolved, return [] and leave the hint empty.
+- facialFeatureHintEn: stable facial feature geometry only, such as large wide-set eyes, thin understated brows, and compact nose and mouth.
+- facialFeatureEvidenceBlockIds: include only owned blocks that directly support the facial feature hint. If ownership is unresolved, return [] and leave the hint empty.
+- bodyFrameHintEn: stable body/frame proportions only, such as compact build, delicate frame, broad-shouldered frame, or lanky proportions.
+- bodyFrameEvidenceBlockIds: include only owned blocks that directly support the body/frame hint. If ownership is unresolved, return [] and leave the hint empty.
+- ageBandHintEn: stable apparent age band only, such as child, teen, young adult, middle-aged adult, or elderly adult.
+- ageBandEvidenceBlockIds: include only owned blocks that directly support the age-band hint. If ownership is unresolved, return [] and leave the hint empty.
+- skinToneHintEn: stable skin tone only when the script supports it clearly.
+- skinToneEvidenceBlockIds: include only owned blocks that directly support the skin-tone hint. If ownership is unresolved, return [] and leave the hint empty.
+- distinctiveMarkers: stable identity markers only, such as freckles, a mole, a scar, dimples, or pronounced eyelids. If none are safely supported, return [].
+- distinctiveMarkerEvidenceBlockIds: include only owned blocks that directly support the distinctive markers. If ownership is unresolved, return [] and keep distinctiveMarkers empty.
+- roleAliases: include the exact script-side labels that refer to this same character, including original-language names, role labels, and stable appositions. Do not include ambiguous pronouns.
+- stable_hair_hint_en: stable hair length/style/layering if the script supports it. Hair is usually a base anchor.
+- stable_hair_hint_en must describe what the hair IS, not what it is doing in a single beat. Good: "shoulder-length straight dark hair". Bad: "hair that moves with the wind", "windblown hair", "hair glowing in dawn light".
+- stableHairEvidenceBlockIds: include only owned blocks that directly support the stable hair hint. If ownership is unclear, return [] and leave the hint empty.
+- stable_silhouette_hint_en: stable cut, length, or shape cues that help anchor cross-scene identity. Keep removable outerwear out unless it is clearly story-wide default.
+- stable_silhouette_hint_en should describe persistent garment structure, not camera mood or action. Good: "a sleeveless midi dress with a soft A-line silhouette". Bad: "dress fluttering in motion", "dramatic silhouette in backlight".
+- stableSilhouetteEvidenceBlockIds: include only owned blocks that directly support the stable silhouette hint. If ownership is unclear, return [] and leave the hint empty.
+- stable_footwear_hint_en: fill this only when footwear behaves like a stable visible default across multiple beats. Otherwise return an empty string.
+- stableFootwearEvidenceBlockIds: include only owned blocks that directly support the stable footwear hint. If ownership is unclear, return [] and leave the hint empty.
+- firstAppearanceBlockId: the first numbered block where the character clearly appears, or -1 if unavailable.
+
+recurringDefaultCandidates rules:
+- Use this only for story-wide recurring default outfit assemblies.
+- A single vivid line is not enough.
+- Use majority recurrence, not first-on-screen vividness, as the trigger. A recurring default candidate should reflect the common assembly across multiple relevant beats, not one memorable sentence.
+- Do not include any state with explicit on/off transition evidence.
+- Do not emit a recurring default candidate when the owner of the clothing line is unclear. Shared-scene ambiguity should be omitted rather than guessed.
+
+removableLayerCandidates rules:
+- Outerwear belongs here by default: cardigan, coat, jacket, scarf, apron, hat, gloves, and similar removable styling layers.
+- Do not put props, bouquets, flowers, letters, photographs, bottles, or other held objects here.
+- Do not emit removableLayerCandidates from ambiguous shared-scene wording unless the layer is explicitly tied to the character by name or role label.
+
+activationStateCandidates rules:
+- Extract only explicit wardrobe state changes or authoritative carry-state candidates.
+- state_type must be one of: put_on, take_off, recurring_default, persistent_after_transition, none.
+- transitionBlockIds should only contain blocks with explicit on/off transition wording.
+- carryBlockIds should only contain later blocks that still imply the same wardrobe state.
+- If the same wardrobe state appears once as an action phrase and once as a state phrase, collapse them into ONE canonical state candidate. Use the transition wording only as evidence, not as a second candidate.
+- Prefer a state label such as "Ella with Light Pink Cardigan" over an action label such as "Ella puts on a light pink cardigan".
+- description_en must describe the resulting visual state, not the action beat. Good: "Ella wears a light pink cardigan over her cream dress." Bad: "Ella puts on a light pink cardigan."
+- Do not create anti-state candidates like "without cardigan", "no coat", or "base look only".
+- Do not create a candidate when the evidence is merely a generic phrase such as "morning", "dressing up", or "persistent state" without a clear wardrobe delta.
+- ownerStatus must be "owned" only when the transition/carry wording is clearly attributable to this character. If attribution is unclear in a shared scene, mark it "ambiguous" and the candidate should otherwise be omitted when possible.
+- If there is no safe activation-ready state, return [].
+
+Guardrails:
+- Resolve identity slots only from character-owned evidence. Shared-scene or pronoun ambiguity must go to ambiguousIdentityBlockIds instead of being guessed.
+- first-on-screen is a weak tie-breaker only. It is not enough to define the base by itself.
+- Outerwear should remain removable unless there is explicit state change plus carry risk, strong recurrence, or clear narrative importance.
+- When owner attribution is unclear, do not guess. Leave the evidence unclaimed instead of assigning it to a character.
+- Do not invent new scenes, props, or characters.
+- Keep quoteSnippets short and verbatim from the block when possible.
+- quoteSnippets should capture the smallest explicit wardrobe evidence phrase, not generic mood/time wording.
+${shapeHintBlock}
+Numbered script blocks:
+${numberedBlocks}`
+}
+
+export function buildCharacterSheetSynthesisPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this as inspiration for face design, proportions, hair massing, silhouette language, and clothing shape treatment only.\n- Do NOT copy a specific person or exact costume from the reference.\n- Character shape language: ${characterShapeLanguage}\n`
+    : ''
+  const filledBgs = (backgrounds || []).filter(b => b.description && b.description.trim())
+  const eraBlock = filledBgs.length > 0
+    ? `\nEra and Setting Context: ${filledBgs.map(b => b.description.trim()).join('; ')}. Infer clothing, materials, and accessories appropriate for this era and setting.\n`
+    : ''
+  const priorBlock = priorAuthoritySummary
+    ? `\nExisting project authority prior for this same character:\n${priorAuthoritySummary}\n- Prior approved identity authority is the default source of truth for identity slots only when it remains character-specific and non-generic.\n- Preserve prior approved identity richness unless new owned evidence is both character-owned and slot-specific enough to justify replacement.\n- If the prior has already collapsed into generic shorthand or a shared cast template, treat it as review-needed and do not preserve it as a trusted differentiator.\n- Do not copy from a prior if the current owned script evidence clearly contradicts it.\n- Do not import any styling from other characters.\n`
+    : ''
+  const peerBlock = peerIdentitySummary
+    ? `\nOther principal characters already grounded in this project:\n${peerIdentitySummary}\n- These peer summaries are contrast anchors, not source material.\n- Do not mirror another principal character's full biometric slot stack unless the current character's owned evidence or approved prior explicitly supports the same structure.\n- If this character lacks owned evidence for a slot, preserve their own prior authority or leave the slot sparse for review rather than copying a peer template.\n`
+    : ''
+
+  return `You are running PASS 2 for a deterministic character-sheet pipeline. Produce a draft character sheet in English for "${name}" using the script excerpt plus the evidence summary.
+
+The output must match the schema exactly.
+
+Evidence summary:
+${evidenceSummary || '- No extra evidence summary was provided.'}
+
+Authority order:
+- prior approved identity anchor
+- owned identity evidence from PASS 1
+- owned wardrobe evidence from PASS 1
+- draft wording
+
+Critical taxonomy rules:
+- base_styling_core_en = canonical identity plus stable silhouette anchors only.
+- Hair should almost always be explicit in the base.
+- Hair phrasing must be stable and identity-anchoring, not directorial or scene-reactive. Reject phrases such as "hair that moves with the wind", "windblown hair", "hair glowing in dawn light", or other beat-specific phrasing.
+- Footwear belongs in the base only when it behaves like a stable visible default.
+- The base should be rich enough to anchor the character across scenes: stable hair, stable garment cut/length/silhouette, and stable default footwear when justified by evidence.
+- Outerwear defaults to removable_layers, not the base.
+- default_outfit_state_en is allowed only for a story-wide recurring default assembly.
+- default_outfit_state_en must NEVER absorb an explicit on/off wardrobe transition.
+- generated_variants must be activation-ready only.
+- generated_variants must be deduplicated by wardrobe state. If "with cardigan" and "puts on cardigan" point to the same state, return only one canonical state variant and let the transition wording live in the evidence.
+- Do not create anti-state variants such as "without cardigan", "no coat", or "base look only".
+- If a layer is temporary or one-off, keep it removable and return [] for generated_variants.
+- If a draft state can be phrased as either an action or a resulting state, always choose the resulting state as the variant and keep the action only in activation evidence.
+
+Field guidance:
+- biometric_description_en: immutable biological traits only.
+- biometric_description_en must explicitly cover these slots for a principal character whenever they are available from prior authority or owned evidence: face geometry, eye construction, brow description, nose/mouth treatment, body/frame proportions, and a single canonical age band.
+- If skin tone or distinctive markers are safely supported, include them as supporting biometric details without replacing the core slot coverage above.
+- Generic beauty shorthand is not enough. Phrases such as "delicate features", "soft, rounded face", or "light and compact build" may appear only as supporting language after slot-specific detail, never as the entire biometric description.
+- Treat each biometric slot as a separate identity field. If a slot is unresolved or owner-ambiguous, keep it sparse for review instead of filling it with a generic beauty template.
+- If a prior or draft has already collapsed into a shared cast template, do not preserve that collapse as a trusted differentiator.
+- Do not output conflicting age bands. Emit one normalized age-band value only.
+- base_styling_core_en: identity-rich canonical look plus stable hair, stable silhouette, and stable default styling anchors only.
+- base_styling_core_en should not be thinner than a usable identity anchor. Prefer "shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette" over "Hair that moves with the wind. Sleeveless dress."
+- For principal recurring cast, do not stop at a useless sparse line if trusted prior, owned evidence, or stable anchors already provide a more useful grounded base.
+- Invalid styling outputs include sparse one-liners such as "A woman with medium-length hair." and outerwear-only bases such as "A woman with medium-length hair, wearing a coat." when stronger grounded base anchors are available.
+- styling_description_en: mirror base_styling_core_en exactly.
+- removable_layers: removable styling layers only.
+- generated_variants: only activation-ready variants with clear visual delta and real activation evidence.
+
+Rules for all fields:
+- Use the evidence summary as the priority signal over any single vivid line from the excerpt.
+- Majority recurrence is a supporting signal, not a sufficient condition by itself.
+- A default outfit requires persistent recurrence plus no explicit removable/on-off contradiction.
+- Treat the script excerpt as character-scoped context. Do not borrow styling cues that belong to other characters in the same scene cluster.
+- For a recurring main character under sparse script evidence, treat the existing approved character bible/model sheet as the default authority and only change it when the new owned evidence explicitly contradicts or extends it.
+- Keep grounded script facts, approved style-default carryovers, and unresolved unknowns conceptually separate. Do not collapse them into one vague fallback sentence.
+- If evidence is ambiguous, preserve the prior approved identity richness instead of flattening to a generic base.
+- If trusted prior or owned evidence contains a richer character-specific styling anchor, do not regress to a sparse generic one-liner.
+- If prior authority is generic shorthand, expand it into slot-specific detail rather than paraphrasing the shorthand when it still reads as character-specific. If it has already collapsed into a shared cast template, keep the affected slot sparse for review instead of preserving the collapse.
+- Do not let a single coat/cardigan line override a more stable recurring dress or silhouette signal.
+- Do not use vague placeholders such as "a female figure" or "someone".
+- Make one concrete decision when the script is sparse, but stay inside the evidence hierarchy.
+- Invalid biometric outputs include generic-only descriptions with missing structure slots or contradictory age strings such as "young adult young adult; child".
+- Do not collapse different principal characters into the same beauty template. If another character already reads as rounded-soft face + wide-set eyes + thin brows + tiny nose-mouth + delicate build, that exact stack must not be reused here without owned evidence.
+- When another principal character already occupies one biometric signature, choose a different owned or prior-supported slot configuration for at least two core slots rather than lightly paraphrasing the same template.
+- Do NOT invent unsupported differences just to force contrast. If owned evidence and approved prior do not justify a distinguishing slot, keep the slot sparse for review instead of hallucinating a new trait.
+- final prose is derived output only. Do not let a generic summary sentence replace or redefine the slot-level identity authority.
+- Write slot-faithful phrases that can survive a later scaffold-and-validation pass. Do not compress multiple slots into one vague beauty sentence.
+- emotions_detected should contain only detector-style labels for this character. Do not mix in author intent or frame-level mood.
+${shapeHintBlock}${eraBlock}${priorBlock}${peerBlock}
+Script excerpt:
+"""
+${scriptContext}
+"""`
+}
+
+export function buildBiometricRecoveryPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this only to shape the stable face design, feature construction, and body proportions.\n- Character shape language: ${characterShapeLanguage}\n`
+    : ''
+  const filledBgs = (backgrounds || []).filter((b) => b.description && b.description.trim())
+  const eraBlock = filledBgs.length > 0
+    ? `\nEra and Setting Context: ${filledBgs.map((b) => b.description.trim()).join('; ')}.\n`
+    : ''
+  const priorBlock = priorAuthoritySummary
+    ? `\nExisting project authority prior for this same character:\n${priorAuthoritySummary}\n- Preserve richer approved biometric authority unless new owned evidence is slot-specific enough to justify replacement.\n- If the prior is stable but generic shorthand, expand it into slot-specific biometric detail rather than repeating the shorthand.\n- If the prior has already collapsed into a generic or shared cast template, do not treat it as a trusted differentiator. Leave unsupported slots sparse for review.\n- Do not repair unresolved slots with generic beauty wording.\n`
+    : ''
+  const peerBlock = peerIdentitySummary
+    ? `\nOther principal characters already grounded in this project:\n${peerIdentitySummary}\n- Use these only to avoid cross-character template collapse.\n- Do not copy or lightly paraphrase another character's slot signature.\n`
+    : ''
+
+  return `You are repairing a flattened character biometric description for "${name}".
+
+Return JSON that matches the schema exactly.
+
+Evidence summary:
+${evidenceSummary || '- No extra evidence summary was provided.'}
+
+Return slot-specific biometric hints only:
+- faceStructureHintEn: face geometry only
+- eyeConstructionHintEn: eye construction only
+- browHintEn: brow description only
+- noseMouthHintEn: nose and mouth treatment only
+- bodyFrameHintEn: body/frame proportions only
+- ageBandHintEn: ONE canonical value only: child, teen, young adult, adult, middle-aged adult, elderly adult
+- skinToneHintEn: only if safely supported
+- distinctiveMarkers: only stable identity markers
+
+Rules:
+- Generic-only wording is invalid. Phrases like "delicate features", "soft, rounded face", or "light and compact build" cannot stand alone without slot-specific detail.
+- Do not emit contradictory age strings such as "young adult young adult; child".
+- Use character-owned evidence and prior approved identity authority. Do not borrow details from other characters.
+- Preserve richer prior identity detail unless current owned evidence clearly contradicts it.
+- If owned evidence is weak, do not fill the gap with a shared beauty-template default. Preserve this character's own approved authority or leave the slot empty for review.
+- Rich but same is invalid. Two principal characters should not resolve to the same face/eye/brow/nose-mouth/body signature unless owned evidence explicitly supports that similarity.
+- If the current prior is generic shorthand, expand it into slot-specific detail instead of repeating generic beauty wording.
+- Do NOT fabricate slot differences merely to avoid overlap. If a differentiating slot is unsupported, leave it empty for review.
+- The final prose description will be derived from these slots downstream. Do not optimize for a generic polished sentence; optimize for slot-specific identity authority.
+
+Acceptable slot granularity examples:
+- faceStructureHintEn: "narrow oval face with a tapered chin" OR "broad cheek planes with a short jawline" OR "rounded-soft face geometry with simplified planes"
+- eyeConstructionHintEn: "narrower almond eyes with heavier lids" OR "small alert eyes set closer together" OR "large wide-set eyes with clean outlines and minimal internal detail"
+- browHintEn: "soft straight brows" OR "defined arched brows" OR "thin understated brows"
+- noseMouthHintEn: "a neat short nose with a firmer mouth line" OR "a compact nose-mouth grouping with a short philtrum" OR "a tiny nose and small mouth treated as minimal marks"
+- bodyFrameHintEn: "a taller narrow-shouldered frame" OR "a sturdier torso with slightly longer limbs" OR "compact head-to-body proportions with a light, delicate build"
+- Do not copy any example literally unless the current character's owned evidence or approved prior actually supports it.
+- The examples above are contrasting options, not defaults. Do not repeatedly choose the same rounded-soft / wide-set / thin-brow / tiny-nose / delicate-build stack for every principal character.
+
+${shapeHintBlock}${eraBlock}${priorBlock}${peerBlock}
+Character-scoped script excerpt:
+"""
+${scriptContext}
+"""`
+}
+
+export function buildContrastiveBiometricRecoveryPrompt(
+  name,
+  scriptContext = '',
+  currentBiometric = '',
+  currentBase = '',
+  evidenceSummary = '',
+  peerName = '',
+  peerBiometric = '',
+  peerBase = '',
+  customStyleDescription = '',
+  backgrounds = [],
+  priorAuthoritySummary = ''
+) {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this only to shape the stable face design, feature construction, and body proportions.\n- Character shape language: ${characterShapeLanguage}\n`
+    : ''
+  const filledBgs = (backgrounds || []).filter((b) => b.description && b.description.trim())
+  const eraBlock = filledBgs.length > 0
+    ? `\nEra and Setting Context: ${filledBgs.map((b) => b.description.trim()).join('; ')}.\n`
+    : ''
+  const priorBlock = priorAuthoritySummary
+    ? `\nExisting project authority prior for this same character:\n${priorAuthoritySummary}\n- Preserve richer approved biometric authority unless owned evidence is slot-specific enough to justify replacement.\n- If the prior is stable but generic shorthand, expand it into slot-specific biometric detail instead of repeating the shorthand.\n- If the prior has already collapsed into a generic or shared cast template, do not preserve it as a trusted differentiator.\n`
+    : ''
+
+  return `You are repairing shared biometric template collapse for "${name}".
+
+Return JSON that matches the schema exactly.
+
+Current character biometric draft:
+- biometric: ${currentBiometric || '(empty)'}
+- base: ${currentBase || '(empty)'}
+
+Owned evidence summary:
+${evidenceSummary || '- No extra evidence summary was provided.'}
+
+Peer character to contrast against:
+- peer name: ${peerName || '(none)'}
+- peer biometric: ${peerBiometric || '(empty)'}
+- peer base: ${peerBase || '(empty)'}
+
+Return slot-specific biometric hints only:
+- faceStructureHintEn: face geometry only
+- eyeConstructionHintEn: eye construction only
+- browHintEn: brow description only
+- noseMouthHintEn: nose and mouth treatment only
+- bodyFrameHintEn: body/frame proportions only
+- ageBandHintEn: ONE canonical value only: child, teen, young adult, adult, middle-aged adult, elderly adult
+- skinToneHintEn: only if safely supported
+- distinctiveMarkers: only stable identity markers
+
+Rules:
+- Rich but same is invalid. The current character must not resolve to the same face/eye/brow/nose-mouth/body template as the peer character.
+- Do not copy or lightly paraphrase the peer biometric.
+- Keep delicate specificity if it fits the current character, but differentiate the slot values themselves.
+- Generic-only wording is invalid. Phrases like "delicate features", "soft, rounded face", or "light and compact build" cannot stand alone without slot-specific detail.
+- Use owned evidence and prior approved authority first. If they are weak, refine within the current character's own base/style context rather than collapsing into a shared beauty template.
+- If the peer already uses a rounded-soft / wide-set / thin-brow / tiny-nose / delicate-build stack, do not reuse that exact stack here without strong owned evidence.
+- When the current prior is generic shorthand, expand it into a different slot-specific signature rather than lightly rephrasing the peer or the shorthand.
+- Do NOT fabricate a new slot value merely to differ from the peer. If the owned evidence is unresolved, keep the slot sparse and let the caller review it.
+- Do not emit contradictory age strings.
+- The final prose description will be derived from these slots downstream. Do not optimize for generic polished beauty wording.
+
+${shapeHintBlock}${eraBlock}${priorBlock}
+Character-scoped script excerpt:
+"""
+${scriptContext}
+"""`
+}
+
 export function buildDescriptionPrompt(name, scriptContext, customStyleDescription = '', backgrounds = []) {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
@@ -349,12 +857,17 @@ Era and Setting Context: ${filledBgs.map(b => b.description.trim()).join('; ')}.
 
   return `You are an art director for an animated production. Based on the following Korean script excerpt, describe the character "${name}"'s physical appearance in English as a canonical base package plus optional activation-ready variants.
 
-FIELD 1 — biometric_description_en (immutable biological traits, 1-2 sentences):
+FIELD 1 – biometric_description_en (immutable biological traits, 1-2 sentences):
 - Include ONLY: facial bone structure, facial features (eye/nose/lip shape), race/ethnicity, base skin tone, eye color, approximate age range, skeletal frame size and height, and overall visual impression.
 - STRICTLY EXCLUDE: any hair attributes (color, length, texture, style), body weight/muscle mass, clothing, accessories.
+- The final biometric description must explicitly cover face geometry, eye construction, brow description, nose/mouth treatment, body/frame proportions, and one normalized age band.
+- Generic shorthand like "delicate features", "soft, rounded face", or "light and compact build" is invalid unless those slot-specific details are already present.
 
 FIELD 2 — base_styling_core_en (canonical mutable default, 1-2 sentences):
 - Include ONLY the neutral, persistent default look that should survive across the story: hairstyle, base outfit, accessories, makeup, and default body condition if they are stable.
+- Hair is almost always a base anchor and should usually be explicit. Include stable silhouette cues. Include footwear only when it behaves like a stable, visible default rather than a one-off detail.
+- Use recurrence and majority presence as the threshold: base should reflect what stays true across multiple scenes or the dominant recurring default, not a single vivid sentence.
+- A single strong line about a coat/cardigan/jacket is NOT enough to move outerwear into the base or the default outfit state.
 - Keep the base specific enough to anchor the character across shots. If stable in the excerpt, include default footwear, whether outerwear is normally absent or present, basic silhouette, and basic hair layering/length.
 - STRICTLY EXCLUDE temporary outerwear, removable scene-specific layers, weather gear, momentary styling changes, and any item that appears only in a subset of scenes unless it is clearly the lasting default.
 - If the evidence is ambiguous, prefer a weaker/sparser base over an overcommitted wrong base.
@@ -376,6 +889,7 @@ FIELD 5 — generated_variants:
 - Create a variant ONLY when it adds a clear visual delta relative to FIELD 2 and that delta can be tied to usable activationEvidence.
 - If a candidate merely repeats FIELD 2, restates the same default outfit, or only says the character is wearing the base clothes, DO NOT return it as a variant.
 - A removable layer by itself is not enough to force a variant. If it is just a temporary layer with weak activation evidence, keep it in removable_layers and return [] for generated_variants.
+- Promote a removable layer into a generated variant only when the excerpt supports an activation-ready state through explicit state change, subsequent carry risk, strong recurrence, or clear narrative importance.
 - Each variant MUST include:
   - variant_id
   - variant_name
@@ -390,6 +904,9 @@ FIELD 5 — generated_variants:
 Optional taxonomy field:
 - default_outfit_state_en: an optional recurring default outfit state layered on top of base_styling_core_en.
 - Use it only when repeated outerwear or a repeated outfit combination behaves like a common default state but should still stay separate from the canonical base.
+- Use it only when a story-wide recurring default assembly appears across multiple beats/scenes as the common everyday outfit state.
+- Majority recurring is a supporting signal, not a sufficient condition by itself.
+- NEVER use default_outfit_state_en to absorb an explicit on/off wardrobe transition, a temporary outerwear beat, or a state that is clearly switched on and off inside the story.
 - Leave it as an empty string when the excerpt does not justify a stable default outfit state.
 
 Rules for ALL fields:
@@ -409,9 +926,18 @@ ${scriptContext}
 // ─── 대본 전체 분석 프롬프트 (인물 + 장소 추출) ──────────────────────────────
 export function buildScriptAnalysisPrompt(script, customStyleDescription = '') {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const taxonomyRuleBlock = `
+[WARDROBE TAXONOMY GUARDRAILS]
+- Treat every character sheet as a four-layer taxonomy: base look, default outfit state, removable layers, and activation-ready variants.
+- base_styling_core_en must describe the story-wide canonical identity anchor. Hair should almost always be explicit in the base. Stable silhouette cues belong in the base. Shoes belong in the base only when they are a stable, visible default across multiple scenes or the dominant recurring default.
+- Use recurrence and majority presence as the threshold for base/default decisions. A single vivid line is not enough to move an item into the base.
+- Outerwear should default to removable_layers. A single strong mention of a coat, cardigan, jacket, scarf, or similar layer must not promote it into the base or the default outfit state by itself.
+- default_outfit_state_en is allowed only for a story-wide recurring default assembly layered on top of the base. It must never absorb an explicit on/off wardrobe transition or any state that is toggled inside the story.
+- generated_variants must be activation-ready only. Promote a removable layer into a variant only when there is explicit state change plus carry risk, strong recurrence, or clear narrative importance. Carry-only wording or one-off scene wording is not enough.
+`
   const shapeHintBlock = characterShapeLanguage
-    ? `\n\n[참조 스타일의 캐릭터 조형 힌트]\n- 아래 캐릭터 스타일 힌트는 얼굴형, 눈매, 머리 덩어리 처리, 비율감, 실루엣, 의상 형태감에만 참고해라.\n- 특정 인물이나 특정 의상을 그대로 복제하지는 마라.\n- 캐릭터 스타일 힌트: ${characterShapeLanguage}`
-    : ''
+    ? `${taxonomyRuleBlock}\n\n[참조 스타일의 캐릭터 조형 힌트]\n- 아래 캐릭터 스타일 힌트는 얼굴형, 눈매, 머리 덩어리 처리, 비율감, 실루엣, 의상 형태감에만 참고해라.\n- 특정 인물이나 특정 의상을 그대로 복제하지는 마라.\n- 캐릭터 스타일 힌트: ${characterShapeLanguage}`
+    : taxonomyRuleBlock
 
   return `다음 대본을 분석하여 등장인물, 장소, 주요 소품을 추출해줘.
 
@@ -602,8 +1128,8 @@ The reference image governs art style (line quality, shading, color treatment) o
 
   // 배리언트 시트 생성 시: 3단 Cascading Override 구조 사용 (biometric + baseStyling + variantOverride)
   // Base 시트 생성 시: biometric + styling 결합 (완전한 캐릭터 묘사)
-  const biometric   = (character.biometric_description_en || character.description || '').trim()
-  const baseStyling = (character.base_styling_core_en || character.styling_description_en || '').trim()
+  const biometric = getCharacterSheetApprovedBiometricProse(character)
+  const baseStyling = getCharacterSheetApprovedStylingProse(character)
   const appearanceBlock = variantDescription
     ? `[BIOMETRIC IDENTITY]: ${biometric}
 [BASE STYLING]: ${baseStyling}

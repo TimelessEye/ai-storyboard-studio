@@ -34,6 +34,11 @@ const CONTENT_REVEAL_RE = /\b(read(?:ing|s)?|look(?:ing|s)? at|glance(?:s|d|ing)
 const WARDROBE_SPECIFICITY_RE = /\b(cardigan|dress|one[- ]piece|skirt|pants|trousers|jeans|coat|jacket|shirt|blouse|hoodie|sweater|uniform|robe|apron|boots|sandals|shoes|top)\b/i
 const WARDROBE_SCENE_CUE_RE = /\b(cardigan|dress|one[- ]piece|skirt|pants|trousers|jeans|coat|jacket|shirt|blouse|hoodie|sweater|uniform|robe|apron|boots|sandals|shoes|top)\b|가디건|원피스|바지|치마|드레스|코트|자켓|재킷|셔츠|블라우스|니트|후드|원피스|상의|하의/i
 
+const HAIR_ANCHOR_RE = /\b(hair|hairstyle|bob|braid|ponytail|bangs|fringe|bun|wavy|curly|straight|layered|shoulder-length|long hair|short hair)\b/i
+const SILHOUETTE_ANCHOR_RE = /\b(silhouette|a-line|fitted|loose|tailored|slim|oversized|midi|maxi|ankle-length|waistline|hemline|straight-cut|flared|pleated)\b/i
+const OUTERWEAR_LAYER_RE = /\b(cardigan|coat|jacket|blazer|hoodie|sweater|scarf|shawl|cloak|apron|vest|parka|outerwear)\b/i
+const EXPLICIT_WARDROBE_STATE_RE = /\b(puts? on|takes? off|wears? over|removes?|throws? on|pulls? on|slips? on|buttons?|unzips?|drapes?|wraps?|걸치|벗|입고|갈아입|집어 들|걸쳐)\b/i
+
 const TAXONOMY_STOP_WORDS = new Set(['a', 'an', 'and', 'her', 'his', 'the', 'with', 'simple', 'soft', 'long', 'short'])
 
 const WARNING_CLASSIFICATION_BY_CODE = Object.freeze({
@@ -45,6 +50,10 @@ const WARNING_CLASSIFICATION_BY_CODE = Object.freeze({
   'character.variant.scene_conflict_possible': 'variant contract mismatch',
   'prompt.appearance.parity_mismatch': 'prompt/state parity',
   'character.wardrobe.authority_mismatch': 'authoring/authority mismatch',
+  'character.base_style.hair_underspecified': 'authoring/authority mismatch',
+  'character.base_style.silhouette_underspecified': 'authoring/authority mismatch',
+  'character.base_style.outerwear_overpromoted': 'authoring/authority mismatch',
+  'character.default_outfit.explicit_state_conflict': 'authoring/authority mismatch',
   'scene.persistence.snapshot_stale': 'persistence drift',
   'scene.persistence.snapshot_untracked': 'persistence drift',
 })
@@ -66,6 +75,10 @@ export const INTERNAL_ONLY_WARNING_CODES = Object.freeze([
   'rule.staging.anchor',
   'prompt.appearance.parity_mismatch',
   'character.wardrobe.authority_mismatch',
+  'character.base_style.hair_underspecified',
+  'character.base_style.silhouette_underspecified',
+  'character.base_style.outerwear_overpromoted',
+  'character.default_outfit.explicit_state_conflict',
   'scene.persistence.snapshot_stale',
   'scene.persistence.snapshot_untracked',
 ])
@@ -591,6 +604,55 @@ function hasWardrobeSpecificity(description) {
   return WARDROBE_SPECIFICITY_RE.test(normalizeText(description))
 }
 
+function hasHairAnchor(description) {
+  return HAIR_ANCHOR_RE.test(normalizeText(description))
+}
+
+function hasSilhouetteAnchor(description) {
+  return SILHOUETTE_ANCHOR_RE.test(normalizeText(description))
+}
+
+function hasOuterwearAnchor(description) {
+  return OUTERWEAR_LAYER_RE.test(normalizeText(description))
+}
+
+function collectVariantEvidenceCorpus(character) {
+  return [
+    ...(Array.isArray(character?.variants) ? character.variants : []),
+    ...(Array.isArray(character?.variantSuggestions) ? character.variantSuggestions : []),
+  ]
+    .map((variant) => {
+      const evidence = (variant?.activationEvidence && typeof variant.activationEvidence === 'object')
+        ? variant.activationEvidence
+        : {}
+      return [
+        variant?.variant_name,
+        variant?.description_en,
+        evidence?.keywords,
+        evidence?.textIncludes,
+      ].flat().filter(Boolean).join(' ')
+    })
+    .join(' ')
+}
+
+function characterHasExplicitWardrobeStateEvidence(character) {
+  return EXPLICIT_WARDROBE_STATE_RE.test(collectVariantEvidenceCorpus(character))
+}
+
+function removableLayerCorpus(character) {
+  return (Array.isArray(character?.removable_layers) ? character.removable_layers : [])
+    .map((layer) => normalizeText(layer?.description_en || layer?.layer_id))
+    .filter(Boolean)
+    .join(' ')
+}
+
+function isPrimaryCharacterReviewScene(projectData, scene, character) {
+  const scenes = Array.isArray(projectData?.scenes) ? projectData.scenes : []
+  const firstRelevantScene = scenes.find((entry) => sceneIncludesCharacter(entry, character))
+  if (!firstRelevantScene) return true
+  return normalizeText(firstRelevantScene?.id || firstRelevantScene?.scene_id) === normalizeText(scene?.id || scene?.scene_id)
+}
+
 function getPropSentenceEvidence(scene, prop) {
   const sceneText = normalizeText(scene?.text)
   if (!sceneText) {
@@ -969,11 +1031,75 @@ function buildBaseSceneValidation(scene, projectData, previousScene = null) {
       || characterStates[character.name]
       || null
     const sceneHasWardrobeCue = sceneContainsWardrobeCueForCharacter(scene, character)
+    const baseStyling = getBaseStylingCore(character)
+    const defaultOutfit = normalizeText(character?.default_outfit_state_en)
+    const reviewScene = isPrimaryCharacterReviewScene(projectData, scene, character)
     const assignedVariantId = assignments[character.id] || assignments[character.name] || ''
 
     if (!sceneHasWardrobeCue && variants.length === 0) return
 
-    if (sceneHasWardrobeCue && !hasWardrobeSpecificity(getBaseStylingCore(character))) {
+    if (reviewScene && baseStyling && !hasHairAnchor(baseStyling)) {
+      issues.push(makeIssue({
+        code: 'character.base_style.hair_underspecified',
+        severity: 'warning',
+        entityType: 'character',
+        entityId: character.id || character.name,
+        field: 'base_styling_core_en',
+        message: `Character "${character.name}" base styling is missing a stable hair anchor, which weakens canonical identity continuity.`,
+        evidenceSource: 'character.base_styling_core_en',
+        suggestedAction: 'Review base_styling_core_en and make stable hair length/style/layering explicit unless the project intentionally abstracts hair.',
+      }))
+    }
+
+    if (reviewScene && baseStyling && !hasSilhouetteAnchor(baseStyling)) {
+      issues.push(makeIssue({
+        code: 'character.base_style.silhouette_underspecified',
+        severity: 'warning',
+        entityType: 'character',
+        entityId: character.id || character.name,
+        field: 'base_styling_core_en',
+        message: `Character "${character.name}" base styling is missing a stable silhouette anchor.`,
+        evidenceSource: 'character.base_styling_core_en',
+        suggestedAction: 'Add stable silhouette cues such as cut, length, or shape so the base can anchor cross-scene continuity.',
+      }))
+    }
+
+    if (
+      reviewScene
+      && ((baseStyling && hasOuterwearAnchor(baseStyling)) || (defaultOutfit && hasOuterwearAnchor(defaultOutfit)))
+      && OUTERWEAR_LAYER_RE.test(removableLayerCorpus(character))
+    ) {
+      issues.push(makeIssue({
+        code: 'character.base_style.outerwear_overpromoted',
+        severity: 'warning',
+        entityType: 'character',
+        entityId: character.id || character.name,
+        field: defaultOutfit ? 'default_outfit_state_en' : 'base_styling_core_en',
+        message: `Character "${character.name}" appears to mix removable outerwear into the canonical base/default outfit state.`,
+        evidenceSource: 'character.base_styling_core_en + default_outfit_state_en + removable_layers',
+        suggestedAction: 'Keep single-scene or toggled outerwear in removable_layers unless it truly acts as a story-wide recurring default assembly.',
+      }))
+    }
+
+    if (
+      reviewScene
+      && defaultOutfit
+      && characterHasExplicitWardrobeStateEvidence(character)
+      && hasOuterwearAnchor(defaultOutfit)
+    ) {
+      issues.push(makeIssue({
+        code: 'character.default_outfit.explicit_state_conflict',
+        severity: 'warning',
+        entityType: 'character',
+        entityId: character.id || character.name,
+        field: 'default_outfit_state_en',
+        message: `Character "${character.name}" default outfit state appears to absorb a wardrobe state that also has explicit on/off evidence.`,
+        evidenceSource: 'character.default_outfit_state_en + variant activationEvidence',
+        suggestedAction: 'Keep story-wide recurring default assemblies in default_outfit_state_en, but move explicit on/off wardrobe states to removable_layers or activation-ready variants.',
+      }))
+    }
+
+    if (sceneHasWardrobeCue && !hasWardrobeSpecificity(baseStyling)) {
       issues.push(makeIssue({
         code: 'character.base_style.wardrobe_underspecified',
         severity: 'warning',

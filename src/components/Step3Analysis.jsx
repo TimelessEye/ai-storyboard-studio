@@ -1,5 +1,21 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { generateText, generateStructuredText, generateImage, buildDescriptionPrompt, buildSheetPrompt, buildLocationPrompt, buildScriptAnalysisPrompt, buildSceneSplitPrompt, SCRIPT_ANALYSIS_SCHEMA, SCENE_SPLIT_SCHEMA, CHARACTER_DESCRIPTION_SCHEMA } from '../utils/gemini'
+import {
+  generateText,
+  generateStructuredText,
+  generateImage,
+  buildDescriptionPrompt,
+  buildSheetPrompt,
+  buildLocationPrompt,
+  buildSceneSplitPrompt,
+  buildStep3EvidencePrompt,
+  buildCharacterSheetSynthesisPrompt,
+  buildBiometricRecoveryPrompt,
+  buildContrastiveBiometricRecoveryPrompt,
+  STEP3_EVIDENCE_ANALYSIS_SCHEMA,
+  SCENE_SPLIT_SCHEMA,
+  CHARACTER_DESCRIPTION_SCHEMA,
+  BIOMETRIC_RECOVERY_SCHEMA,
+} from '../utils/gemini'
 import { splitImageHorizontally, fileToDataUrl } from '../utils/imageUtils'
 import {
   assessVariantAuthority,
@@ -7,6 +23,18 @@ import {
   buildNormalizedVariantSuggestion,
   hasActivationEvidence as hasVariantActivationEvidence,
 } from '../utils/variantPolicy'
+import {
+  buildCharacterEmotionState,
+  buildEvidenceSummary,
+  composeBiometricDescriptionFromSlots,
+  getCharacterSheetApprovedBiometricProse,
+  getCharacterSheetApprovedStylingProse,
+  getCharacterSheetDisplayBiometric,
+  getCharacterSheetDisplayStyling,
+  getActiveEmotionSelection,
+  stabilizeStep3Analysis,
+  withCharacterEmotionAuthorIntent,
+} from '../utils/characterSheetStabilizer'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -36,6 +64,10 @@ function assembleVisualPromptSeed(vps) {
 
 const VALID_EMOTIONS = ['neutral', 'happy', 'sad', 'surprised', 'angry', 'serene', 'worried', 'tense']
 
+function getCharacterEmotionSelectionState(character) {
+  return getActiveEmotionSelection(character)
+}
+
 function isGenericCharacterDescription(description) {
   const text = (description || '').trim().toLowerCase()
   if (!text) return true
@@ -56,6 +88,226 @@ function buildCharacterContext(script, characterName) {
   const idx = source.indexOf(characterName)
   if (idx === -1) return source.slice(0, 2500)
   return source.slice(Math.max(0, idx - 1200), Math.min(source.length, idx + 1200))
+}
+
+function normalizeNameToken(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : ''
+}
+
+function collectEvidenceBlockIds(characterEvidence) {
+  return [
+    characterEvidence?.firstAppearanceBlockId,
+    ...(Array.isArray(characterEvidence?.faceStructureEvidenceBlockIds) ? characterEvidence.faceStructureEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.eyeConstructionEvidenceBlockIds) ? characterEvidence.eyeConstructionEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.browEvidenceBlockIds) ? characterEvidence.browEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.noseMouthEvidenceBlockIds) ? characterEvidence.noseMouthEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.facialFeatureEvidenceBlockIds) ? characterEvidence.facialFeatureEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.bodyFrameEvidenceBlockIds) ? characterEvidence.bodyFrameEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.ageBandEvidenceBlockIds) ? characterEvidence.ageBandEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.skinToneEvidenceBlockIds) ? characterEvidence.skinToneEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.distinctiveMarkerEvidenceBlockIds) ? characterEvidence.distinctiveMarkerEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.stableHairEvidenceBlockIds) ? characterEvidence.stableHairEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.stableSilhouetteEvidenceBlockIds) ? characterEvidence.stableSilhouetteEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.stableFootwearEvidenceBlockIds) ? characterEvidence.stableFootwearEvidenceBlockIds : []),
+    ...((Array.isArray(characterEvidence?.recurringDefaultCandidates) ? characterEvidence.recurringDefaultCandidates : []).flatMap((candidate) => candidate?.evidenceBlockIds || [])),
+    ...((Array.isArray(characterEvidence?.removableLayerCandidates) ? characterEvidence.removableLayerCandidates : []).flatMap((candidate) => candidate?.evidenceBlockIds || [])),
+    ...((Array.isArray(characterEvidence?.activationStateCandidates) ? characterEvidence.activationStateCandidates : []).flatMap((candidate) => [
+      ...(candidate?.transitionBlockIds || []),
+      ...(candidate?.carryBlockIds || []),
+    ])),
+  ].filter(Number.isInteger)
+}
+
+function resolveCharacterPrior(characterEvidence, existingCharacters = [], scenes = []) {
+  const aliases = [
+    characterEvidence?.name,
+    ...(Array.isArray(characterEvidence?.roleAliases) ? characterEvidence.roleAliases : []),
+  ].map(normalizeNameToken).filter(Boolean)
+  const aliasMatch = (existingCharacters || []).find((character) => {
+    const names = [
+      character?.name,
+      ...(Array.isArray(character?.roleAliases) ? character.roleAliases : []),
+    ].map(normalizeNameToken).filter(Boolean)
+    return names.some((name) => aliases.includes(name))
+  }) || null
+  if (aliasMatch) return aliasMatch
+
+  const blockIds = collectEvidenceBlockIds(characterEvidence)
+  if (blockIds.length === 0) return null
+  const score = new Map()
+  blockIds.forEach((blockId) => {
+    ;(scenes || []).forEach((scene) => {
+      const start = Number.isInteger(scene?.start_block_index) ? scene.start_block_index : null
+      const end = Number.isInteger(scene?.end_block_index) ? scene.end_block_index : start
+      if (start === null || end === null || blockId < start || blockId > end) return
+      ;(scene.characters || []).forEach((name) => {
+        const key = normalizeNameToken(name)
+        score.set(key, (score.get(key) || 0) + 1)
+      })
+    })
+  })
+  if (score.size === 0) return null
+  const ranked = [...score.entries()].sort((a, b) => b[1] - a[1])
+  const top = ranked[0]?.[0]
+  if (!top) return null
+  return (existingCharacters || []).find((character) => normalizeNameToken(character?.name) === top) || null
+}
+
+function buildPriorAuthoritySummary(character = null) {
+  if (!character || typeof character !== 'object') return ''
+  const lines = []
+  if (character.name) lines.push(`- Character name: ${character.name}`)
+  if (character.biometric_description_en) {
+    lines.push(`- Prior biometric authority: ${character.biometric_description_en}`)
+  }
+  if (character.base_styling_core_en || character.styling_description_en) {
+    lines.push(`- Prior base: ${character.base_styling_core_en || character.styling_description_en}`)
+  }
+  if (character.default_outfit_state_en) {
+    lines.push(`- Prior default outfit: ${character.default_outfit_state_en}`)
+  }
+  const removable = Array.isArray(character.removable_layers)
+    ? character.removable_layers.map((layer) => layer?.description_en).filter(Boolean)
+    : []
+  if (removable.length > 0) {
+    lines.push(`- Prior removable layers: ${removable.join('; ')}`)
+  }
+  const variants = Array.isArray(character.generated_variants)
+    ? character.generated_variants.map((variant) => variant?.variant_name || variant?.description_en).filter(Boolean)
+    : []
+  if (variants.length > 0) {
+    lines.push(`- Prior activation-ready variants: ${variants.join('; ')}`)
+  }
+  return lines.join('\n')
+}
+
+function buildPeerIdentitySummary(currentEvidence, allEvidence = [], existingCharacters = [], scenes = []) {
+  const currentName = normalizeNameToken(currentEvidence?.name)
+  const peers = (allEvidence || [])
+    .filter((character) => normalizeNameToken(character?.name) && normalizeNameToken(character?.name) !== currentName)
+    .slice(0, 4)
+  const lines = peers.map((peer) => {
+    const prior = resolveCharacterPrior(peer, existingCharacters, scenes)
+    const slotParts = [
+      peer?.faceStructureHintEn ? `face=${peer.faceStructureHintEn}` : '',
+      peer?.eyeConstructionHintEn ? `eyes=${peer.eyeConstructionHintEn}` : '',
+      peer?.browHintEn ? `brow=${peer.browHintEn}` : '',
+      peer?.noseMouthHintEn ? `nose/mouth=${peer.noseMouthHintEn}` : '',
+      peer?.bodyFrameHintEn ? `body=${peer.bodyFrameHintEn}` : '',
+      peer?.ageBandHintEn ? `age=${peer.ageBandHintEn}` : '',
+    ].filter(Boolean)
+    const priorParts = [
+      prior?.biometric_description_en ? `prior biometric=${prior.biometric_description_en}` : '',
+      (prior?.base_styling_core_en || prior?.styling_description_en) ? `prior base=${prior?.base_styling_core_en || prior?.styling_description_en}` : '',
+    ].filter(Boolean)
+    const joined = [...slotParts, ...priorParts].join(' | ')
+    return joined ? `- ${peer.name}: ${joined}` : ''
+  }).filter(Boolean)
+  return lines.join('\n')
+}
+
+function hasBiometricSlotCoverage(text) {
+  const source = typeof text === 'string' ? text : ''
+  return {
+    face: /face geometry|rounded-soft face|oval face|heart-shaped face|angular face|jawline|cheek planes|simplified planes/i.test(source),
+    eyes: /\b(eyes?|wide-set|close-set|almond(?:-shaped)?|clean outlines|minimal internal detail|soft-lidded|hooded eyes?|monolids?|double eyelids?)\b/i.test(source),
+    brow: /\b(brows?|eyebrows?)\b/i.test(source),
+    noseMouth: /nose|mouth|lips?/i.test(source),
+    body: /\b(build|frame|proportions?|head-to-body|petite|slender|compact build|light,?\s*delicate build|broad-shouldered)\b/i.test(source),
+    age: /\b(child|teen|young adult|adult|middle-aged adult|elderly adult)\b/i.test(source),
+  }
+}
+
+function needsBiometricRecovery(text) {
+  const source = typeof text === 'string' ? text.trim() : ''
+  if (!source) return true
+  const coverage = hasBiometricSlotCoverage(source)
+  if (Object.values(coverage).some((present) => !present)) return true
+  if (/young adult young adult|child;|; child|delicate features|soft,\s*rounded face|light and compact build/i.test(source)) {
+    return true
+  }
+  return false
+}
+
+function extractBiometricSignature(text) {
+  const source = typeof text === 'string' ? text : ''
+  return {
+    face: source.match(/rounded-soft face geometry with simplified planes|rounded,\s*gentle face|longer oval face with a calmer jawline|longer oval face|narrow oval face|broad cheek planes|angular face/i)?.[0] || '',
+    eyes: source.match(/large wide-set dark brown eyes with clean outlines and minimal internal detail|large wide-set eyes with clean outlines and minimal internal detail|wide-set dark brown eyes|narrower almond eyes with heavier lids|soft-lidded eyes|small alert eyes/i)?.[0] || '',
+    brow: source.match(/thin understated brows|soft straight brows|defined arched brows/i)?.[0] || '',
+    noseMouth: source.match(/tiny nose and small mouth treated as minimal marks|small nose and soft mouth|small nose and small mouth|neat short nose with a firmer mouth line|compact nose-mouth grouping with a short philtrum/i)?.[0] || '',
+    body: source.match(/compact head-to-body proportions with a light, delicate build|light,?\s*delicate build|taller frame|taller, straighter frame|longer head-to-body proportions|narrow-shouldered frame/i)?.[0] || '',
+  }
+}
+
+function biometricOverlapCount(leftText, rightText) {
+  const left = extractBiometricSignature(leftText)
+  const right = extractBiometricSignature(rightText)
+  return Object.keys(left).filter((key) => left[key] && left[key] === right[key]).length
+}
+
+function identityEvidenceStrength(characterEvidence = {}) {
+  return [
+    characterEvidence?.faceStructureEvidenceBlockIds,
+    characterEvidence?.eyeConstructionEvidenceBlockIds,
+    characterEvidence?.browEvidenceBlockIds,
+    characterEvidence?.noseMouthEvidenceBlockIds,
+    characterEvidence?.bodyFrameEvidenceBlockIds,
+    characterEvidence?.ageBandEvidenceBlockIds,
+    characterEvidence?.skinToneEvidenceBlockIds,
+    characterEvidence?.distinctiveMarkerEvidenceBlockIds,
+  ].reduce((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0)
+}
+
+function buildCharacterContextFromEvidence(script, blocks, characterEvidence) {
+  const ownedIdentityBlockIds = Array.isArray(characterEvidence?.ownedIdentityBlockIds) && characterEvidence.ownedIdentityBlockIds.length > 0
+    ? characterEvidence.ownedIdentityBlockIds
+    : [
+        ...(Array.isArray(characterEvidence?.faceStructureEvidenceBlockIds) ? characterEvidence.faceStructureEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.eyeConstructionEvidenceBlockIds) ? characterEvidence.eyeConstructionEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.browEvidenceBlockIds) ? characterEvidence.browEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.noseMouthEvidenceBlockIds) ? characterEvidence.noseMouthEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.facialFeatureEvidenceBlockIds) ? characterEvidence.facialFeatureEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.bodyFrameEvidenceBlockIds) ? characterEvidence.bodyFrameEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.ageBandEvidenceBlockIds) ? characterEvidence.ageBandEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.skinToneEvidenceBlockIds) ? characterEvidence.skinToneEvidenceBlockIds : []),
+        ...(Array.isArray(characterEvidence?.distinctiveMarkerEvidenceBlockIds) ? characterEvidence.distinctiveMarkerEvidenceBlockIds : []),
+      ]
+  const evidenceBlockIds = [
+    ...ownedIdentityBlockIds,
+    ...(Array.isArray(characterEvidence?.stableHairEvidenceBlockIds) ? characterEvidence.stableHairEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.stableSilhouetteEvidenceBlockIds) ? characterEvidence.stableSilhouetteEvidenceBlockIds : []),
+    ...(Array.isArray(characterEvidence?.stableFootwearEvidenceBlockIds) ? characterEvidence.stableFootwearEvidenceBlockIds : []),
+    ...((Array.isArray(characterEvidence?.recurringDefaultCandidates) ? characterEvidence.recurringDefaultCandidates : []).flatMap((candidate) => candidate?.evidenceBlockIds || [])),
+    ...((Array.isArray(characterEvidence?.removableLayerCandidates) ? characterEvidence.removableLayerCandidates : []).flatMap((candidate) => candidate?.evidenceBlockIds || [])),
+    ...((Array.isArray(characterEvidence?.activationStateCandidates) ? characterEvidence.activationStateCandidates : []).flatMap((candidate) => [
+      ...(candidate?.transitionBlockIds || []),
+      ...(candidate?.carryBlockIds || []),
+    ])),
+  ]
+    .filter(Number.isInteger)
+  const uniqueBlockIds = [...new Set(evidenceBlockIds)].sort((a, b) => a - b)
+  if (uniqueBlockIds.length === 0) return buildCharacterContext(script, characterEvidence?.name || '')
+  const windowed = new Set()
+  uniqueBlockIds.forEach((blockId) => {
+    for (let index = Math.max(0, blockId - 1); index <= Math.min(blocks.length - 1, blockId + 1); index += 1) {
+      windowed.add(index)
+    }
+  })
+  const ownedContext = [...windowed].sort((a, b) => a - b).map((index) => `[${index}] ${blocks[index]}`).join('\n')
+  const clusterHints = Array.isArray(characterEvidence?.coreferenceClusterHints)
+    ? characterEvidence.coreferenceClusterHints.filter(Boolean)
+    : []
+  const ambiguousBlockIds = Array.isArray(characterEvidence?.ambiguousIdentityBlockIds)
+    ? [...new Set(characterEvidence.ambiguousIdentityBlockIds.filter(Number.isInteger))].sort((a, b) => a - b)
+    : []
+  const fallback = buildCharacterContext(script, characterEvidence?.name || '')
+  return [
+    clusterHints.length > 0 ? `[character_coreference_cluster]\n${clusterHints.join(', ')}` : '',
+    ownedContext ? `[owned_character_context]\n${ownedContext}` : '',
+    ambiguousBlockIds.length > 0 ? `[ambiguous_blocks_excluded_from_identity]\n${ambiguousBlockIds.join(', ')}` : '',
+    `[global_fallback_context]\n${fallback}`,
+  ].filter(Boolean).join('\n\n').trim()
 }
 
 function buildEmptyActivationEvidence() {
@@ -132,23 +384,60 @@ function buildCharacterRecord({
   base_styling_core_en = '',
   default_outfit_state_en = '',
   styling_description_en = '',
+  sheet_biometric_description_en = '',
+  sheet_grounded_biometric_en = '',
+  sheet_style_default_biometric_en = '',
+  sheet_unknown_biometric_en = '',
+  sheet_biometric_summary_en = '',
+  sheet_identity_summary_en = '',
+  sheet_base_styling_en = '',
+  sheet_grounded_styling_en = '',
+  sheet_style_default_styling_en = '',
+  sheet_unknown_styling_en = '',
+  sheet_wardrobe_notes_en = '',
+  sheet_styling_summary_en = '',
+  sheetSerializationState = '',
+  sheetSerializationSource = '',
   removable_layers = [],
   authoritative_variants = [],
   generated_variants = [],
-  emotions = ['neutral'],
+  emotions_detected = [],
+  emotionMetadata = null,
   combinedSheet = null,
 }) {
   const canonicalBase = (base_styling_core_en || styling_description_en || '').trim()
+  const emotionState = buildCharacterEmotionState({
+    priorCharacter: {
+      emotionMetadata: emotionMetadata || {},
+    },
+    detected: emotions_detected,
+    detectedSource: 'step3_character_record',
+  })
   return {
     id,
     name,
     biometric_description_en: biometric_description_en || '',
+    sheet_biometric_description_en: sheet_biometric_description_en || biometric_description_en || '',
+    sheet_grounded_biometric_en: sheet_grounded_biometric_en || '',
+    sheet_style_default_biometric_en: sheet_style_default_biometric_en || '',
+    sheet_unknown_biometric_en: sheet_unknown_biometric_en || '',
+    sheet_biometric_summary_en: sheet_biometric_summary_en || sheet_identity_summary_en || sheet_biometric_description_en || biometric_description_en || '',
+    sheet_identity_summary_en: sheet_identity_summary_en || sheet_biometric_summary_en || sheet_biometric_description_en || biometric_description_en || '',
     base_styling_core_en: canonicalBase,
     default_outfit_state_en: (default_outfit_state_en || '').trim(),
     styling_description_en: styling_description_en || canonicalBase,
+    sheet_base_styling_en: (sheet_base_styling_en || canonicalBase || '').trim(),
+    sheet_grounded_styling_en: (sheet_grounded_styling_en || '').trim(),
+    sheet_style_default_styling_en: (sheet_style_default_styling_en || '').trim(),
+    sheet_unknown_styling_en: (sheet_unknown_styling_en || '').trim(),
+    sheet_wardrobe_notes_en: (sheet_wardrobe_notes_en || '').trim(),
+    sheet_styling_summary_en: (sheet_styling_summary_en || sheet_base_styling_en || canonicalBase || '').trim(),
+    sheetSerializationState: sheetSerializationState || '',
+    sheetSerializationSource: sheetSerializationSource || '',
     removable_layers: Array.isArray(removable_layers) ? removable_layers.filter(Boolean) : [],
     baseStyleReviewRequired: false,
-    emotions,
+    emotionMetadata: emotionState.emotionMetadata,
+    emotions: emotionState.emotions,
     combinedSheet,
     variants: (authoritative_variants || []).map((variant) => normalizeVariantBundle(variant, variant.generatedBy || 'user')),
     variantSuggestions: filterVariantSuggestions(canonicalBase, generated_variants || [], {
@@ -158,13 +447,60 @@ function buildCharacterRecord({
 }
 
 function describeTaxonomyReview(character = {}) {
+  const HAIR_RE = /\b(hair|hairstyle|bob|braid|ponytail|bangs|fringe|bun|wavy|curly|straight|layered|shoulder-length|long hair|short hair)\b/i
+  const FOOTWEAR_RE = /\b(shoes?|boots?|sandals?|sneakers?|heels?|loafers?|flats?|slippers?|barefoot)\b/i
+  const SILHOUETTE_RE = /\b(silhouette|a-line|fitted|loose|tailored|slim|oversized|midi|maxi|ankle-length|waistline|hemline|straight-cut|flared|pleated)\b/i
+  const OUTERWEAR_RE = /\b(cardigan|coat|jacket|blazer|hoodie|sweater|scarf|shawl|cloak|apron|vest|parka|outerwear)\b/i
+  const EXPLICIT_STATE_RE = /\b(puts? on|takes? off|wears? over|removes?|throws? on|pulls? on|slips? on|buttons?|unzips?|drapes?|wraps?|걸치|벗|입고|갈아입|집어 들|걸쳐)\b/i
+  const normalize = (value) => (typeof value === 'string' ? value.trim() : '')
+  const collectEvidenceText = (variant) => {
+    const evidence = variant?.activationEvidence && typeof variant.activationEvidence === 'object'
+      ? variant.activationEvidence
+      : {}
+    return [
+      evidence.keywords,
+      evidence.textIncludes,
+      evidence.timeOfDay,
+      evidence.locationIds,
+      variant?.description_en,
+      variant?.variant_name,
+    ].flat().filter(Boolean).join(' ')
+  }
+
+  const baseStyling = normalize(character.base_styling_core_en || character.styling_description_en)
   const defaultOutfit = (character.default_outfit_state_en || '').trim()
   const removableCount = Array.isArray(character.removable_layers) ? character.removable_layers.length : 0
   const variantCount = Array.isArray(character.variants) ? character.variants.length : 0
   const suggestionCount = Array.isArray(character.variantSuggestions) ? character.variantSuggestions.length : 0
+  const removableLayers = Array.isArray(character.removable_layers) ? character.removable_layers : []
+  const removableText = removableLayers.map((layer) => normalize(layer?.description_en || layer?.layer_id)).join(' ')
+  const evidenceText = [
+    ...(Array.isArray(character.variants) ? character.variants : []),
+    ...(Array.isArray(character.variantSuggestions) ? character.variantSuggestions : []),
+  ].map(collectEvidenceText).join(' ')
 
+  const notes = []
+  if (baseStyling && !HAIR_RE.test(baseStyling)) {
+    notes.push('hair anchor looks thin in base styling')
+  }
+  if (baseStyling && !SILHOUETTE_RE.test(baseStyling)) {
+    notes.push('base silhouette may be underspecified')
+  }
+  if (baseStyling && !FOOTWEAR_RE.test(baseStyling) && (defaultOutfit || removableCount > 0 || variantCount > 0 || suggestionCount > 0)) {
+    notes.push('footwear is omitted from base; keep this only if it is not a stable visible default')
+  }
+  if ((OUTERWEAR_RE.test(baseStyling) || OUTERWEAR_RE.test(defaultOutfit)) && OUTERWEAR_RE.test(removableText)) {
+    notes.push('outerwear may be overpromoted into base/default instead of staying removable')
+  }
+  if (defaultOutfit && EXPLICIT_STATE_RE.test(evidenceText)) {
+    notes.push('default outfit should not absorb an explicit on/off wardrobe state')
+  }
+
+  if (notes.length > 0) {
+    return `internal taxonomy review: ${notes.join('; ')}.`
+  }
   if (defaultOutfit) {
-    return 'internal taxonomy review: default outfit state is set and should act as the recurring outfit baseline before any variant delta.'
+    return 'internal taxonomy review: default outfit state is set and should act only as a story-wide recurring baseline before any variant delta.'
   }
   if (removableCount > 0 && (variantCount > 0 || suggestionCount > 0)) {
     return 'internal taxonomy review: removable layers exist alongside variant candidates. Promote only when the layer needs authoritative scene-state activation, not just because it recurs in scene wording.'
@@ -222,25 +558,44 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   const [editingBiometric, setEditingBiometric] = useState(false)
   const [editingStyling,   setEditingStyling]   = useState(false)
   const [nameVal,          setNameVal]          = useState(character.name)
-  const [bioVal,           setBioVal]           = useState(character.biometric_description_en || '')
-  const [stylingVal,       setStylingVal]       = useState(character.base_styling_core_en || character.styling_description_en || '')
+  const [bioVal,           setBioVal]           = useState(getCharacterSheetApprovedBiometricProse(character))
+  const [stylingVal,       setStylingVal]       = useState(getCharacterSheetApprovedStylingProse(character))
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
+  const activeEmotions = getCharacterEmotionSelectionState(character)
+  const displayBiometric = getCharacterSheetDisplayBiometric(character)
+  const displayStyling = getCharacterSheetDisplayStyling(character)
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
     setEditingName(false)
   }
   const handleBiometricSave = () => {
-    onUpdate({ ...character, biometric_description_en: bioVal.trim() })
+    const nextBiometric = bioVal.trim()
+    onUpdate({
+      ...character,
+      biometric_description_en: nextBiometric,
+      sheet_biometric_description_en: nextBiometric,
+      sheet_grounded_biometric_en: nextBiometric,
+      sheet_style_default_biometric_en: '',
+      sheet_unknown_biometric_en: '',
+      sheet_biometric_summary_en: nextBiometric,
+      sheet_identity_summary_en: nextBiometric,
+    })
     setEditingBiometric(false)
   }
   const handleStylingSave = () => {
     const nextStyling = stylingVal.trim()
+    const wardrobeNotes = (character.sheet_wardrobe_notes_en || '').trim()
     onUpdate({
       ...character,
       base_styling_core_en: nextStyling,
       styling_description_en: nextStyling,
+      sheet_base_styling_en: nextStyling,
+      sheet_grounded_styling_en: nextStyling,
+      sheet_style_default_styling_en: '',
+      sheet_unknown_styling_en: '',
+      sheet_styling_summary_en: [nextStyling, wardrobeNotes].filter(Boolean).join(' ').trim() || nextStyling,
       baseStyleReviewRequired: false,
     })
     setEditingStyling(false)
@@ -248,10 +603,10 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
 
   const toggleEmotion = (id) => {
     if (id === 'neutral') return
-    const next = character.emotions.includes(id)
-      ? character.emotions.filter(e => e !== id)
-      : [...character.emotions, id]
-    onUpdate({ ...character, emotions: next })
+    const next = activeEmotions.includes(id)
+      ? activeEmotions.filter(e => e !== id)
+      : [...activeEmotions, id]
+    onUpdate(withCharacterEmotionAuthorIntent(character, next, 'step3_character_card'))
   }
 
   // ── 시트 전체 생성 ──
@@ -260,14 +615,14 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     setGenerating(true)
     setGenError(null)
     try {
-      const prompt = buildSheetPrompt(character, character.emotions, styleId, customStyleDescription, customPalette, '', backgrounds)
+      const prompt = buildSheetPrompt(character, activeEmotions, styleId, customStyleDescription, customPalette, '', backgrounds)
       const refImages = styleId === 'custom' ? customImagePreviews : []
       console.log(`[캐릭터 시트: ${character.name}] 스타일: ${styleId} | 참조 이미지: ${refImages.length}개\n\n── 프롬프트 ──\n${prompt}\n──────────────────`)
       const wideUrl = await generateImage({ prompt, apiKey, referenceImages: refImages })
-      const splits  = character.emotions.length === 1
+      const splits  = activeEmotions.length === 1
         ? [wideUrl]
-        : await splitImageHorizontally(wideUrl, character.emotions.length)
-      const splitMap = Object.fromEntries(character.emotions.map((e, i) => [e, splits[i]]))
+        : await splitImageHorizontally(wideUrl, activeEmotions.length)
+      const splitMap = Object.fromEntries(activeEmotions.map((e, i) => [e, splits[i]]))
       onUpdate({ ...character, combinedSheet: { imageUrl: wideUrl, splits: splitMap } })
     } catch (e) {
       setGenError(e.message)
@@ -321,8 +676,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.biometric_description_en || '(없음)'}</p>
-                  <button onClick={() => { setBioVal(character.biometric_description_en || ''); setEditingBiometric(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || '(없음)'}</p>
+                  <button onClick={() => { setBioVal(getCharacterSheetApprovedBiometricProse(character)); setEditingBiometric(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -342,8 +697,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{character.base_styling_core_en || character.styling_description_en || '(없음)'}</p>
-                  <button onClick={() => { setStylingVal(character.base_styling_core_en || character.styling_description_en || ''); setEditingStyling(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || '(없음)'}</p>
+                  <button onClick={() => { setStylingVal(getCharacterSheetApprovedStylingProse(character)); setEditingStyling(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -360,7 +715,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
         {/* 감정 토글 */}
         <div className="flex flex-wrap gap-1.5 mb-4">
           {EMOTIONS.map(em => {
-            const active = character.emotions.includes(em.id)
+            const active = activeEmotions.includes(em.id)
             return (
               <button key={em.id} onClick={() => toggleEmotion(em.id)} disabled={em.id==='neutral'}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border transition-all
@@ -393,14 +748,14 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             ) : (
               <>
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                {hasAnySheet ? '전체 재생성' : `AI 시트 생성 (${character.emotions.length}종 한번에)`}
+                {hasAnySheet ? '전체 재생성' : `AI 시트 생성 (${activeEmotions.length}종 한번에)`}
               </>
             )}
           </button>
 
           {hasAnySheet && !generating && (
             <span className="text-xs text-gray-600">
-              {character.emotions.length}종 생성됨 · 이미지 위에서 교체 가능
+              {activeEmotions.length}종 생성됨 · 이미지 위에서 교체 가능
             </span>
           )}
           {!apiKey && (
@@ -425,12 +780,12 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             </div>
             <div className="text-center">
               <p className="text-sm text-gray-400 font-medium">캐릭터 시트 생성 중</p>
-              <p className="text-xs text-gray-600 mt-1">{character.emotions.length}개 감정을 하나의 이미지로 생성 후 자동 분리합니다</p>
+              <p className="text-xs text-gray-600 mt-1">{activeEmotions.length}개 감정을 하나의 이미지로 생성 후 자동 분리합니다</p>
             </div>
           </div>
         ) : (
-          <div className={`grid gap-4`} style={{ gridTemplateColumns: `repeat(${Math.min(character.emotions.length, 6)}, 1fr)` }}>
-            {character.emotions.map(emotionId => (
+          <div className={`grid gap-4`} style={{ gridTemplateColumns: `repeat(${Math.min(activeEmotions.length, 6)}, 1fr)` }}>
+            {activeEmotions.map(emotionId => (
               <EmotionSlot
                 key={emotionId}
                 emotion={emotionId}
@@ -829,7 +1184,7 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
 
   const handleAdd = () => {
     if (!name.trim()) return
-    onAdd(buildCharacterRecord({
+    onAdd(withCharacterEmotionAuthorIntent(buildCharacterRecord({
       id: `char_${Date.now()}`,
       name: name.trim(),
       biometric_description_en: bioDesc || `A character named ${name.trim()} in the story.`,
@@ -839,9 +1194,8 @@ function AddCharacterForm({ onAdd, onCancel, script, apiKey, customStyleDescript
       removable_layers: removableLayers,
       authoritative_variants: [],
       generated_variants: generatedVariants,
-      emotions: selectedEmotions,
       combinedSheet: null,
-    }))
+    }), selectedEmotions, 'step3_manual_add'))
   }
 
   return (
@@ -1226,61 +1580,279 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     setStatus('analyzing')
     setAnalysisError(null)
     try {
-      const prompt = buildScriptAnalysisPrompt(data.script || '', data.customStyleDescription || '')
-      const parsed = await generateStructuredText({ prompt, apiKey, schema: SCRIPT_ANALYSIS_SCHEMA, maxOutputTokens: 8192 })
-      let chars = (parsed.characters || []).map((c, i) => ({
-          ...buildCharacterRecord({
-            id: `char_${i}`,
-            name: c.name,
-            biometric_description_en: c.biometric_description_en || '',
-            base_styling_core_en: c.base_styling_core_en || c.styling_description_en || '',
-            default_outfit_state_en: c.default_outfit_state_en || '',
-            styling_description_en: c.styling_description_en || c.base_styling_core_en || '',
-            removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
-            generated_variants: Array.isArray(c.generated_variants) ? c.generated_variants : [],
-          emotions: [...new Set(['neutral', ...(c.emotions_detected || []).filter(e => VALID_EMOTIONS.includes(e))])],
-          combinedSheet: null,
-        }),
+      const script = data.script || ''
+      const blocks = chunkScript(script)
+      const evidencePrompt = buildStep3EvidencePrompt(blocks, data.customStyleDescription || '')
+      const evidenceParsed = await generateStructuredText({
+        prompt: evidencePrompt,
+        apiKey,
+        schema: STEP3_EVIDENCE_ANALYSIS_SCHEMA,
+        maxOutputTokens: 8192,
+        temperature: 0.2,
+      })
+      const evidenceCharacters = Array.isArray(evidenceParsed.characters) ? evidenceParsed.characters : []
+      const draftCharacters = await Promise.all(evidenceCharacters.map(async (characterEvidence) => {
+        const evidenceSummary = buildEvidenceSummary(characterEvidence)
+        const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence)
+        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], data.scenes || [])
+        const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], data.scenes || [])
+        try {
+          const synthesisPrompt = buildCharacterSheetSynthesisPrompt(
+            characterEvidence.name,
+            scriptContext,
+            evidenceSummary,
+            data.customStyleDescription || '',
+            data.backgrounds || [],
+            priorAuthoritySummary,
+            peerIdentitySummary
+          )
+          const synthesized = await generateStructuredText({
+            prompt: synthesisPrompt,
+            apiKey,
+            schema: CHARACTER_DESCRIPTION_SCHEMA,
+            maxOutputTokens: 8192,
+            temperature: 0.2,
+          })
+          let biometric = synthesized.biometric_description_en?.trim() || characterEvidence.biometric_hint_en || ''
+          let recoveredBiometricSlots = null
+          if (needsBiometricRecovery(biometric)) {
+            const recoveryPrompt = buildBiometricRecoveryPrompt(
+              characterEvidence.name,
+              scriptContext,
+              evidenceSummary,
+              data.customStyleDescription || '',
+              data.backgrounds || [],
+              priorAuthoritySummary,
+              peerIdentitySummary
+            )
+            const recovered = await generateStructuredText({
+              prompt: recoveryPrompt,
+              apiKey,
+              schema: BIOMETRIC_RECOVERY_SCHEMA,
+              maxOutputTokens: 8192,
+              temperature: 0.2,
+            })
+            const recoveredBiometric = composeBiometricDescriptionFromSlots({
+              faceStructureHintEn: recovered.faceStructureHintEn || '',
+              eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+              browHintEn: recovered.browHintEn || '',
+              noseMouthHintEn: recovered.noseMouthHintEn || '',
+              bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+              ageBandHintEn: recovered.ageBandHintEn || '',
+              skinToneHintEn: recovered.skinToneHintEn || '',
+              distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+            })
+            recoveredBiometricSlots = {
+              faceStructureHintEn: recovered.faceStructureHintEn || '',
+              eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+              browHintEn: recovered.browHintEn || '',
+              noseMouthHintEn: recovered.noseMouthHintEn || '',
+              bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+              ageBandHintEn: recovered.ageBandHintEn || '',
+              skinToneHintEn: recovered.skinToneHintEn || '',
+              distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+            }
+            if (recoveredBiometric) biometric = recoveredBiometric
+          }
+          return {
+            name: characterEvidence.name,
+            biometric_description_en: biometric,
+            ...(recoveredBiometricSlots ? recoveredBiometricSlots : {}),
+            base_styling_core_en: synthesized.base_styling_core_en?.trim() || synthesized.styling_description_en?.trim() || '',
+            default_outfit_state_en: synthesized.default_outfit_state_en?.trim() || '',
+            styling_description_en: synthesized.styling_description_en?.trim() || synthesized.base_styling_core_en?.trim() || '',
+            removable_layers: Array.isArray(synthesized.removable_layers) ? synthesized.removable_layers : [],
+            generated_variants: Array.isArray(synthesized.generated_variants) ? synthesized.generated_variants : [],
+            emotions_detected: Array.isArray(synthesized.emotions_detected) ? synthesized.emotions_detected : [],
+          }
+        } catch {
+          return null
+        }
       }))
       // biometric이 모호한 캐릭터만 재생성 (styling은 비어있어도 허용)
-      const genericChars = chars.filter((char) => isGenericCharacterDescription(char.biometric_description_en))
-      if (genericChars.length > 0) {
-        const refinedEntries = await Promise.all(genericChars.map(async (char) => {
-          try {
-            const refinedPrompt = buildDescriptionPrompt(char.name, buildCharacterContext(data.script || '', char.name), data.customStyleDescription || '', data.backgrounds || [])
-            const refined = await generateStructuredText({ prompt: refinedPrompt, apiKey, schema: CHARACTER_DESCRIPTION_SCHEMA, maxOutputTokens: 2048 })
-            return [char.id, {
-              biometric_description_en: refined.biometric_description_en?.trim() || char.biometric_description_en,
-              base_styling_core_en: refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || char.base_styling_core_en || char.styling_description_en,
-              default_outfit_state_en: refined.default_outfit_state_en?.trim() || char.default_outfit_state_en || '',
-              styling_description_en: refined.styling_description_en?.trim() || refined.base_styling_core_en?.trim() || char.styling_description_en,
-              removable_layers: Array.isArray(refined.removable_layers) ? refined.removable_layers : char.removable_layers,
-              variantSuggestions: Array.isArray(refined.generated_variants)
-                ? filterVariantSuggestions(
-                    refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || char.base_styling_core_en || char.styling_description_en || '',
-                    refined.generated_variants,
-                    { defaultOutfitState: refined.default_outfit_state_en?.trim() || char.default_outfit_state_en || '' }
-                  )
-                : char.variantSuggestions,
-              baseStyleReviewRequired: false,
-            }]
-          } catch {
-            return [char.id, null]
+      const unresolvedDrafts = draftCharacters.map(async (draft, index) => {
+        if (draft) return draft
+        const characterEvidence = evidenceCharacters[index]
+        const refinedPrompt = buildDescriptionPrompt(
+          characterEvidence.name,
+          buildCharacterContextFromEvidence(script, blocks, characterEvidence),
+          data.customStyleDescription || '',
+          data.backgrounds || []
+        )
+        const refined = await generateStructuredText({
+          prompt: refinedPrompt,
+          apiKey,
+          schema: CHARACTER_DESCRIPTION_SCHEMA,
+          maxOutputTokens: 8192,
+          temperature: 0.2,
+        })
+        return {
+          name: characterEvidence.name,
+          biometric_description_en: refined.biometric_description_en?.trim() || characterEvidence.biometric_hint_en || '',
+          base_styling_core_en: refined.base_styling_core_en?.trim() || refined.styling_description_en?.trim() || '',
+          default_outfit_state_en: refined.default_outfit_state_en?.trim() || '',
+          styling_description_en: refined.styling_description_en?.trim() || refined.base_styling_core_en?.trim() || '',
+          removable_layers: Array.isArray(refined.removable_layers) ? refined.removable_layers : [],
+          generated_variants: Array.isArray(refined.generated_variants) ? refined.generated_variants : [],
+          emotions_detected: Array.isArray(refined.emotions_detected) ? refined.emotions_detected : [],
+        }
+      })
+      let resolvedDraftCharacters = await Promise.all(unresolvedDrafts)
+      let stabilized = stabilizeStep3Analysis({
+        evidenceAnalysis: evidenceParsed,
+        characterDrafts: resolvedDraftCharacters,
+        scenes: Array.isArray(data.scenes) ? data.scenes : [],
+        existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
+      })
+      const evidenceByName = new Map(
+        evidenceCharacters.map((character) => [normalizeNameToken(character?.name), character])
+      )
+      const draftByName = new Map(
+        resolvedDraftCharacters.map((character) => [normalizeNameToken(character?.name), character])
+      )
+      const stabilizedCharacters = Array.isArray(stabilized.characters) ? stabilized.characters : []
+      const overlapTargets = new Map()
+      for (let leftIndex = 0; leftIndex < stabilizedCharacters.length; leftIndex += 1) {
+        for (let rightIndex = leftIndex + 1; rightIndex < stabilizedCharacters.length; rightIndex += 1) {
+          const left = stabilizedCharacters[leftIndex]
+          const right = stabilizedCharacters[rightIndex]
+          const overlap = biometricOverlapCount(left?.biometric_description_en, right?.biometric_description_en)
+          if (overlap < 4) continue
+          const leftEvidence = evidenceByName.get(normalizeNameToken(left?.name)) || {}
+          const rightEvidence = evidenceByName.get(normalizeNameToken(right?.name)) || {}
+          const leftStrength = identityEvidenceStrength(leftEvidence)
+          const rightStrength = identityEvidenceStrength(rightEvidence)
+          const leftCoverage = Object.values(hasBiometricSlotCoverage(left?.biometric_description_en || '')).filter(Boolean).length
+          const rightCoverage = Object.values(hasBiometricSlotCoverage(right?.biometric_description_en || '')).filter(Boolean).length
+          const target = leftStrength === rightStrength
+            ? (leftCoverage <= rightCoverage ? left : right)
+            : (leftStrength < rightStrength ? left : right)
+          const peer = target === left ? right : left
+          const existing = overlapTargets.get(normalizeNameToken(target?.name))
+          if (!existing || overlap > existing.overlap) {
+            overlapTargets.set(normalizeNameToken(target?.name), { target, peer, overlap })
           }
+        }
+      }
+      stabilizedCharacters.forEach((target) => {
+        const targetKey = normalizeNameToken(target?.name)
+        if (!targetKey || overlapTargets.has(targetKey)) return
+        const coverage = Object.values(hasBiometricSlotCoverage(target?.biometric_description_en || '')).filter(Boolean).length
+        if (coverage >= 6) return
+        const peer = stabilizedCharacters
+          .filter((candidate) => normalizeNameToken(candidate?.name) && normalizeNameToken(candidate?.name) !== targetKey)
+          .sort((left, right) => {
+            const leftEvidence = evidenceByName.get(normalizeNameToken(left?.name)) || {}
+            const rightEvidence = evidenceByName.get(normalizeNameToken(right?.name)) || {}
+            const strengthDelta = identityEvidenceStrength(rightEvidence) - identityEvidenceStrength(leftEvidence)
+            if (strengthDelta !== 0) return strengthDelta
+            const rightCoverage = Object.values(hasBiometricSlotCoverage(right?.biometric_description_en || '')).filter(Boolean).length
+            const leftCoverage = Object.values(hasBiometricSlotCoverage(left?.biometric_description_en || '')).filter(Boolean).length
+            return rightCoverage - leftCoverage
+          })[0]
+        if (!peer) return
+        overlapTargets.set(targetKey, { target, peer, overlap: 0 })
+      })
+      if (overlapTargets.size > 0) {
+        await Promise.all([...overlapTargets.values()].map(async ({ target, peer }) => {
+          const targetKey = normalizeNameToken(target?.name)
+          const targetEvidence = evidenceByName.get(targetKey)
+          const targetDraft = draftByName.get(targetKey)
+          if (!targetEvidence || !targetDraft) return
+          const targetContext = buildCharacterContextFromEvidence(script, blocks, targetEvidence)
+          const targetEvidenceSummary = buildEvidenceSummary(targetEvidence)
+          const priorCharacter = resolveCharacterPrior(targetEvidence, data.characters || [], data.scenes || [])
+          const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
+          const contrastivePrompt = buildContrastiveBiometricRecoveryPrompt(
+            target.name,
+            targetContext,
+            target.biometric_description_en || targetDraft.biometric_description_en || '',
+            target.base_styling_core_en || target.styling_description_en || targetDraft.base_styling_core_en || '',
+            targetEvidenceSummary,
+            peer?.name || '',
+            peer?.biometric_description_en || '',
+            peer?.base_styling_core_en || peer?.styling_description_en || '',
+            data.customStyleDescription || '',
+            data.backgrounds || [],
+            priorAuthoritySummary
+          )
+          const recovered = await generateStructuredText({
+            prompt: contrastivePrompt,
+            apiKey,
+            schema: BIOMETRIC_RECOVERY_SCHEMA,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+          })
+          const recoveredBiometric = composeBiometricDescriptionFromSlots({
+            faceStructureHintEn: recovered.faceStructureHintEn || '',
+            eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+            browHintEn: recovered.browHintEn || '',
+            noseMouthHintEn: recovered.noseMouthHintEn || '',
+            bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+            ageBandHintEn: recovered.ageBandHintEn || '',
+            skinToneHintEn: recovered.skinToneHintEn || '',
+            distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+          })
+          if (!recoveredBiometric) return
+          draftByName.set(targetKey, {
+            ...targetDraft,
+            biometric_description_en: recoveredBiometric,
+            faceStructureHintEn: recovered.faceStructureHintEn || '',
+            eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+            browHintEn: recovered.browHintEn || '',
+            noseMouthHintEn: recovered.noseMouthHintEn || '',
+            bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+            ageBandHintEn: recovered.ageBandHintEn || '',
+            skinToneHintEn: recovered.skinToneHintEn || '',
+            distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+          })
         }))
-        const refinedMap = new Map(refinedEntries)
-        chars = chars.map((char) => {
-          const refined = refinedMap.get(char.id)
-          if (!refined) return char
-          return { ...char, ...refined }
+        resolvedDraftCharacters = resolvedDraftCharacters.map((character) => draftByName.get(normalizeNameToken(character?.name)) || character)
+        stabilized = stabilizeStep3Analysis({
+          evidenceAnalysis: evidenceParsed,
+          characterDrafts: resolvedDraftCharacters,
+          scenes: Array.isArray(data.scenes) ? data.scenes : [],
+          existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
         })
       }
-      const locs = (parsed.places || []).map((l, i) => ({
+      const chars = (stabilized.characters || []).map((c, i) => ({
+        ...buildCharacterRecord({
+          id: `char_${i}`,
+          name: c.name,
+          biometric_description_en: c.biometric_description_en || '',
+          sheet_biometric_description_en: c.sheet_biometric_description_en || c.biometric_description_en || '',
+          sheet_grounded_biometric_en: c.sheet_grounded_biometric_en || '',
+          sheet_style_default_biometric_en: c.sheet_style_default_biometric_en || '',
+          sheet_unknown_biometric_en: c.sheet_unknown_biometric_en || '',
+          sheet_biometric_summary_en: c.sheet_biometric_summary_en || c.sheet_identity_summary_en || c.sheet_biometric_description_en || c.biometric_description_en || '',
+          sheet_identity_summary_en: c.sheet_identity_summary_en || c.sheet_biometric_summary_en || c.sheet_biometric_description_en || c.biometric_description_en || '',
+          base_styling_core_en: c.base_styling_core_en || c.styling_description_en || '',
+          default_outfit_state_en: c.default_outfit_state_en || '',
+          styling_description_en: c.styling_description_en || c.base_styling_core_en || '',
+          sheet_base_styling_en: c.sheet_base_styling_en || c.base_styling_core_en || c.styling_description_en || '',
+          sheet_grounded_styling_en: c.sheet_grounded_styling_en || '',
+          sheet_style_default_styling_en: c.sheet_style_default_styling_en || '',
+          sheet_unknown_styling_en: c.sheet_unknown_styling_en || '',
+          sheet_wardrobe_notes_en: c.sheet_wardrobe_notes_en || '',
+          sheet_styling_summary_en: c.sheet_styling_summary_en || c.sheet_base_styling_en || c.base_styling_core_en || c.styling_description_en || '',
+          sheetSerializationState: c.sheetSerializationState || '',
+          sheetSerializationSource: c.sheetSerializationSource || '',
+          removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
+          generated_variants: Array.isArray(c.generated_variants) ? c.generated_variants : [],
+          emotionMetadata: c.emotionMetadata || null,
+          emotions_detected: Array.isArray(c.emotions_detected) ? c.emotions_detected : [],
+          combinedSheet: null,
+        }),
+        biometricReviewRequired: Boolean(c.biometricReviewRequired),
+        biometricReviewReasons: Array.isArray(c.biometricReviewReasons) ? c.biometricReviewReasons : [],
+      }))
+      const locs = (stabilized.places || []).map((l, i) => ({
         id: `loc_${i}`,
         name: l.name,
         description: l.description_en || '',
       }))
-      const props = (parsed.props || []).map((p, i) => ({
+      const props = (stabilized.props || []).map((p, i) => ({
         prop_id:        p.prop_id || `prop_${String(i + 1).padStart(3, '0')}`,
         name:           p.name,
         description_en: p.description_en  || '',

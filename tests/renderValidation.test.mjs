@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import {
   buildCharacterVariantContractAudit,
@@ -38,6 +39,25 @@ import {
 } from '../src/utils/finalSceneContextPrompt.js'
 import { buildSceneRenderPackage } from '../src/utils/step5PromptComposer.js'
 import { assessVariantAuthority } from '../src/utils/variantPolicy.js'
+import {
+  buildBiometricRecoveryPrompt,
+  buildCharacterSheetSynthesisPrompt,
+  buildSheetPrompt,
+  buildContrastiveBiometricRecoveryPrompt,
+  buildDescriptionPrompt,
+  buildStep3EvidencePrompt,
+  buildScriptAnalysisPrompt,
+} from '../src/utils/gemini.js'
+import {
+  buildCharacterEmotionState,
+  getCharacterSheetApprovedBiometricProse,
+  getCharacterSheetApprovedStylingProse,
+  getCharacterSheetDisplayBiometric,
+  getCharacterSheetDisplayStyling,
+  getActiveEmotionSelection,
+  stabilizeStep3Analysis,
+  withCharacterEmotionAuthorIntent,
+} from '../src/utils/characterSheetStabilizer.js'
 
 function createScene(overrides = {}) {
   return {
@@ -81,6 +101,28 @@ function createProject(overrides = {}) {
     scenes: [],
     ...overrides,
   }
+}
+
+function assertBiometricSlotCoverage(text) {
+  assert.match(text, /face geometry|rounded-soft face|oval face|heart-shaped face|angular face|jawline|cheek planes|simplified planes/i)
+  assert.match(text, /\b(eyes?|wide-set|close-set|almond(?:-shaped)?|clean outlines|minimal internal detail|soft-lidded|hooded eyes?|monolids?|double eyelids?)\b/i)
+  assert.match(text, /\b(brows?|eyebrows?)\b/i)
+  assert.match(text, /nose|mouth|lips?/i)
+  assert.match(text, /\b(build|frame|proportions?|head-to-body|petite|slender|compact build|light,?\s*delicate build|broad-shouldered)\b/i)
+  assert.match(text, /\b(child|teen|young adult|adult|middle-aged adult|elderly adult)\b/i)
+}
+
+function assertBiometricSignaturesDiffer(left, right) {
+  assert.notEqual(left, right)
+  const signaturePhrases = [
+    /rounded-soft face geometry with simplified planes/i,
+    /large wide-set(?: dark brown)? eyes with clean outlines and minimal internal detail/i,
+    /thin understated brows/i,
+    /tiny nose and small mouth treated as minimal marks/i,
+    /compact head-to-body proportions with a light, delicate build/i,
+  ]
+  const shared = signaturePhrases.filter((pattern) => pattern.test(left) && pattern.test(right))
+  assert.ok(shared.length < 4, `expected differentiated biometrics, but ${shared.length} signature phrases overlapped`)
 }
 
 function recomputeScenes(project) {
@@ -942,6 +984,96 @@ test('resolved character prompt prefers base_styling_core_en over legacy styling
   const description = getResolvedCharacterPromptDescription(project.characters[0], scene)
   assert.match(description, /sleeveless cream dress/i)
   assert.doesNotMatch(description, /pink cardigan/i)
+})
+
+test('character description prompt encodes conservative base-anchor taxonomy rules', () => {
+  const prompt = buildDescriptionPrompt('Ella', '엘라는 창가에 서 있다.')
+
+  assert.match(prompt, /Hair is almost always a base anchor/i)
+  assert.match(prompt, /Include footwear only when it behaves like a stable, visible default/i)
+  assert.match(prompt, /A single strong line about a coat\/cardigan\/jacket is NOT enough/i)
+  assert.match(prompt, /NEVER use default_outfit_state_en to absorb an explicit on\/off wardrobe transition/i)
+})
+
+test('script analysis prompt carries the same wardrobe taxonomy guardrails', () => {
+  const prompt = buildScriptAnalysisPrompt('엘라는 창가에 서 있다.')
+
+  assert.match(prompt, /\[WARDROBE TAXONOMY GUARDRAILS\]/)
+  assert.match(prompt, /Hair should almost always be explicit in the base/i)
+  assert.match(prompt, /Outerwear should default to removable_layers/i)
+  assert.match(prompt, /default_outfit_state_en is allowed only for a story-wide recurring default assembly/i)
+})
+
+test('step3 base-style quality diagnostics stay internal-only', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      base_styling_core_en: 'A simple cream dress.',
+      styling_description_en: 'A simple cream dress.',
+      variants: [{
+        variant_id: 'cardigan_state',
+        variant_name: 'Cardigan state',
+        description_en: 'Add a soft pink cardigan over the dress.',
+        activationEvidence: {
+          keywords: ['puts on the cardigan'],
+          timeOfDay: ['morning'],
+        },
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Ella waits quietly by the window.',
+      characters: ['Ella'],
+    })],
+  }))
+
+  assert.ok(findIssue(scene, 'character.base_style.hair_underspecified'))
+  assert.ok(findIssue(scene, 'character.base_style.silhouette_underspecified'))
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'character.base_style.hair_underspecified'), false)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'character.base_style.silhouette_underspecified'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'character.base_style.hair_underspecified'))
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'character.base_style.silhouette_underspecified'))
+})
+
+test('default outfit cannot absorb explicit on-off outerwear state', () => {
+  const [scene] = recomputeScenes(createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      base_styling_core_en: 'Long straight dark hair, a sleeveless cream dress, and simple flats with a soft A-line silhouette.',
+      styling_description_en: 'Long straight dark hair, a sleeveless cream dress, and simple flats with a soft A-line silhouette.',
+      default_outfit_state_en: 'A pink cardigan layered over the cream dress.',
+      removable_layers: [{
+        layer_id: 'pink_cardigan',
+        description_en: 'Pink cardigan',
+        category: 'outerwear',
+      }],
+      variants: [{
+        variant_id: 'cardigan_on',
+        variant_name: 'Cardigan on',
+        description_en: 'Put on the pink cardigan over the dress.',
+        activationEvidence: {
+          keywords: ['puts on the cardigan'],
+          timeOfDay: ['morning'],
+        },
+      }],
+    }],
+    scenes: [createScene({
+      text: 'Ella waits quietly by the window.',
+      characters: ['Ella'],
+    })],
+  }))
+
+  assert.ok(findIssue(scene, 'character.base_style.outerwear_overpromoted'))
+  assert.ok(findIssue(scene, 'character.default_outfit.explicit_state_conflict'))
+
+  const diagnosticPackage = buildSceneDiagnosticPackage(scene)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'character.base_style.outerwear_overpromoted'), false)
+  assert.equal(diagnosticPackage.warnings.some((entry) => entry.code === 'character.default_outfit.explicit_state_conflict'), false)
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'character.base_style.outerwear_overpromoted'))
+  assert.ok(diagnosticPackage.internalDiagnostics.some((entry) => entry.code === 'character.default_outfit.explicit_state_conflict'))
 })
 
 test('resolvedAppearanceState is rebuilt from canonical base plus active variant without cross-scene string accumulation', () => {
@@ -4015,6 +4147,2613 @@ seed
 
   assert.equal(rootCause.perSceneParsePersistLoopAbort, true)
   assert.equal(matrix.sceneResults.find((entry) => entry.sceneId === 'scene_2')?.omissionReproduced, false)
+})
+
+test('stabilizer promotes majority recurring outfit into default outfit state without variant drift', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        biometric_hint_en: 'A young woman with a delicate face.',
+        stable_hair_hint_en: 'She has long straight dark hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a modest midi-length dress.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          candidate_id: 'mina_green_dress_default',
+          description_en: 'An elegant forest-green long-sleeved midi dress.',
+          evidenceBlockIds: [0, 1, 2],
+          quoteSnippets: ['forest-green dress'],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'mina_coat',
+          description_en: 'A beige coat.',
+          category: 'outerwear',
+          evidenceBlockIds: [3],
+          quoteSnippets: ['a beige coat'],
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      biometric_description_en: 'A young woman with a delicate face.',
+      base_styling_core_en: 'She has long straight dark hair and a modest silhouette.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has long straight dark hair and a modest silhouette.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Mina'], start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Mina'], start_block_index: 2, end_block_index: 2 }),
+      createScene({ id: 'scene_4', characters: ['Mina'], start_block_index: 3, end_block_index: 3 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.default_outfit_state_en, 'An elegant forest-green long-sleeved midi dress.')
+  assert.equal(character.generated_variants.length, 0)
+})
+
+test('stabilizer converts explicit on plus carry into removable layer and activation-ready variant', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: 'A young woman with a quiet expression.',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a soft sleeveless cream dress.',
+        stable_footwear_hint_en: 'She usually wears simple flats.',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'ella_cardigan',
+          description_en: 'A light pink cardigan.',
+          category: 'outerwear',
+          evidenceBlockIds: [4, 5, 6],
+          quoteSnippets: ['light pink cardigan'],
+        }],
+        activationStateCandidates: [{
+          state_id: 'ella_with_cardigan',
+          state_label: 'Ella with Cardigan',
+          description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+          related_layer_id: 'ella_cardigan',
+          state_type: 'persistent_after_transition',
+          transitionBlockIds: [4],
+          carryBlockIds: [5, 6],
+          quoteSnippets: ['puts on the cardigan'],
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'A young woman with a quiet expression.',
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress with simple flats.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress with simple flats.',
+      removable_layers: [],
+      generated_variants: [{
+        variant_id: 'ella_without_cardigan',
+        variant_name: 'Ella Without Cardigan',
+        description_en: 'Ella without cardigan.',
+        activationEvidence: { locationIds: [], timeOfDay: [], keywords: [], continuityModes: [], priority: 0 },
+        evidenceScenes: [],
+        generatedBy: 'auto',
+        generationConfidence: 0.5,
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_4', characters: ['Ella'], setting: 'Quiet Room', timeOfDay: 'dawn', start_block_index: 4, end_block_index: 4 }),
+      createScene({ id: 'scene_5', characters: ['Ella'], setting: 'Dock', timeOfDay: 'morning', continuityMode: 'start_of_day', start_block_index: 5, end_block_index: 5 }),
+      createScene({ id: 'scene_6', characters: ['Ella'], setting: 'Dock', timeOfDay: 'morning', continuityMode: 'start_of_day', start_block_index: 6, end_block_index: 6 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.removable_layers.length, 1)
+  assert.equal(character.generated_variants.length, 1)
+  assert.equal(character.generated_variants[0].variant_name.includes('Without'), false)
+  assert.deepEqual(character.generated_variants[0].activationEvidence.locationIds, ['quiet_room'])
+})
+
+test('stabilizer replaces directorial base phrasing with stable hair and silhouette anchors', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: 'A young woman with a quiet expression.',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair styled in soft waves.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress with a soft A-line silhouette.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'A young woman with a quiet expression.',
+      base_styling_core_en: 'Hair that moves with the wind. Sleeveless dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Hair that moves with the wind. Sleeveless dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [],
+  })
+
+  const base = result.characters[0].base_styling_core_en
+  assert.match(base, /shoulder-length dark brown hair/i)
+  assert.match(base, /sleeveless cream midi dress/i)
+  assert.doesNotMatch(base, /moves with the wind/i)
+})
+
+test('stabilizer collapses action-form and state-form cardigan candidates into one canonical wardrobe variant', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: 'A young woman with a quiet expression.',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a soft sleeveless cream dress.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'ella_cardigan',
+          description_en: 'A light pink cardigan.',
+          category: 'outerwear',
+          evidenceBlockIds: [4, 5, 6],
+          quoteSnippets: ['light pink cardigan'],
+        }],
+        activationStateCandidates: [{
+          state_id: 'ella_cardigan_state',
+          state_label: 'Ella with Light Pink Cardigan',
+          description_en: 'Ella puts on a light pink cardigan over her cream dress.',
+          related_layer_id: 'ella_cardigan',
+          state_type: 'persistent_after_transition',
+          transitionBlockIds: [4],
+          carryBlockIds: [5, 6],
+          quoteSnippets: ['puts on the light pink cardigan'],
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'A young woman with a quiet expression.',
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress.',
+      removable_layers: [],
+      generated_variants: [{
+        variant_id: 'ella_puts_on_cardigan',
+        variant_name: 'Ella puts on a light pink cardigan',
+        description_en: 'Ella puts on a light pink cardigan over her cream dress.',
+        activationEvidence: { locationIds: ['quiet_room'], timeOfDay: ['dawn'], keywords: ['morning'], continuityModes: [], priority: 0.9 },
+        evidenceScenes: ['scene_4'],
+        generatedBy: 'auto',
+        generationConfidence: 0.8,
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_4', characters: ['Ella'], text: 'Ella puts on a light pink cardigan.', setting: 'Quiet Room', timeOfDay: 'dawn', start_block_index: 4, end_block_index: 4 }),
+      createScene({ id: 'scene_5', characters: ['Ella'], text: 'Ella runs while holding the cardigan closed.', setting: 'Street', timeOfDay: 'morning', continuityMode: 'start_of_day', start_block_index: 5, end_block_index: 5 }),
+      createScene({ id: 'scene_6', characters: ['Ella'], text: 'Ella still wears the cardigan.', setting: 'Dock', timeOfDay: 'morning', continuityMode: 'start_of_day', start_block_index: 6, end_block_index: 6 }),
+    ],
+  })
+
+  const variants = result.characters[0].generated_variants
+  assert.equal(variants.length, 1)
+  assert.equal(variants[0].variant_name, 'Ella with Light Pink Cardigan')
+  assert.doesNotMatch(variants[0].description_en, /puts on/i)
+})
+
+test('stabilizer keeps sister base in the green-dress family and excludes coat from base anchors', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Sister',
+        biometric_hint_en: 'A composed woman.',
+        stable_hair_hint_en: 'She has long straight dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is an elegant long-sleeved midi dress with a subtle A-line silhouette.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          candidate_id: 'sister_green_dress',
+          description_en: 'An elegant, long-sleeved midi-length dress in deep forest green with a subtle A-line silhouette.',
+          evidenceBlockIds: [0, 1, 2],
+          quoteSnippets: ['forest green dress'],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'sister_coat',
+          description_en: 'A beige coat.',
+          category: 'outerwear',
+          evidenceBlockIds: [6],
+          quoteSnippets: ['woman in a coat'],
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Sister',
+      biometric_description_en: 'A composed woman.',
+      base_styling_core_en: 'A woman with medium-length hair, wearing a coat.',
+      default_outfit_state_en: '',
+      styling_description_en: 'A woman with medium-length hair, wearing a coat.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Sister'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Sister'], start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Sister'], start_block_index: 2, end_block_index: 2 }),
+      createScene({ id: 'scene_7', characters: ['Sister'], start_block_index: 6, end_block_index: 6 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.base_styling_core_en, /long straight dark brown hair/i)
+  assert.match(character.base_styling_core_en, /dress/i)
+  assert.doesNotMatch(character.base_styling_core_en, /coat/i)
+  assert.match(character.default_outfit_state_en, /forest green/i)
+})
+
+test('stabilizer derives activation evidence from scene metadata instead of vague generic wording', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a soft sleeveless cream dress.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'ella_cardigan',
+          description_en: 'A light pink cardigan.',
+          category: 'outerwear',
+          evidenceBlockIds: [4, 5, 6],
+          quoteSnippets: ['light pink cardigan'],
+        }],
+        activationStateCandidates: [{
+          state_id: 'ella_cardigan_state',
+          state_label: 'Ella with Cardigan',
+          description_en: 'Ella wears a light pink cardigan over her cream dress.',
+          related_layer_id: 'ella_cardigan',
+          state_type: 'persistent_after_transition',
+          transitionBlockIds: [4],
+          carryBlockIds: [5, 6],
+          quoteSnippets: ['morning', 'dressing up', 'persistent state', 'puts on the light pink cardigan'],
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: '',
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_4', characters: ['Ella'], text: 'Ella puts on a light pink cardigan.', setting: 'Quiet Room', timeOfDay: 'dawn', start_block_index: 4, end_block_index: 4 }),
+      createScene({ id: 'scene_5', characters: ['Ella'], text: 'Ella still wears the cardigan while hurrying onward.', setting: 'Street', timeOfDay: 'morning', continuityMode: 'start_of_day', start_block_index: 5, end_block_index: 5 }),
+      createScene({ id: 'scene_6', characters: ['Ella'], text: 'Ella reaches the dock in the cardigan.', setting: 'Dock', timeOfDay: 'morning', continuityMode: 'start_of_day', start_block_index: 6, end_block_index: 6 }),
+    ],
+  })
+
+  const evidence = result.characters[0].generated_variants[0].activationEvidence
+  assert.deepEqual(evidence.locationIds, ['quiet_room'])
+  assert.deepEqual(evidence.timeOfDay, ['dawn'])
+  assert.ok(evidence.keywords.includes('light pink cardigan'))
+  assert.ok(!evidence.keywords.includes('morning'))
+  assert.ok(!evidence.keywords.includes('dressing up'))
+  assert.ok(!evidence.keywords.includes('persistent state'))
+})
+
+test('stabilizer does not use ambiguous shared-scene coat wording as sister base evidence and can fall back to prior authority', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Ella',
+          roleAliases: ['엘라'],
+          biometric_hint_en: '',
+          stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+          stableHairEvidenceBlockIds: [0],
+          stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress with a soft A-line silhouette.',
+          stableSilhouetteEvidenceBlockIds: [0, 1, 2],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 0,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [{
+            layer_id: 'ella_cardigan',
+            description_en: 'A light pink cardigan.',
+            category: 'outerwear',
+            evidenceBlockIds: [4, 5, 6],
+            quoteSnippets: ['연분홍 카디건'],
+          }],
+          activationStateCandidates: [{
+            state_id: 'ella_cardigan_on',
+            state_label: 'Ella with Light Pink Cardigan',
+            description_en: 'Ella wears a light pink cardigan over her cream dress.',
+            related_layer_id: 'ella_cardigan',
+            state_type: 'persistent_after_transition',
+            transitionBlockIds: [4],
+            carryBlockIds: [5, 6],
+            quoteSnippets: ['엘라는 연분홍 카디건을 집어 들어 급히 걸친다.'],
+            ownerStatus: 'owned',
+          }],
+        },
+        {
+          name: 'Sister',
+          roleAliases: ['언니'],
+          biometric_hint_en: '',
+          stable_hair_hint_en: '',
+          stableHairEvidenceBlockIds: [],
+          stable_silhouette_hint_en: '',
+          stableSilhouetteEvidenceBlockIds: [],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 6,
+          recurringDefaultCandidates: [{
+            candidate_id: 'sister_coat_default',
+            description_en: 'A woman wearing a coat.',
+            evidenceBlockIds: [6],
+            quoteSnippets: ['코트를 입은 여자가 서 있다.'],
+          }],
+          removableLayerCandidates: [{
+            layer_id: 'sister_coat',
+            description_en: 'A beige coat.',
+            category: 'outerwear',
+            evidenceBlockIds: [6],
+            quoteSnippets: ['코트를 입은 여자가 서 있다.'],
+          }],
+          activationStateCandidates: [],
+        },
+      ],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [
+      {
+        name: 'Ella',
+        biometric_description_en: '',
+        base_styling_core_en: 'Shoulder-length dark hair. A sleeveless midi dress with a soft A-line silhouette.',
+        default_outfit_state_en: '',
+        styling_description_en: 'Shoulder-length dark hair. A sleeveless midi dress with a soft A-line silhouette.',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+      {
+        name: 'Sister',
+        biometric_description_en: '',
+        base_styling_core_en: 'A woman with medium-length hair, wearing a coat.',
+        default_outfit_state_en: '',
+        styling_description_en: 'A woman with medium-length hair, wearing a coat.',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+    ],
+    existingCharacterPriors: [
+      {
+        name: '엘라',
+        base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+        default_outfit_state_en: '',
+        removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'A light pink cardigan.' }],
+        generated_variants: [],
+      },
+      {
+        name: '언니',
+        base_styling_core_en: 'Long straight dark brown hair and an elegant deep forest green long-sleeved midi dress with a subtle A-line silhouette.',
+        default_outfit_state_en: '',
+        removable_layers: [{ layer_id: 'sister_coat', description_en: 'A long dark navy wool coat.' }],
+        generated_variants: [],
+      },
+    ],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['엘라'], start_block_index: 0, end_block_index: 0, text: '엘라는 잠에서 막 깬 얼굴로 편지를 내려다본다.' }),
+      createScene({ id: 'scene_4', characters: ['엘라'], start_block_index: 4, end_block_index: 4, text: '엘라는 연분홍 카디건을 집어 들어 급히 걸친다.' }),
+      createScene({ id: 'scene_5', characters: ['엘라'], start_block_index: 5, end_block_index: 5, text: '다른 손으로는 카디건 자락을 붙잡고 있다.' }),
+      createScene({ id: 'scene_6', characters: ['엘라'], start_block_index: 6, end_block_index: 6, text: '사진을 카디건 안쪽 주머니에 넣는다.' }),
+      createScene({ id: 'scene_7', characters: ['엘라', '언니'], start_block_index: 7, end_block_index: 7, text: '물가에는 작은 배 한 척이 있고, 그 위에는 코트를 입은 여자가 서 있다. 엘라는 그 여자를 향해 달려간다.' }),
+    ],
+  })
+
+  const ella = result.characters.find((character) => [character.name, ...(character.roleAliases || [])].includes('Ella'))
+  const sister = result.characters.find((character) => [character.name, ...(character.roleAliases || [])].includes('Sister'))
+  assert.ok(ella)
+  assert.ok(sister)
+  assert.ok(ella.base_styling_core_en.length > 0)
+  assert.equal(ella.removable_layers.filter((layer) => /cardigan/i.test(layer.description_en)).length, 1)
+  assert.equal(ella.generated_variants.filter((variant) => /cardigan/i.test(`${variant.variant_name} ${variant.description_en}`)).length, 1)
+  assert.equal(ella.generated_variants.filter((variant) => /without/i.test(`${variant.variant_name} ${variant.description_en}`)).length, 0)
+  assert.match(sister.base_styling_core_en, /forest green|midi dress|long-sleeved/i)
+  assert.doesNotMatch(sister.base_styling_core_en, /coat/i)
+  assert.equal(sister.removable_layers.filter((layer) => /coat/i.test(layer.description_en)).length, 1)
+  assert.equal(sister.generated_variants.length, 0)
+})
+
+test('stabilizer suppresses pronoun-only cross-character wardrobe bleed in shared scenes', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Jisoo',
+        roleAliases: ['지수'],
+        biometric_hint_en: '',
+        stable_hair_hint_en: '',
+        stableHairEvidenceBlockIds: [],
+        stable_silhouette_hint_en: '',
+        stableSilhouetteEvidenceBlockIds: [],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 1,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'blue_scarf',
+          description_en: 'A blue scarf.',
+          category: 'outerwear',
+          evidenceBlockIds: [1],
+          quoteSnippets: ['그녀는 파란 스카프를 고쳐 맨다.'],
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Jisoo',
+      biometric_description_en: '',
+      base_styling_core_en: 'Short dark hair and a simple charcoal coat.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Short dark hair and a simple charcoal coat.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({
+        id: 'shared_scene',
+        characters: ['민아', '지수'],
+        start_block_index: 1,
+        end_block_index: 1,
+        text: '민아와 지수는 마주 선다. 그녀는 파란 스카프를 고쳐 맨다.',
+      }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.removable_layers.length, 0)
+  assert.equal(character.generated_variants.length, 0)
+})
+
+test('stabilizer preserves an existing character prior when live evidence omits that character entirely', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        roleAliases: ['엘라'],
+        biometric_hint_en: '',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: '',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: '언니',
+      base_styling_core_en: 'Long straight dark brown hair and an elegant deep forest green long-sleeved midi dress with a subtle A-line silhouette.',
+      default_outfit_state_en: '',
+      removable_layers: [{ layer_id: 'sister_coat', description_en: 'A long dark navy wool coat.' }],
+      generated_variants: [],
+    }],
+    scenes: [],
+  })
+
+  const sister = result.characters.find((character) => character.name === '언니')
+  assert.ok(sister)
+  assert.match(sister.base_styling_core_en, /forest green|midi dress|long-sleeved/i)
+})
+
+test('stabilizer suppresses prop-like removable layer candidates', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a soft sleeveless cream dress.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'hydrangea_bundle',
+          description_en: 'A bundle of blue hydrangea flowers.',
+          category: 'outerwear',
+          evidenceBlockIds: [2],
+          quoteSnippets: ['blue hydrangea'],
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: '',
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [],
+  })
+
+  assert.equal(result.characters[0].removable_layers.length, 0)
+})
+
+test('stabilizer keeps carry-only sister coat removable without variant promotion', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Sister',
+        biometric_hint_en: 'A composed woman.',
+        stable_hair_hint_en: 'She has long straight dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is an elegant midi dress.',
+        stable_footwear_hint_en: '',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          candidate_id: 'sister_green_dress_default',
+          description_en: 'An elegant forest-green long-sleeved midi dress.',
+          evidenceBlockIds: [0, 1, 2],
+          quoteSnippets: ['forest-green dress'],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'sister_coat',
+          description_en: 'A beige coat.',
+          category: 'outerwear',
+          evidenceBlockIds: [3, 4],
+          quoteSnippets: ['beige coat'],
+        }],
+        activationStateCandidates: [{
+          state_id: 'sister_coat_carry',
+          state_label: 'Sister with Coat',
+          description_en: 'Sister remains in the beige coat.',
+          related_layer_id: 'sister_coat',
+          state_type: 'persistent_after_transition',
+          transitionBlockIds: [],
+          carryBlockIds: [4],
+          quoteSnippets: ['still in the coat'],
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Sister',
+      biometric_description_en: 'A composed woman.',
+      base_styling_core_en: 'She has long straight dark brown hair and an elegant silhouette.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has long straight dark brown hair and an elegant silhouette.',
+      removable_layers: [],
+      generated_variants: [{
+        variant_id: 'sister_with_coat',
+        variant_name: 'With Coat',
+        description_en: 'Wearing a beige coat over her dress.',
+        related_layer_id: 'sister_coat',
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Sister'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Sister'], start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Sister'], start_block_index: 2, end_block_index: 2 }),
+      createScene({ id: 'scene_4', characters: ['Sister'], start_block_index: 3, end_block_index: 3 }),
+      createScene({ id: 'scene_5', characters: ['Sister'], start_block_index: 4, end_block_index: 4 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.default_outfit_state_en, 'An elegant forest-green long-sleeved midi dress.')
+  assert.equal(character.removable_layers.length, 1)
+  assert.equal(character.generated_variants.length, 0)
+})
+
+test('stabilizer merges a generic outerwear mention into the richer prior removable layer instead of duplicating it', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Sister',
+        roleAliases: ['언니'],
+        biometric_hint_en: '',
+        stable_hair_hint_en: 'She has long straight dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is an elegant long-sleeved midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'sister_coat_generic',
+          description_en: 'A coat.',
+          category: 'outerwear',
+          evidenceBlockIds: [3],
+          quoteSnippets: ['코트를 입은 여자가 서 있다'],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Sister',
+      biometric_description_en: '',
+      base_styling_core_en: 'She has long straight dark brown hair and an elegant long-sleeved midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has long straight dark brown hair and an elegant long-sleeved midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: '언니',
+      base_styling_core_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+      styling_description_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+      removable_layers: [{
+        layer_id: 'coat_01',
+        description_en: 'A long, dark navy wool coat, tailored and reaching below the knee, with a simple collar.',
+        category: 'outerwear',
+      }],
+    }],
+    scenes: [createScene({ id: 'scene_7', characters: ['언니'] })],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.removable_layers.length, 1)
+  assert.match(character.removable_layers[0].description_en, /dark navy wool coat/i)
+})
+
+test('stabilizer prefers empty default outfit over a tautological base mirror', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stable_silhouette_hint_en: 'Her stable silhouette is a soft sleeveless cream dress.',
+        stable_footwear_hint_en: 'She usually wears simple flats.',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: '',
+      base_styling_core_en: 'She has shoulder-length dark brown hair. Her stable silhouette is a soft sleeveless cream dress. She usually wears simple flats.',
+      default_outfit_state_en: 'She has shoulder-length dark brown hair and a soft sleeveless cream dress with simple flats.',
+      styling_description_en: 'She has shoulder-length dark brown hair. Her stable silhouette is a soft sleeveless cream dress. She usually wears simple flats.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [],
+  })
+
+  assert.equal(result.characters[0].default_outfit_state_en, '')
+})
+
+test('stabilizer preserves owned wardrobe state candidates when live scenes omit block coverage', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        roleAliases: ['엘라'],
+        biometric_hint_en: '',
+        stable_hair_hint_en: '',
+        stableHairEvidenceBlockIds: [],
+        stable_silhouette_hint_en: 'A sleeveless cream dress.',
+        stableSilhouetteEvidenceBlockIds: [3],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 2,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'ella_cardigan',
+          description_en: 'A light pink cardigan.',
+          category: 'outerwear',
+          evidenceBlockIds: [23],
+          quoteSnippets: ['연분홍 카디건을 집어 들어 급히 걸친다'],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [{
+          state_id: 'ella_cardigan_on',
+          state_label: 'Ella with Light Pink Cardigan',
+          description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+          related_layer_id: 'ella_cardigan',
+          state_type: 'put_on',
+          transitionBlockIds: [23],
+          carryBlockIds: [25, 26, 28],
+          quoteSnippets: [
+            '연분홍 카디건을 집어 들어 급히 걸친다',
+            '다른 손으로는 카디건 자락을 붙잡고 있다',
+          ],
+          ownerStatus: 'owned',
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: '',
+      base_styling_core_en: 'She has shoulder-length soft dark brown waves and a simple sleeveless cream dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length soft dark brown waves and a simple sleeveless cream dress.',
+      removable_layers: [{
+        layer_id: 'ella_cardigan',
+        description_en: 'A light pink cardigan.',
+        category: 'outerwear',
+        evidenceScenes: ['scene_4', 'scene_5'],
+      }],
+      generated_variants: [{
+        variant_id: 'ella_cardigan_on',
+        variant_name: 'Ella with Cardigan',
+        description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+        related_layer_id: 'ella_cardigan',
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Ella'] }),
+      createScene({ id: 'scene_2', characters: ['Ella'] }),
+      createScene({ id: 'scene_3', characters: ['Ella'] }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.removable_layers.length, 1)
+  assert.equal(character.generated_variants.length, 1)
+  assert.match(character.generated_variants[0].variant_name, /Ella with/i)
+})
+
+test('stabilizer canonicalizes alternate role labels back to the matched prior character name', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Older Sister',
+        roleAliases: ['언니', 'Sister'],
+        biometric_hint_en: '',
+        stable_hair_hint_en: '',
+        stableHairEvidenceBlockIds: [],
+        stable_silhouette_hint_en: '',
+        stableSilhouetteEvidenceBlockIds: [],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 39,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'sister_coat',
+          description_en: 'A coat.',
+          category: 'outerwear',
+          evidenceBlockIds: [39],
+          quoteSnippets: ['코트를 입은 여자가 서 있다'],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Older Sister',
+      biometric_description_en: 'A woman with delicate features.',
+      base_styling_core_en: '',
+      default_outfit_state_en: '',
+      styling_description_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: '언니',
+      base_styling_core_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+      styling_description_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+      removable_layers: [{
+        layer_id: 'coat_01',
+        description_en: 'A long, dark navy wool coat, tailored and reaching below the knee, with a simple collar.',
+        category: 'outerwear',
+      }],
+    }],
+    scenes: [createScene({ id: 'scene_7', characters: ['언니'] })],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.name, '언니')
+  assert.match(character.base_styling_core_en, /forest green/i)
+  assert.deepEqual(character.roleAliases, ['Older Sister', 'Sister'])
+})
+
+test('stabilizer preserves richer prior biometric authority over flatter draft wording', () => {
+  const priorBiometric = 'Ella has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build.'
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: 'A young woman with delicate features.',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'Ella has a soft, rounded face with large, wide-set eyes and delicate features. She has a light and compact build.',
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: 'Ella',
+      biometric_description_en: priorBiometric,
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      styling_description_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.match(biometric, /rounded-soft face geometry/i)
+  assert.match(biometric, /large wide-set eyes/i)
+  assert.match(biometric, /thin understated brows/i)
+  assert.match(biometric, /tiny nose and small mouth/i)
+  assert.match(biometric, /compact head-to-body proportions/i)
+  assert.match(biometric, /young adult/i)
+  assert.doesNotMatch(biometric, /young adult young adult|; child/i)
+  assertBiometricSlotCoverage(biometric)
+})
+
+test('stabilizer lets a richer draft biometric replace a generic prior when slot coverage improves', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions and a light, delicate build.',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: 'Ella',
+      biometric_description_en: 'A young adult female with a rounded, gentle face, wide-set eyes, and a light, delicate build.',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.match(biometric, /rounded-soft face geometry/i)
+  assert.match(biometric, /simplified planes/i)
+  assert.match(biometric, /clean outlines and minimal internal detail/i)
+  assert.match(biometric, /thin understated brows/i)
+  assert.match(biometric, /tiny nose and small mouth/i)
+  assert.match(biometric, /compact head-to-body proportions/i)
+  assertBiometricSlotCoverage(biometric)
+})
+
+test('stabilizer preserves explicit recovered biometric slots over flatter prior prose', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: '',
+        ageBandEvidenceBlockIds: [],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'She has a soft, rounded face with large, wide-set eyes and delicate features. She has a light and compact build.',
+      faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+      eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+      browHintEn: 'thin understated brows',
+      noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+      bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+      ageBandHintEn: 'young adult',
+      skinToneHintEn: 'fair',
+      distinctiveMarkers: [],
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: 'Ella',
+      biometric_description_en: 'A young adult female in her early twenties with a fair, soft complexion and a light, delicate build. She has a rounded, gentle face with wide-set dark brown eyes, a small nose, and a soft mouth, conveying an innocent and serene impression.',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.match(biometric, /rounded-soft face geometry/i)
+  assert.match(biometric, /clean outlines and minimal internal detail/i)
+  assert.match(biometric, /thin understated brows/i)
+  assert.match(biometric, /tiny nose and small mouth/i)
+  assert.match(biometric, /compact head-to-body proportions/i)
+  assert.doesNotMatch(biometric, /rounded,\s*gentle face/i)
+  assertBiometricSlotCoverage(biometric)
+})
+
+test('stabilizer preserves a rich draft biometric text instead of flattening it during recomposition', () => {
+  const richDraft = 'Ella is a young adult female with a fair, soft complexion and a light, delicate build. She has a rounded-soft face geometry with simplified planes, large wide-set dark brown eyes with clean outlines and minimal internal detail, thin understated brows, a tiny nose, and a small mouth treated as minimal marks. Her head-to-body proportion is compact.'
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: '',
+        ageBandEvidenceBlockIds: [],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: richDraft,
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: 'Ella',
+      biometric_description_en: 'A young adult female with a rounded, gentle face, wide-set eyes, and a light, delicate build.',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.match(biometric, /rounded-soft face geometry with simplified planes/i)
+  assert.match(biometric, /thin understated brows/i)
+  assert.match(biometric, /head-to-body proportion is compact/i)
+  assert.doesNotMatch(biometric, /gentle face with wide-set dark brown eyes/i)
+  assert.doesNotMatch(biometric, /complexion complexion/i)
+  assertBiometricSlotCoverage(biometric)
+})
+
+test('stabilizer does not let unresolved identity evidence populate biometric slots', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: '',
+        faceStructureHintEn: 'A rounded-soft face geometry.',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: 'Large wide-set eyes with clean outlines and minimal internal detail.',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: 'Thin understated brows.',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: 'A tiny nose and small mouth treated as minimal marks.',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: 'Large wide-set eyes with thin understated brows.',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: 'A light compact build.',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: '',
+        ageBandEvidenceBlockIds: [],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: ['freckles'],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'She has shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is a sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'A young woman.',
+      base_styling_core_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.doesNotMatch(biometric, /rounded-soft face geometry/i)
+  assert.doesNotMatch(biometric, /large wide-set eyes/i)
+  assert.doesNotMatch(biometric, /light compact build/i)
+  assert.doesNotMatch(biometric, /freckles/i)
+})
+
+test('stabilizer rejects generic-only biometric output when owned slot-specific evidence exists', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: 'A young adult woman.',
+        faceStructureHintEn: 'A rounded-soft face geometry with simplified planes.',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'Large wide-set eyes with clean outlines and minimal internal detail.',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'Thin understated brows.',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'A tiny nose and small mouth treated as minimal marks.',
+        noseMouthEvidenceBlockIds: [0],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: 'Compact head-to-body proportions with a light, delicate build.',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A sleeveless cream midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'Ella has a soft, rounded face with delicate features. She has a light and compact build.',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.match(biometric, /rounded-soft face geometry/i)
+  assert.match(biometric, /clean outlines and minimal internal detail/i)
+  assert.match(biometric, /thin understated brows/i)
+  assert.match(biometric, /tiny nose and small mouth/i)
+  assert.match(biometric, /compact head-to-body proportions/i)
+  assert.match(biometric, /young adult/i)
+  assertBiometricSlotCoverage(biometric)
+})
+
+test('stabilizer normalizes conflicting age-band strings to one canonical value', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        biometric_hint_en: 'A young adult woman.',
+        faceStructureHintEn: 'A rounded-soft face geometry.',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'Large wide-set eyes.',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'Thin understated brows.',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'A tiny nose and small mouth treated as minimal marks.',
+        noseMouthEvidenceBlockIds: [0],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: 'Compact head-to-body proportions with a light, delicate build.',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Shoulder-length dark brown hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A sleeveless cream dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'Ella is a young adult young adult; child with a rounded-soft face, wide-set eyes, thin brows, a tiny nose and small mouth, and a compact build.',
+      base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const biometric = result.characters[0].biometric_description_en
+  assert.match(biometric, /\byoung adult\b/i)
+  assert.doesNotMatch(biometric, /child/i)
+  assert.doesNotMatch(biometric, /young adult young adult/i)
+  assertBiometricSlotCoverage(biometric)
+})
+
+test('stabilizer treats recurrence alone as insufficient for default outfit when removable contradiction exists', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        biometric_hint_en: 'A young woman.',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: '',
+        ageBandEvidenceBlockIds: [],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'She has long straight dark hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'Her stable silhouette is an elegant midi dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          candidate_id: 'mina_coat_default',
+          description_en: 'A beige coat.',
+          evidenceBlockIds: [0, 1, 2],
+          quoteSnippets: ['beige coat'],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'mina_coat',
+          description_en: 'A beige coat.',
+          category: 'outerwear',
+          evidenceBlockIds: [0, 1, 2],
+          quoteSnippets: ['beige coat'],
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      biometric_description_en: 'A young woman.',
+      base_styling_core_en: 'She has long straight dark hair and an elegant midi dress.',
+      default_outfit_state_en: '',
+      styling_description_en: 'She has long straight dark hair and an elegant midi dress.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Mina'], start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Mina'], start_block_index: 2, end_block_index: 2 }),
+    ],
+  })
+
+  assert.equal(result.characters[0].default_outfit_state_en, '')
+})
+
+test('stabilizer prevents two principal characters from collapsing to the same biometric template when priors differ', () => {
+  const sharedTemplate = 'She has rounded-soft face geometry with simplified planes, large wide-set dark brown eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She reads as a young adult with fair, soft complexion and compact head-to-body proportions with a light, delicate build.'
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Ella',
+          biometric_hint_en: '',
+          faceStructureHintEn: '',
+          faceStructureEvidenceBlockIds: [],
+          eyeConstructionHintEn: '',
+          eyeConstructionEvidenceBlockIds: [],
+          browHintEn: '',
+          browEvidenceBlockIds: [],
+          noseMouthHintEn: '',
+          noseMouthEvidenceBlockIds: [],
+          facialFeatureHintEn: '',
+          facialFeatureEvidenceBlockIds: [],
+          bodyFrameHintEn: '',
+          bodyFrameEvidenceBlockIds: [],
+          ageBandHintEn: '',
+          ageBandEvidenceBlockIds: [],
+          skinToneHintEn: '',
+          skinToneEvidenceBlockIds: [],
+          distinctiveMarkers: [],
+          distinctiveMarkerEvidenceBlockIds: [],
+          stable_hair_hint_en: 'Shoulder-length dark brown hair.',
+          stableHairEvidenceBlockIds: [0],
+          stable_silhouette_hint_en: 'A sleeveless cream midi dress.',
+          stableSilhouetteEvidenceBlockIds: [0],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 0,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [],
+          activationStateCandidates: [],
+        },
+        {
+          name: 'Sister',
+          biometric_hint_en: '',
+          faceStructureHintEn: '',
+          faceStructureEvidenceBlockIds: [],
+          eyeConstructionHintEn: '',
+          eyeConstructionEvidenceBlockIds: [],
+          browHintEn: '',
+          browEvidenceBlockIds: [],
+          noseMouthHintEn: '',
+          noseMouthEvidenceBlockIds: [],
+          facialFeatureHintEn: '',
+          facialFeatureEvidenceBlockIds: [],
+          bodyFrameHintEn: '',
+          bodyFrameEvidenceBlockIds: [],
+          ageBandHintEn: '',
+          ageBandEvidenceBlockIds: [],
+          skinToneHintEn: '',
+          skinToneEvidenceBlockIds: [],
+          distinctiveMarkers: [],
+          distinctiveMarkerEvidenceBlockIds: [],
+          stable_hair_hint_en: 'Long straight dark brown hair.',
+          stableHairEvidenceBlockIds: [1],
+          stable_silhouette_hint_en: 'An elegant forest-green long-sleeved midi dress with a subtle A-line silhouette.',
+          stableSilhouetteEvidenceBlockIds: [1],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 1,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [{
+            layer_id: 'sister_coat',
+            description_en: 'A dark coat.',
+            category: 'outerwear',
+            evidenceBlockIds: [2],
+            quoteSnippets: ['coat'],
+          }],
+          activationStateCandidates: [],
+        },
+      ],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [
+      {
+        name: 'Ella',
+        biometric_description_en: sharedTemplate,
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        eyeConstructionHintEn: 'large wide-set dark brown eyes with clean outlines and minimal internal detail',
+        browHintEn: 'thin understated brows',
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        ageBandHintEn: 'young adult',
+        skinToneHintEn: 'fair, soft complexion',
+        base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+        styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+        default_outfit_state_en: '',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+      {
+        name: 'Sister',
+        biometric_description_en: sharedTemplate,
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        eyeConstructionHintEn: 'large wide-set dark brown eyes with clean outlines and minimal internal detail',
+        browHintEn: 'thin understated brows',
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        ageBandHintEn: 'adult',
+        skinToneHintEn: 'fair, soft complexion',
+        base_styling_core_en: 'Long straight dark brown hair and an elegant forest-green long-sleeved midi dress.',
+        styling_description_en: 'Long straight dark brown hair and an elegant forest-green long-sleeved midi dress.',
+        default_outfit_state_en: '',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+    ],
+    existingCharacterPriors: [
+      {
+        name: 'Ella',
+        biometric_description_en: 'Ella has a rounded-soft face geometry with simplified planes, large wide-set dark brown eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She reads as a young adult with fair, soft complexion and compact head-to-body proportions with a light, delicate build.',
+        base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+        styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+        removable_layers: [],
+        generated_variants: [],
+      },
+      {
+        name: 'Sister',
+        biometric_description_en: 'Sister has a longer oval face with a calmer jawline. She has narrower almond eyes with heavier lids, soft straight brows, and a neat short nose with a firmer mouth line. She reads as an adult with longer head-to-body proportions and a taller frame.',
+        base_styling_core_en: 'Long straight dark brown hair and an elegant forest-green long-sleeved midi dress.',
+        styling_description_en: 'Long straight dark brown hair and an elegant forest-green long-sleeved midi dress.',
+        removable_layers: [{ layer_id: 'sister_coat', description_en: 'A dark coat.', category: 'outerwear' }],
+        generated_variants: [],
+      },
+    ],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Sister'], start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Sister'], start_block_index: 2, end_block_index: 2 }),
+    ],
+  })
+
+  const ella = result.characters.find((character) => character.name === 'Ella')
+  const sister = result.characters.find((character) => character.name === 'Sister')
+  assert.ok(ella)
+  assert.ok(sister)
+  assertBiometricSlotCoverage(ella.biometric_description_en)
+  assertBiometricSignaturesDiffer(ella.biometric_description_en, sister.biometric_description_en)
+  assert.match(sister.biometric_description_en, /narrower almond eyes|soft straight brows|firmer mouth line/i)
+})
+
+test('slot differences are reflected in final biometric wording rather than collapsing to one beauty template', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Lead One',
+          biometric_hint_en: '',
+          faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+          faceStructureEvidenceBlockIds: [0],
+          eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+          eyeConstructionEvidenceBlockIds: [0],
+          browHintEn: 'thin understated brows',
+          browEvidenceBlockIds: [0],
+          noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+          noseMouthEvidenceBlockIds: [0],
+          facialFeatureHintEn: '',
+          facialFeatureEvidenceBlockIds: [],
+          bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+          bodyFrameEvidenceBlockIds: [0],
+          ageBandHintEn: 'young adult',
+          ageBandEvidenceBlockIds: [0],
+          skinToneHintEn: '',
+          skinToneEvidenceBlockIds: [],
+          distinctiveMarkers: [],
+          distinctiveMarkerEvidenceBlockIds: [],
+          stable_hair_hint_en: 'Short dark hair.',
+          stableHairEvidenceBlockIds: [0],
+          stable_silhouette_hint_en: 'A fitted dark dress.',
+          stableSilhouetteEvidenceBlockIds: [0],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 0,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [],
+          activationStateCandidates: [],
+        },
+        {
+          name: 'Lead Two',
+          biometric_hint_en: '',
+          faceStructureHintEn: 'a longer oval face with a tapered chin',
+          faceStructureEvidenceBlockIds: [1],
+          eyeConstructionHintEn: 'narrower almond eyes with heavier lids',
+          eyeConstructionEvidenceBlockIds: [1],
+          browHintEn: 'soft straight brows',
+          browEvidenceBlockIds: [1],
+          noseMouthHintEn: 'a compact nose-mouth grouping with a short philtrum',
+          noseMouthEvidenceBlockIds: [1],
+          facialFeatureHintEn: '',
+          facialFeatureEvidenceBlockIds: [],
+          bodyFrameHintEn: 'a taller narrow-shouldered frame',
+          bodyFrameEvidenceBlockIds: [1],
+          ageBandHintEn: 'adult',
+          ageBandEvidenceBlockIds: [1],
+          skinToneHintEn: '',
+          skinToneEvidenceBlockIds: [],
+          distinctiveMarkers: [],
+          distinctiveMarkerEvidenceBlockIds: [],
+          stable_hair_hint_en: 'Long dark hair.',
+          stableHairEvidenceBlockIds: [1],
+          stable_silhouette_hint_en: 'A long green dress.',
+          stableSilhouetteEvidenceBlockIds: [1],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 1,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [],
+          activationStateCandidates: [],
+        },
+      ],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [
+      {
+        name: 'Lead One',
+        biometric_description_en: 'Lead One has a soft, rounded face with large wide-set eyes, delicate features, and a light compact build.',
+        base_styling_core_en: 'Short dark hair and a fitted dark dress.',
+        styling_description_en: 'Short dark hair and a fitted dark dress.',
+        default_outfit_state_en: '',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+      {
+        name: 'Lead Two',
+        biometric_description_en: 'Lead Two has a soft, rounded face with large wide-set eyes, delicate features, and a light compact build.',
+        base_styling_core_en: 'Long dark hair and a long green dress.',
+        styling_description_en: 'Long dark hair and a long green dress.',
+        default_outfit_state_en: '',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+    ],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Lead One'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Lead Two'], start_block_index: 1, end_block_index: 1 }),
+    ],
+  })
+
+  const [leadOne, leadTwo] = result.characters
+  assertBiometricSlotCoverage(leadOne.biometric_description_en)
+  assertBiometricSlotCoverage(leadTwo.biometric_description_en)
+  assertBiometricSignaturesDiffer(leadOne.biometric_description_en, leadTwo.biometric_description_en)
+  assert.match(leadOne.biometric_description_en, /rounded-soft face geometry with simplified planes/i)
+  assert.match(leadTwo.biometric_description_en, /longer oval face|tapered chin/i)
+})
+
+test('step3 synthesis prompt tells Gemini to expand generic prior shorthand into slot-specific identity detail', () => {
+  const prompt = buildCharacterSheetSynthesisPrompt(
+    'Ella',
+    'Ella stands by the window.',
+    'Evidence summary here.',
+    '',
+    [],
+    '- Prior biometric authority: Ella has a soft, rounded face with delicate features.',
+    '- Sister: prior biometric=longer oval face with calmer jawline'
+  )
+
+  assert.match(prompt, /expand it into slot-specific detail rather than paraphrasing the shorthand/i)
+  assert.match(prompt, /Do not collapse different principal characters into the same beauty template/i)
+  assert.match(prompt, /choose a different owned or prior-supported slot configuration for at least two core slots/i)
+})
+
+test('contrastive biometric recovery prompt includes target script context and generic-prior upgrade rule', () => {
+  const prompt = buildContrastiveBiometricRecoveryPrompt(
+    'Ella',
+    'Ella slips the cardigan over her cream dress.',
+    'Ella has a soft, rounded face with delicate features.',
+    'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
+    'Evidence summary here.',
+    'Sister',
+    'Sister has a longer oval face with narrower almond eyes.',
+    'Long straight dark brown hair and a forest-green midi dress.',
+    '',
+    [],
+    '- Prior biometric authority: Ella has a soft, rounded face with delicate features.'
+  )
+
+  assert.match(prompt, /Character-scoped script excerpt:/i)
+  assert.match(prompt, /Ella slips the cardigan over her cream dress\./i)
+  assert.match(prompt, /expand it into slot-specific biometric detail instead of repeating the shorthand/i)
+  assert.match(prompt, /do not reuse that exact stack here without strong owned evidence/i)
+})
+
+test('step3 evidence prompt requires owned identity clusters and ambiguous bleed quarantine', () => {
+  const prompt = buildStep3EvidencePrompt([
+    'Ella looks toward her sister.',
+    'She adjusts her coat.',
+  ])
+
+  assert.match(prompt, /ownedIdentityBlockIds/i)
+  assert.match(prompt, /ambiguousIdentityBlockIds/i)
+  assert.match(prompt, /coreferenceClusterHints/i)
+  assert.match(prompt, /must not populate identity slots/i)
+})
+
+test('emotion metadata preserves detected emotions on empty write and keeps compat mirror secondary', () => {
+  const state = buildCharacterEmotionState({
+    priorCharacter: {
+      emotions: ['neutral', 'happy'],
+      emotionMetadata: {
+        detected: ['neutral', 'happy'],
+        authorIntent: [],
+        activeSelection: ['neutral', 'happy'],
+        version: 2,
+        source: { detected: 'detector', authorIntent: '' },
+      },
+    },
+    detected: [],
+    detectedSource: 'step3_detection',
+  })
+
+  assert.deepEqual(state.emotionMetadata.detected, ['neutral', 'happy'])
+  assert.deepEqual(state.emotionMetadata.activeSelection, ['neutral', 'happy'])
+  assert.deepEqual(state.emotionMetadata.selectedValue, ['neutral', 'happy'])
+  assert.equal(state.emotionMetadata.selectedSource, 'detected')
+  assert.deepEqual(state.emotions, ['neutral', 'happy'])
+})
+
+test('author intent overrides active emotion selection without erasing detected track', () => {
+  const next = withCharacterEmotionAuthorIntent({
+    emotions: ['neutral', 'happy'],
+    emotionMetadata: {
+      detected: ['neutral', 'happy'],
+      authorIntent: [],
+      activeSelection: ['neutral', 'happy'],
+      version: 1,
+      source: { detected: 'detector', authorIntent: '' },
+    },
+  }, ['neutral', 'sad'], 'user')
+
+  assert.deepEqual(next.emotionMetadata.detected, ['neutral', 'happy'])
+  assert.deepEqual(next.emotionMetadata.authorIntent, ['neutral', 'sad'])
+  assert.deepEqual(next.emotionMetadata.activeSelection, ['neutral', 'sad'])
+  assert.deepEqual(next.emotionMetadata.selectedValue, ['neutral', 'sad'])
+  assert.equal(next.emotionMetadata.selectedSource, 'authorIntent')
+  assert.deepEqual(next.emotions, ['neutral', 'sad'])
+  assert.deepEqual(getActiveEmotionSelection(next), ['neutral', 'sad'])
+})
+
+test('legacy emotion mirror remains read-only when metadata active selection exists', () => {
+  const selection = getActiveEmotionSelection({
+    emotions: ['neutral', 'angry'],
+    emotionMetadata: {
+      detected: ['neutral', 'happy'],
+      authorIntent: ['neutral', 'sad'],
+      activeSelection: ['neutral', 'sad'],
+      version: 3,
+      source: { detected: 'detector', authorIntent: 'user' },
+    },
+  })
+
+  assert.deepEqual(selection, ['neutral', 'sad'])
+})
+
+test('manual add paths do not write selected emotions directly into the compat mirror', () => {
+  const step3Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const manageSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\CharacterManageModal.jsx', 'utf8')
+
+  assert.doesNotMatch(step3Source, /generated_variants:\s*generatedVariants,\s*[\r\n]+\s*emotions:\s*selectedEmotions/i)
+  assert.doesNotMatch(manageSource, /styling_description_en:\s*stylingDesc\s*\|\|\s*'',\s*[\r\n]+\s*emotions:\s*selectedEmotions/i)
+})
+
+test('user-facing sheet serialization can stay useful without overwriting raw authority fields', () => {
+  const character = {
+    name: 'Lead One',
+    biometric_description_en: 'She has delicate features.',
+    sheet_biometric_description_en: 'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build.',
+    base_styling_core_en: 'A woman with medium-length hair, wearing a coat.',
+    styling_description_en: 'A woman with medium-length hair, wearing a coat.',
+    sheet_base_styling_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette.',
+    sheet_wardrobe_notes_en: 'Primary removable layer: a light pink cardigan.',
+    sheet_styling_summary_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette. Primary removable layer: a light pink cardigan.',
+  }
+
+  assert.equal(
+    getCharacterSheetDisplayBiometric(character),
+    'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build',
+  )
+  assert.equal(
+    getCharacterSheetDisplayStyling(character),
+    'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette',
+  )
+  assert.equal(character.base_styling_core_en, 'A woman with medium-length hair, wearing a coat.')
+})
+
+test('buildSheetPrompt prefers finalized sheet serialization over sparse review prose without pulling removable notes into base styling', () => {
+  const prompt = buildSheetPrompt({
+    name: 'Lead One',
+    biometric_description_en: 'She has delicate features.',
+    sheet_biometric_description_en: 'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build.',
+    base_styling_core_en: 'A woman with medium-length hair, wearing a coat.',
+    styling_description_en: 'A woman with medium-length hair, wearing a coat.',
+    sheet_base_styling_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette.',
+    sheet_styling_summary_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette. Primary removable layer: a light pink cardigan.',
+  }, ['neutral'], 'webtoon')
+
+  assert.match(prompt, /rounded-soft face geometry with simplified planes/i)
+  assert.match(prompt, /shoulder-length dark hair and a sleeveless cream dress with a soft a-line silhouette/i)
+  assert.doesNotMatch(prompt, /primary removable layer: a light pink cardigan/i)
+  assert.doesNotMatch(prompt, /\[BASE STYLING\]: A woman with medium-length hair, wearing a coat\./i)
+})
+
+test('approved sheet prose is the shared source for edit initialization and image prompt rendering', () => {
+  const character = {
+    name: 'Lead One',
+    biometric_description_en: 'She has delicate features.',
+    sheet_biometric_description_en: 'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build.',
+    sheet_biometric_summary_en: 'Grounded: rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, tiny nose and small mouth treated as minimal marks, compact head-to-body proportions with a light, delicate build.',
+    base_styling_core_en: 'A woman with medium-length hair, wearing a coat.',
+    styling_description_en: 'A woman with medium-length hair, wearing a coat.',
+    sheet_base_styling_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette.',
+    sheet_styling_summary_en: 'Grounded: shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette. Primary removable layer: a light pink cardigan.',
+  }
+
+  assert.equal(
+    getCharacterSheetApprovedBiometricProse(character),
+    'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build',
+  )
+  assert.equal(
+    getCharacterSheetApprovedStylingProse(character),
+    'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette',
+  )
+  assert.equal(
+    getCharacterSheetDisplayBiometric(character),
+    'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build',
+  )
+  assert.equal(
+    getCharacterSheetDisplayStyling(character),
+    'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette',
+  )
+
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+  assert.match(prompt, /\[BIOMETRIC IDENTITY\]: Lead One has a rounded-soft face geometry/i)
+  assert.match(prompt, /\[BASE STYLING\]: Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette/i)
+  assert.doesNotMatch(prompt, /\[BIOMETRIC IDENTITY\]: She has delicate features\./i)
+  assert.doesNotMatch(prompt, /\[BASE STYLING\]: A woman with medium-length hair, wearing a coat\./i)
+})
+
+test('approved sheet display sanitizes stale null summary artifacts while keeping the same approved authority', () => {
+  const character = {
+    name: 'Sister',
+    sheet_base_styling_en: 'A woman with medium-length hair.',
+    sheet_styling_summary_en: 'A woman with medium-length hair. Common default outfit state: null. Primary removable layer: A coat.',
+  }
+
+  assert.equal(
+    getCharacterSheetApprovedStylingProse(character),
+    'A woman with medium-length hair',
+  )
+  assert.equal(
+    getCharacterSheetDisplayStyling(character),
+    'A woman with medium-length hair',
+  )
+})
+
+test('stabilizer cleans sparse styling artifacts and keeps user-facing sheet above useless sparse output when grounded anchors exist', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        roleAliases: [],
+        ownedIdentityBlockIds: [0],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['Ella'],
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        noseMouthEvidenceBlockIds: [0],
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Ella has medium-length hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'She wears a sleeveless midi dress with a soft A-line silhouette.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'cardigan_light_pink',
+          description_en: 'A light pink cardigan.',
+          evidenceBlockIds: [1],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [{
+          related_layer_id: 'cardigan_light_pink',
+          description_en: 'Ella puts on a light pink cardigan.',
+          transitionBlockIds: [1],
+          carryBlockIds: [2],
+          quoteSnippets: ['puts on a light pink cardigan'],
+          ownerStatus: 'owned',
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'Her facial construction reads as rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. Her supporting biometric anchors include young adult and compact head-to-body proportions with a light, delicate build.',
+      base_styling_core_en: 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.. a sleeveless dress',
+      styling_description_en: 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.. a sleeveless dress',
+      default_outfit_state_en: 'null',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Ella'], text: 'Ella stands in her sleeveless dress.', setting: 'Quiet Room', timeOfDay: 'Dawn', start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Ella'], text: 'Ella puts on a light pink cardigan before leaving.', setting: 'Quiet Room', timeOfDay: 'Dawn', start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Ella'], text: 'Ella keeps the light pink cardigan on as she walks outside.', setting: 'Street', timeOfDay: 'Morning', continuityMode: 'continuous', start_block_index: 2, end_block_index: 2 }),
+    ],
+    existingCharacterPriors: [{
+      name: 'Ella',
+      base_styling_core_en: 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.',
+      styling_description_en: 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.',
+    }],
+  })
+
+  const ella = result.characters[0]
+  assert.equal(ella.sheet_base_styling_en, 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.')
+  assert.doesNotMatch(ella.sheet_styling_summary_en, /\bnull\b/i)
+  assert.doesNotMatch(ella.sheet_styling_summary_en, /\.\./)
+  assert.match(ella.sheet_styling_summary_en, /primary removable layer: light pink cardigan/i)
+})
+
+test('activation-ready variants inherit scene-derived evidence when owned support exists without scene block indexing', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        roleAliases: [],
+        ownedIdentityBlockIds: [0],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['Ella'],
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        noseMouthEvidenceBlockIds: [0],
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Ella has medium-length hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'She wears a sleeveless midi dress with a soft A-line silhouette.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'cardigan_light_pink',
+          description_en: 'A light pink cardigan.',
+          evidenceBlockIds: [1],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [{
+          related_layer_id: 'cardigan_light_pink',
+          description_en: 'Ella puts on a light pink cardigan.',
+          transitionBlockIds: [1],
+          carryBlockIds: [2],
+          quoteSnippets: ['puts on a light pink cardigan'],
+          ownerStatus: 'owned',
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'Ella has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build.',
+      base_styling_core_en: 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.',
+      styling_description_en: 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [{
+        variant_id: 'ella_cardigan_on',
+        variant_name: 'Ella with Light Pink Cardigan',
+        description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+        related_layer_id: 'cardigan_light_pink',
+        activationEvidence: {
+          locationIds: [],
+          timeOfDay: [],
+          keywords: ['light pink cardigan'],
+          continuityModes: [],
+          priority: 0.8,
+        },
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        characters: ['Ella'],
+        text: 'Ella stands in her sleeveless dress.',
+        setting: 'Quiet Room',
+        timeOfDay: 'Dawn',
+      }),
+      createScene({
+        id: 'scene_2',
+        characters: ['Ella'],
+        text: 'Ella puts on a light pink cardigan before leaving the quiet room.',
+        summary: 'Ella puts on the cardigan.',
+        setting: 'Quiet Room',
+        timeOfDay: 'Dawn',
+      }),
+      createScene({
+        id: 'scene_3',
+        characters: ['Ella'],
+        text: 'Still wearing the light pink cardigan, Ella walks down the village street.',
+        summary: 'Ella continues outside in the cardigan.',
+        setting: 'Village Street',
+        timeOfDay: 'Morning',
+        continuityMode: 'continuous',
+      }),
+    ],
+    existingCharacterPriors: [],
+  })
+
+  const ella = result.characters[0]
+  assert.match(ella.base_styling_core_en, /^Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette\.?$/)
+  assert.equal(ella.generated_variants.length, 1)
+  assert.deepEqual(ella.generated_variants[0].activationEvidence.locationIds, ['quiet_room'])
+  assert.deepEqual(ella.generated_variants[0].activationEvidence.timeOfDay, ['dawn'])
+  assert.deepEqual(ella.generated_variants[0].activationEvidence.continuityModes, ['continuous'])
+  assert.ok(ella.generated_variants[0].evidenceScenes.includes('scene_2'))
+  assert.ok(ella.generated_variants[0].evidenceScenes.includes('scene_3'))
+})
+
+test('stabilizer marks a generic shared prior identity as review-needed instead of trusting it', () => {
+  const collapsedPrior = 'She has a soft, rounded face with large, wide-set eyes and delicate features. She has a light and compact build.'
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Lead One',
+        roleAliases: [],
+        ownedIdentityBlockIds: [],
+        ambiguousIdentityBlockIds: [0],
+        coreferenceClusterHints: ['Lead One'],
+        biometric_hint_en: '',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: '',
+        ageBandEvidenceBlockIds: [],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Short dark hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A plain fitted dress.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Lead One',
+      biometric_description_en: collapsedPrior,
+      base_styling_core_en: 'Short dark hair and a plain fitted dress.',
+      styling_description_en: 'Short dark hair and a plain fitted dress.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Lead One'], start_block_index: 0, end_block_index: 0 })],
+    existingCharacterPriors: [
+      { name: 'Lead One', biometric_description_en: collapsedPrior },
+      { name: 'Lead Two', biometric_description_en: collapsedPrior },
+    ],
+  })
+
+  const lead = result.characters[0]
+  assert.equal(lead.biometricReviewRequired, true)
+  assert.ok((lead.biometricReviewReasons || []).includes('generic_prior_identity'))
+  assert.equal(lead.biometricFinalizationState, 'needs_review')
+})
+
+test('stabilizer composes biometric prose from slot authority instead of preserving generic draft wording', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Lead One',
+        roleAliases: [],
+        ownedIdentityBlockIds: [0],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['Lead One'],
+        biometric_hint_en: '',
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        noseMouthEvidenceBlockIds: [0],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Shoulder-length dark hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A sleeveless cream dress with a soft A-line silhouette.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Lead One',
+      biometric_description_en: 'She has a soft, rounded face with large, wide-set eyes and delicate features. She has a light and compact build.',
+      base_styling_core_en: 'Shoulder-length dark hair and a sleeveless cream dress.',
+      styling_description_en: 'Shoulder-length dark hair and a sleeveless cream dress.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Lead One'], start_block_index: 0, end_block_index: 0 })],
+    existingCharacterPriors: [],
+  })
+
+  const lead = result.characters[0]
+  assert.match(lead.biometric_description_en, /rounded-soft face geometry with simplified planes/i)
+  assert.match(lead.biometric_description_en, /thin understated brows/i)
+  assert.doesNotMatch(lead.biometric_description_en, /delicate features/i)
+})
+
+test('stabilizer flags shared biometric template overlap for review instead of inventing differences', () => {
+  const sharedTemplate = 'She has rounded-soft face geometry with simplified planes, large wide-set dark brown eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions with a light, delicate build.'
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Lead One',
+          roleAliases: [],
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [0],
+          coreferenceClusterHints: ['Lead One'],
+          biometric_hint_en: '',
+          faceStructureHintEn: '',
+          faceStructureEvidenceBlockIds: [],
+          eyeConstructionHintEn: '',
+          eyeConstructionEvidenceBlockIds: [],
+          browHintEn: '',
+          browEvidenceBlockIds: [],
+          noseMouthHintEn: '',
+          noseMouthEvidenceBlockIds: [],
+          facialFeatureHintEn: '',
+          facialFeatureEvidenceBlockIds: [],
+          bodyFrameHintEn: '',
+          bodyFrameEvidenceBlockIds: [],
+          ageBandHintEn: '',
+          ageBandEvidenceBlockIds: [],
+          skinToneHintEn: '',
+          skinToneEvidenceBlockIds: [],
+          distinctiveMarkers: [],
+          distinctiveMarkerEvidenceBlockIds: [],
+          stable_hair_hint_en: 'Short dark hair.',
+          stableHairEvidenceBlockIds: [0],
+          stable_silhouette_hint_en: 'A fitted dark dress.',
+          stableSilhouetteEvidenceBlockIds: [0],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 0,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [],
+          activationStateCandidates: [],
+        },
+        {
+          name: 'Lead Two',
+          roleAliases: [],
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [1],
+          coreferenceClusterHints: ['Lead Two'],
+          biometric_hint_en: '',
+          faceStructureHintEn: '',
+          faceStructureEvidenceBlockIds: [],
+          eyeConstructionHintEn: '',
+          eyeConstructionEvidenceBlockIds: [],
+          browHintEn: '',
+          browEvidenceBlockIds: [],
+          noseMouthHintEn: '',
+          noseMouthEvidenceBlockIds: [],
+          facialFeatureHintEn: '',
+          facialFeatureEvidenceBlockIds: [],
+          bodyFrameHintEn: '',
+          bodyFrameEvidenceBlockIds: [],
+          ageBandHintEn: '',
+          ageBandEvidenceBlockIds: [],
+          skinToneHintEn: '',
+          skinToneEvidenceBlockIds: [],
+          distinctiveMarkers: [],
+          distinctiveMarkerEvidenceBlockIds: [],
+          stable_hair_hint_en: 'Long dark hair.',
+          stableHairEvidenceBlockIds: [1],
+          stable_silhouette_hint_en: 'A long green dress.',
+          stableSilhouetteEvidenceBlockIds: [1],
+          stable_footwear_hint_en: '',
+          stableFootwearEvidenceBlockIds: [],
+          firstAppearanceBlockId: 1,
+          recurringDefaultCandidates: [],
+          removableLayerCandidates: [],
+          activationStateCandidates: [],
+        },
+      ],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [
+      {
+        name: 'Lead One',
+        biometric_description_en: sharedTemplate,
+        base_styling_core_en: 'Short dark hair and a fitted dark dress.',
+        styling_description_en: 'Short dark hair and a fitted dark dress.',
+        default_outfit_state_en: '',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+      {
+        name: 'Lead Two',
+        biometric_description_en: sharedTemplate,
+        base_styling_core_en: 'Long dark hair and a long green dress.',
+        styling_description_en: 'Long dark hair and a long green dress.',
+        default_outfit_state_en: '',
+        removable_layers: [],
+        generated_variants: [],
+        emotions_detected: [],
+      },
+    ],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Lead One'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Lead Two'], start_block_index: 1, end_block_index: 1 }),
+    ],
+    existingCharacterPriors: [],
+  })
+
+  assert.ok(result.characters.some((character) => character.biometricReviewRequired))
+  assert.ok(
+    result.characters.some((character) => (character.biometricReviewReasons || []).includes('shared_biometric_template_overlap'))
+  )
+  assert.ok(
+    result.characters.some((character) => character.biometricFinalizationState === 'needs_review')
+  )
+})
+
+test('identity slot state machine abstains unresolved slots and rejects generic draft-only fill', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Lead One',
+        roleAliases: [],
+        ownedIdentityBlockIds: [],
+        ambiguousIdentityBlockIds: [0],
+        coreferenceClusterHints: ['Lead One'],
+        biometric_hint_en: '',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: '',
+        ageBandEvidenceBlockIds: [],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: '',
+        stableHairEvidenceBlockIds: [],
+        stable_silhouette_hint_en: '',
+        stableSilhouetteEvidenceBlockIds: [],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Lead One',
+      biometric_description_en: 'She has a soft, rounded face with delicate features and a light and compact build.',
+      base_styling_core_en: 'A plain dress.',
+      styling_description_en: 'A plain dress.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Lead One'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const lead = result.characters[0]
+  assert.equal(lead.biometricSlotStates.faceStructureHintEn.status, 'rejected')
+  assert.ok(lead.biometricSlotStates.faceStructureHintEn.reasons.includes('generic_or_unspecified_draft'))
+  assert.equal(lead.biometricSlotStates.ageBandHintEn.status, 'abstained')
+  assert.ok(lead.biometricSlotStates.ageBandHintEn.reasons.includes('owner_unresolved'))
+})
+
+test('biometric prose remains slot-derived and does not replace slot authority with a generic summary', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Lead One',
+        roleAliases: [],
+        ownedIdentityBlockIds: [0],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['Lead One'],
+        biometric_hint_en: '',
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        noseMouthEvidenceBlockIds: [0],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Shoulder-length dark hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A sleeveless cream dress with a soft A-line silhouette.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Lead One',
+      biometric_description_en: 'She has delicate features and a light and compact build.',
+      base_styling_core_en: 'A sleeveless cream dress with a soft A-line silhouette.',
+      styling_description_en: 'A sleeveless cream dress with a soft A-line silhouette.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Lead One'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const lead = result.characters[0]
+  assert.equal(lead.biometricProseDerivedOnly, true)
+  assert.match(lead.biometricScaffold, /rounded-soft face geometry with simplified planes/i)
+  assert.match(lead.biometric_description_en, /large wide-set eyes with clean outlines and minimal internal detail/i)
+  assert.doesNotMatch(lead.biometric_description_en, /^she has delicate features and a light and compact build\.$/i)
+})
+
+test('recurring main sparse script falls back to trusted approved prior for minimum useful sheet serialization', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Sister',
+        roleAliases: ['older sister'],
+        ownedIdentityBlockIds: [0],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['Sister'],
+        biometric_hint_en: '',
+        faceStructureHintEn: '',
+        faceStructureEvidenceBlockIds: [],
+        eyeConstructionHintEn: '',
+        eyeConstructionEvidenceBlockIds: [],
+        browHintEn: '',
+        browEvidenceBlockIds: [],
+        noseMouthHintEn: '',
+        noseMouthEvidenceBlockIds: [],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: '',
+        bodyFrameEvidenceBlockIds: [],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: '',
+        stableHairEvidenceBlockIds: [],
+        stable_silhouette_hint_en: '',
+        stableSilhouetteEvidenceBlockIds: [],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'sister_coat',
+          description_en: 'a dark coat',
+          evidenceBlockIds: [0],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Sister',
+      biometric_description_en: 'She reads as a young adult.',
+      base_styling_core_en: 'A woman with medium-length hair.',
+      styling_description_en: 'A woman with medium-length hair.',
+      default_outfit_state_en: '',
+      removable_layers: [{ layer_id: 'sister_coat', description_en: 'a dark coat' }],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Sister'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Sister'], start_block_index: 1, end_block_index: 1 }),
+    ],
+    existingCharacterPriors: [{
+      name: 'Sister',
+      biometric_description_en: 'She has an angular oval face, softly hooded eyes, straight brows, a small neat nose and restrained mouth, and a slim upright frame. She reads as a young adult.',
+      base_styling_core_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
+      styling_description_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
+      sheet_biometric_description_en: 'She has an angular oval face, softly hooded eyes, straight brows, a small neat nose and restrained mouth, and a slim upright frame. She reads as a young adult.',
+      sheet_base_styling_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
+      sheet_styling_summary_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
+      removable_layers: [{ layer_id: 'sister_coat', description_en: 'a dark coat' }],
+      generated_variants: [],
+      emotions: ['neutral'],
+      emotionMetadata: { detected: ['neutral'], authorIntent: [], activeSelection: ['neutral'], version: 1, source: { detected: 'prior', authorIntent: '' } },
+    }],
+  })
+
+  const sister = result.characters[0]
+  assert.match(sister.base_styling_core_en, /green midi dress/i)
+  assert.match(sister.sheet_biometric_description_en, /angular oval face/i)
+  assert.match(sister.sheet_biometric_summary_en, /Style-default:/i)
+  assert.match(sister.sheet_styling_summary_en, /Style-default:/i)
+  assert.doesNotMatch(sister.sheet_styling_summary_en, /^a woman with medium-length hair\.?(?:\s+primary removable layer:.*)?$/i)
+  assert.equal(sister.sheetSerializationState, 'approved_projection_from_prior')
+})
+
+test('recurring main prior default does not absorb removable activation-ready outerwear into base authority', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        roleAliases: [],
+        ownedIdentityBlockIds: [0, 1],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['Ella'],
+        biometric_hint_en: '',
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'a tiny nose and small mouth treated as minimal marks',
+        noseMouthEvidenceBlockIds: [0],
+        facialFeatureHintEn: '',
+        facialFeatureEvidenceBlockIds: [],
+        bodyFrameHintEn: 'compact head-to-body proportions with a light, delicate build',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        skinToneHintEn: '',
+        skinToneEvidenceBlockIds: [],
+        distinctiveMarkers: [],
+        distinctiveMarkerEvidenceBlockIds: [],
+        stable_hair_hint_en: 'Shoulder-length dark hair.',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'A sleeveless cream midi dress with a soft A-line silhouette.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        stable_footwear_hint_en: '',
+        stableFootwearEvidenceBlockIds: [],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'ella_cardigan',
+          description_en: 'a light pink cardigan',
+          evidenceBlockIds: [1],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [{
+          related_layer_id: 'ella_cardigan',
+          description_en: 'Ella wears a light pink cardigan over her sleeveless dress.',
+          transitionBlockIds: [1],
+          carryBlockIds: [2],
+          evidenceBlockIds: [1, 2],
+          ownerStatus: 'owned',
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Ella',
+      biometric_description_en: 'She has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build. She reads as a young adult.',
+      base_styling_core_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette and a light pink cardigan.',
+      styling_description_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette and a light pink cardigan.',
+      default_outfit_state_en: '',
+      removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'a light pink cardigan' }],
+      generated_variants: [{
+        variant_id: 'ella_cardigan_variant_1',
+        variant_name: 'Ella with Light Pink Cardigan',
+        description_en: 'Ella with a light pink cardigan.',
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', characters: ['Ella'], start_block_index: 1, end_block_index: 1, setting: 'home', timeOfDay: 'morning', continuityMode: 'continuous' }),
+      createScene({ id: 'scene_3', characters: ['Ella'], start_block_index: 2, end_block_index: 2, setting: 'home', timeOfDay: 'morning', continuityMode: 'continuous' }),
+    ],
+    existingCharacterPriors: [{
+      name: 'Ella',
+      biometric_description_en: 'She has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build. She reads as a young adult.',
+      base_styling_core_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+      styling_description_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+      sheet_biometric_description_en: 'She has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build. She reads as a young adult.',
+      sheet_base_styling_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+      sheet_styling_summary_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+      removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'a light pink cardigan' }],
+      generated_variants: [],
+      emotions: ['neutral'],
+      emotionMetadata: { detected: ['neutral'], authorIntent: [], activeSelection: ['neutral'], version: 1, source: { detected: 'prior', authorIntent: '' } },
+    }],
+  })
+
+  const ella = result.characters[0]
+  assert.doesNotMatch(ella.base_styling_core_en, /cardigan/i)
+  assert.match(ella.sheet_base_styling_en, /sleeveless cream midi dress/i)
+  assert.equal(ella.removable_layers.length, 1)
+  assert.match(ella.removable_layers[0].description_en, /light pink cardigan/i)
+  assert.equal(ella.generated_variants.length, 1)
+  assert.match(ella.generated_variants[0].description_en, /light pink cardigan/i)
 })
 
 let failures = 0
