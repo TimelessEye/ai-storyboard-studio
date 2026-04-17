@@ -30,6 +30,8 @@ import {
 
 const STEP_NAMES = ['스타일 선택', '대본 입력', '인물장소 분석', '대본 편집', '스튜디오']
 const VALID_STEP_NUMBERS = new Set([1, 2, 3, 4, 5])
+const GEMINI_PROVIDER_ROUTE = 'Gemini Developer API (generativelanguage.googleapis.com)'
+const ENV_GEMINI_API_KEY = (import.meta.env.VITE_GEMINI_API_KEY || '').trim()
 
 const initialProjectData = {
   schema_version: '1.9.0',
@@ -648,8 +650,8 @@ function PreflightWarningModal({ report, onProceed, onClose }) {
   )
 }
 
-function ApiKeyModal({ apiKey, onSave, onClose }) {
-  const [val, setVal] = useState(apiKey)
+function ApiKeyModal({ storedApiKey, onSave, onClose, envKeyActive }) {
+  const [val, setVal] = useState(storedApiKey)
   const [show, setShow] = useState(false)
 
   return (
@@ -660,6 +662,12 @@ function ApiKeyModal({ apiKey, onSave, onClose }) {
           Google AI Studio에서 발급받은 API 키를 입력하세요.
           <br />
           키는 브라우저에만 저장되며 서버로 전송되지 않습니다.
+          {envKeyActive && (
+            <>
+              <br />
+              현재 `VITE_GEMINI_API_KEY`가 활성화되어 있어 저장 키는 fallback으로만 사용됩니다.
+            </>
+          )}
         </p>
         <div className="relative">
           <input type={show ? 'text' : 'password'} value={val} onChange={(e) => setVal(e.target.value)} placeholder="AIza..." className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-brand-500 pr-20" />
@@ -677,15 +685,20 @@ function ApiKeyModal({ apiKey, onSave, onClose }) {
 export default function App() {
   const [currentStep, setCurrentStep] = useState(1)
   const [projectData, setProjectData] = useState(initialProjectData)
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem('gemini_api_key') || '')
+  const [storedApiKey, setStoredApiKey] = useState(() => localStorage.getItem('gemini_api_key') || '')
   const [showApiModal, setShowApiModal] = useState(false)
   const [preflightReport, setPreflightReport] = useState(null)
   const [showPreflightModal, setShowPreflightModal] = useState(false)
   const [loadedProjectMeta, setLoadedProjectMeta] = useState(null)
   const loadFileRef = useRef(null)
+  const apiKey = ENV_GEMINI_API_KEY || storedApiKey
+  const credentialSource = ENV_GEMINI_API_KEY
+    ? 'env'
+    : (storedApiKey ? 'localStorage' : 'none')
+  const keyPresence = Boolean(apiKey)
 
   const saveApiKey = (key) => {
-    setApiKey(key)
+    setStoredApiKey(key)
     localStorage.setItem('gemini_api_key', key)
   }
 
@@ -786,16 +799,24 @@ export default function App() {
                 Step5 검토
               </button>
             )}
-            <button onClick={() => setShowApiModal(true)} className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border transition-colors ${apiKey ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-400 hover:bg-emerald-900/50' : 'bg-amber-900/30 border-amber-700/50 text-amber-400 hover:bg-amber-900/50 animate-pulse'}`}>
+            <button onClick={() => setShowApiModal(true)} className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border transition-colors ${keyPresence ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-400 hover:bg-emerald-900/50' : 'bg-amber-900/30 border-amber-700/50 text-amber-400 hover:bg-amber-900/50 animate-pulse'}`}>
               <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
               </svg>
-              {apiKey ? 'API 연결됨' : 'API 키 필요'}
+              {keyPresence ? 'API 연결됨' : 'API 키 필요'}
             </button>
             <button onClick={() => saveProjectToFile(currentStep)} className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors">프로젝트 저장</button>
           </div>
         </div>
         <input ref={loadFileRef} type="file" accept=".json" className="hidden" onChange={handleProjectLoad} />
+        <div className="max-w-4xl mx-auto px-4 pb-3">
+          <div className="rounded-xl border border-gray-800 bg-gray-900/40 px-3 py-2 text-xs text-gray-300 flex flex-wrap gap-x-4 gap-y-1">
+            <span>provider route: <span className="text-gray-400">{GEMINI_PROVIDER_ROUTE}</span></span>
+            <span>credential source: <span className="text-gray-400">{credentialSource}</span></span>
+            <span>key present: <span className="text-gray-400">{keyPresence ? 'yes' : 'no'}</span></span>
+            <span>env (`VITE_GEMINI_API_KEY`) present: <span className="text-gray-400">{ENV_GEMINI_API_KEY ? 'yes' : 'no'}</span></span>
+          </div>
+        </div>
         {loadedProjectMeta && (
           <div className="max-w-4xl mx-auto px-4 pb-3">
             <div className="rounded-xl border border-sky-700/30 bg-sky-900/20 px-3 py-2 text-xs text-sky-100/90">
@@ -824,7 +845,14 @@ export default function App() {
         )}
       </main>
       <div className="h-px bg-gradient-to-r from-transparent via-brand-500/20 to-transparent" />
-      {showApiModal && <ApiKeyModal apiKey={apiKey} onSave={saveApiKey} onClose={() => setShowApiModal(false)} />}
+      {showApiModal && (
+        <ApiKeyModal
+          storedApiKey={storedApiKey}
+          envKeyActive={Boolean(ENV_GEMINI_API_KEY)}
+          onSave={saveApiKey}
+          onClose={() => setShowApiModal(false)}
+        />
+      )}
       {showPreflightModal && (
         <PreflightWarningModal
           report={preflightReport}

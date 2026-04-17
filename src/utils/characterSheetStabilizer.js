@@ -1847,31 +1847,36 @@ function pickIntersection(valuesList) {
   return intersection
 }
 
-export function buildEvidenceSummary(evidence = {}) {
+export function buildEvidenceSummary(evidence = {}, options = {}) {
+  const compact = Boolean(options?.compact)
+  const maxCandidates = Number.isInteger(options?.maxCandidates) ? options.maxCandidates : (compact ? 2 : 5)
+  const includeBlockIds = options?.includeBlockIds ?? !compact
   const lines = []
   if (normalizeText(evidence.biometric_hint_en)) {
     lines.push(`- Immutable biometric hint: ${normalizeText(evidence.biometric_hint_en)}`)
   }
   const ownedIdentityBlockIds = collectOwnedIdentityBlockIds(evidence)
-  if (ownedIdentityBlockIds.length > 0) {
+  if (includeBlockIds && ownedIdentityBlockIds.length > 0) {
     lines.push(`- Owned identity evidence blocks: ${ownedIdentityBlockIds.join(', ')}`)
   }
   const ambiguousIdentityBlockIds = collectAmbiguousIdentityBlockIds(evidence)
-  if (ambiguousIdentityBlockIds.length > 0) {
+  if (includeBlockIds && ambiguousIdentityBlockIds.length > 0) {
     lines.push(`- Ambiguous identity evidence blocks (diagnostic only): ${ambiguousIdentityBlockIds.join(', ')}`)
   }
   const coreferenceHints = asArray(evidence?.coreferenceClusterHints).map((value) => normalizeText(value)).filter(Boolean)
   if (coreferenceHints.length > 0) {
-    lines.push(`- Coreference cluster hints: ${coreferenceHints.join('; ')}`)
+    lines.push(`- Coreference cluster hints: ${coreferenceHints.slice(0, compact ? 3 : 6).join('; ')}`)
   }
   IDENTITY_SLOT_CONFIG.forEach(({ key, blockKey, label }) => {
     if (asArray(evidence?.[blockKey]).length > 0 && normalizeText(evidence?.[key])) {
-      lines.push(`- ${label}: ${normalizeText(evidence[key])} | blocks=${asArray(evidence[blockKey]).join(', ')}`)
+      const blockSuffix = includeBlockIds ? ` | blocks=${asArray(evidence[blockKey]).join(', ')}` : ''
+      lines.push(`- ${label}: ${normalizeText(evidence[key])}${blockSuffix}`)
     }
   })
   const distinctiveMarkers = normalizeDistinctiveMarkerEvidence(evidence)
   if (distinctiveMarkers.length > 0) {
-    lines.push(`- Distinctive markers: ${distinctiveMarkers.join(', ')} | blocks=${asArray(evidence?.distinctiveMarkerEvidenceBlockIds).join(', ')}`)
+    const blockSuffix = includeBlockIds ? ` | blocks=${asArray(evidence?.distinctiveMarkerEvidenceBlockIds).join(', ')}` : ''
+    lines.push(`- Distinctive markers: ${distinctiveMarkers.join(', ')}${blockSuffix}`)
   }
   if (normalizeText(evidence.stable_hair_hint_en)) {
     lines.push(`- Stable hair anchor: ${normalizeText(evidence.stable_hair_hint_en)}`)
@@ -1883,14 +1888,18 @@ export function buildEvidenceSummary(evidence = {}) {
     lines.push(`- Stable footwear anchor: ${normalizeText(evidence.stable_footwear_hint_en)}`)
   }
 
-  asArray(evidence.recurringDefaultCandidates).forEach((candidate) => {
-    lines.push(`- Recurring default candidate: ${normalizeText(candidate.description_en)} | blocks=${asArray(candidate.evidenceBlockIds).join(', ') || 'none'}`)
+  asArray(evidence.recurringDefaultCandidates).slice(0, maxCandidates).forEach((candidate) => {
+    const blockSuffix = includeBlockIds ? ` | blocks=${asArray(candidate.evidenceBlockIds).join(', ') || 'none'}` : ''
+    lines.push(`- Recurring default candidate: ${normalizeText(candidate.description_en)}${blockSuffix}`)
   })
-  asArray(evidence.removableLayerCandidates).forEach((candidate) => {
-    lines.push(`- Removable layer candidate: ${normalizeText(candidate.description_en)} | blocks=${asArray(candidate.evidenceBlockIds).join(', ') || 'none'}`)
+  asArray(evidence.removableLayerCandidates).slice(0, maxCandidates).forEach((candidate) => {
+    const blockSuffix = includeBlockIds ? ` | blocks=${asArray(candidate.evidenceBlockIds).join(', ') || 'none'}` : ''
+    lines.push(`- Removable layer candidate: ${normalizeText(candidate.description_en)}${blockSuffix}`)
   })
-  asArray(evidence.activationStateCandidates).forEach((candidate) => {
-    lines.push(`- Activation-ready state candidate: ${normalizeText(candidate.description_en)} | transition=${asArray(candidate.transitionBlockIds).join(', ') || 'none'} | carry=${asArray(candidate.carryBlockIds).join(', ') || 'none'}`)
+  asArray(evidence.activationStateCandidates).slice(0, maxCandidates).forEach((candidate) => {
+    const transitionSuffix = includeBlockIds ? ` | transition=${asArray(candidate.transitionBlockIds).join(', ') || 'none'}` : ''
+    const carrySuffix = includeBlockIds ? ` | carry=${asArray(candidate.carryBlockIds).join(', ') || 'none'}` : ''
+    lines.push(`- Activation-ready state candidate: ${normalizeText(candidate.description_en)}${transitionSuffix}${carrySuffix}`)
   })
 
   return lines.join('\n')

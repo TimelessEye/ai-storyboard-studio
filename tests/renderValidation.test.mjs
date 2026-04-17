@@ -45,11 +45,16 @@ import {
   buildSheetPrompt,
   buildContrastiveBiometricRecoveryPrompt,
   buildDescriptionPrompt,
+  buildStep3CharacterIndexPrompt,
+  buildStep3CharacterEvidencePrompt,
+  buildStep3CharacterScopedEvidencePrompt,
   buildStep3EvidencePrompt,
+  buildStep3WorldEvidencePrompt,
   buildScriptAnalysisPrompt,
 } from '../src/utils/gemini.js'
 import {
   buildCharacterEmotionState,
+  buildEvidenceSummary,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
   getCharacterSheetDisplayBiometric,
@@ -5841,6 +5846,42 @@ test('contrastive biometric recovery prompt includes target script context and g
   assert.match(prompt, /do not reuse that exact stack here without strong owned evidence/i)
 })
 
+test('biometric recovery prompt can target only missing slots and keeps untargeted slots empty', () => {
+  const prompt = buildBiometricRecoveryPrompt(
+    'Ella',
+    'Ella stands by the window.',
+    'Evidence summary here.',
+    '',
+    [],
+    '- Prior biometric authority: rounded-soft face geometry with simplified planes.',
+    '',
+    ['browHintEn', 'ageBandHintEn']
+  )
+
+  assert.match(prompt, /Repair only these target slots when supported: browHintEn, ageBandHintEn/i)
+  assert.match(prompt, /untargeted or unsupported slot, return an empty string or \[\]/i)
+  assert.match(prompt, /Prefer 4-10 words per string/i)
+})
+
+test('compact evidence summary drops block id payloads and caps candidate verbosity', () => {
+  const summary = buildEvidenceSummary({
+    biometric_hint_en: 'young adult woman',
+    faceStructureHintEn: 'rounded-soft face geometry',
+    faceStructureEvidenceBlockIds: [1, 2, 3],
+    coreferenceClusterHints: ['Ella', 'older sister', 'window girl', 'another alias'],
+    removableLayerCandidates: [
+      { description_en: 'light pink cardigan', evidenceBlockIds: [4, 5] },
+      { description_en: 'cream shawl', evidenceBlockIds: [6] },
+      { description_en: 'blue coat', evidenceBlockIds: [7] },
+    ],
+  }, { compact: true, maxCandidates: 2, includeBlockIds: false })
+
+  assert.doesNotMatch(summary, /blocks=/i)
+  assert.match(summary, /light pink cardigan/i)
+  assert.match(summary, /cream shawl/i)
+  assert.doesNotMatch(summary, /blue coat/i)
+})
+
 test('step3 evidence prompt requires owned identity clusters and ambiguous bleed quarantine', () => {
   const prompt = buildStep3EvidencePrompt([
     'Ella looks toward her sister.',
@@ -5851,6 +5892,247 @@ test('step3 evidence prompt requires owned identity clusters and ambiguous bleed
   assert.match(prompt, /ambiguousIdentityBlockIds/i)
   assert.match(prompt, /coreferenceClusterHints/i)
   assert.match(prompt, /must not populate identity slots/i)
+})
+
+test('step3 character evidence prompt formats plain script blocks instead of undefined placeholders', () => {
+  const prompt = buildStep3CharacterEvidencePrompt([
+    'Ella looks toward her sister.',
+    'She adjusts her coat.',
+  ])
+
+  assert.match(prompt, /\[#0\] Ella looks toward her sister\./i)
+  assert.match(prompt, /\[#1\] She adjusts her coat\./i)
+  assert.doesNotMatch(prompt, /\[#undefined\]\s*undefined/i)
+})
+
+test('step3 world evidence prompt formats compact local candidates instead of raw numbered blocks', () => {
+  const prompt = buildStep3WorldEvidencePrompt({
+    places: [
+      { name: 'Kitchen', description_en: 'A small kitchen interior.', sceneIds: ['scene_1'] },
+    ],
+    props: [
+      { prop_id: 'prop_letter', name: 'Letter', asset_type: 'prop', description_en: 'A folded letter.', sceneIds: ['scene_1'] },
+    ],
+  })
+
+  assert.match(prompt, /Compact local place candidates:/i)
+  assert.match(prompt, /name=Kitchen/i)
+  assert.match(prompt, /Compact local prop candidates:/i)
+  assert.match(prompt, /name=Letter/i)
+  assert.doesNotMatch(prompt, /\[#undefined\]\s*undefined/i)
+})
+
+test('step3 character index prompt stays thin and keeps explicit wardrobe indexing', () => {
+  const prompt = buildStep3CharacterIndexPrompt([
+    {
+      label: 'Ella',
+      aliasCandidates: ['Ella'],
+      mentionBlockIds: [0, 4],
+      explicitWardrobeBlockIds: [0],
+      mentionCount: 2,
+      firstAppearanceBlockId: 0,
+      lastAppearanceBlockId: 4,
+      sceneIds: ['scene_1'],
+      sampleMentions: ['Ella adjusts her cardigan.'],
+    },
+  ])
+
+  assert.match(prompt, /thin indexer, not a final owner\/coreference judge/i)
+  assert.match(prompt, /Compact local candidate list:/i)
+  assert.match(prompt, /aliasCandidates may include only character-identifying labels/i)
+  assert.match(prompt, /Do not emit biometric slots, wardrobe states/i)
+  assert.match(prompt, /\[candidate 1\]/i)
+  assert.match(prompt, /label=Ella/i)
+})
+
+test('step3 character-scoped evidence prompt preserves explicit clothing in compact tier path', () => {
+  const prompt = buildStep3CharacterScopedEvidencePrompt(
+    'Sister',
+    [
+      { index: 12, text: 'Sister puts on a coat before leaving.' },
+      { index: 13, text: 'She pauses at the doorway.' },
+    ],
+    '',
+    'tier3',
+    ['Older Sister']
+  )
+
+  assert.match(prompt, /exactly one character in the output array/i)
+  assert.match(prompt, /Explicit clothing evidence like coat, cardigan, jacket, apron, uniform, scarf must survive/i)
+  assert.match(prompt, /compact Tier 2\/3 evidence pass/i)
+  assert.match(prompt, /\[#12\] Sister puts on a coat before leaving\./i)
+})
+
+test('step3 character index prompt rejects pronouns as alias candidates', () => {
+  const prompt = buildStep3CharacterIndexPrompt([
+    {
+      label: '엘라',
+      aliasCandidates: ['엘라', '그녀'],
+      mentionBlockIds: [2, 6],
+      explicitWardrobeBlockIds: [],
+      mentionCount: 2,
+      firstAppearanceBlockId: 2,
+      lastAppearanceBlockId: 6,
+      sceneIds: ['scene_1'],
+      sampleMentions: ['엘라가 창가에 선다.'],
+    },
+  ])
+
+  assert.match(prompt, /Do not include pronouns like 그녀, 그, he, she, they/i)
+})
+
+test('step3 analysis source separates recurring role-label promotion from pronoun suppression', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /STEP3_RECURRING_ROLE_LABELS/)
+  assert.match(source, /언니.*오빠.*엄마.*아빠.*선생님/s)
+  assert.match(source, /STEP3_ALIAS_STOPWORDS/)
+  assert.match(source, /그녀.*그.*woman.*man/s)
+  assert.match(source, /hasPromotableRecurringRoleCue/)
+})
+
+test('step3 analysis source keeps a deterministic local place floor for scene-local location phrases', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /STEP3_LOCATION_CANDIDATE_PATTERNS/)
+  assert.match(source, /Quiet Room/)
+  assert.match(source, /Alley/)
+  assert.match(source, /Riverside Path/)
+  assert.match(source, /Dock/)
+  assert.match(source, /Waterside/)
+  assert.match(source, /buildLocalWorldEvidenceCandidates/)
+})
+
+test('step3 analysis source adds a recall sanity gate before final success', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /buildStep3RecallSanityErrorMessage/)
+  assert.match(source, /multi-scene script yielded 0 places/i)
+  assert.match(source, /recurring secondary cues were dropped/i)
+  assert.match(source, /recallSanityError = buildStep3RecallSanityErrorMessage/)
+  assert.match(source, /if \(recallSanityError\)\s*\{\s*throw new Error\(recallSanityError\)/s)
+})
+
+test('step3 analysis source suppresses non-entity tokens before character candidate promotion', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /STEP3_CHARACTER_NON_ENTITY_STOPWORDS/)
+  assert.match(source, /STEP3_CHARACTER_PREDICATE_SUFFIX_RE/)
+  assert.match(source, /shouldAdmitHumanCandidateToken/)
+  assert.match(source, /failed_human_candidate_admission/)
+  assert.match(source, /classifyCharacterCandidateLabel/)
+  assert.match(source, /entityType:\s*'reject'/)
+  assert.match(source, /place_like_surface/)
+  assert.match(source, /prop_like_surface/)
+})
+
+test('step3 analysis source canonicalizes and dedupes local character candidates before pass 1A', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /buildLocalCharacterIndexCandidateBundle/)
+  assert.match(source, /duplicateMerges/)
+  assert.match(source, /same_canonical_character_surface/)
+  assert.match(source, /normalizeCharacterCandidateKey/)
+  assert.match(source, /acceptedMap/)
+})
+
+test('step3 analysis source adds a precision sanity gate for duplicate and non-entity outputs', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /buildStep3PrecisionSanityErrorMessage/)
+  assert.match(source, /duplicate canonical character candidates remained in final output/i)
+  assert.match(source, /non-entity character leakage detected/i)
+  assert.match(source, /character\/place\/prop confusion detected/i)
+  assert.match(source, /precisionSanityError = buildStep3PrecisionSanityErrorMessage/)
+  assert.match(source, /if \(precisionSanityError\)\s*\{\s*throw new Error\(precisionSanityError\)/s)
+})
+
+test('step3 analysis source records per-character route and response preview diagnostics for synthesis failures', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /responseShapePreview/)
+  assert.match(source, /route:\s*'character_synthesis'/)
+  assert.match(source, /routeBase:\s*'biometric_recovery'/)
+  assert.match(source, /routeBase:\s*'contrastive_biometric_recovery'/)
+})
+
+test('step3 analysis source hardens biometric recovery with slot groups and smaller retry routes', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /BIOMETRIC_RECOVERY_SLOT_GROUPS/)
+  assert.match(source, /runBiometricRecoveryWithRetry/)
+  assert.match(source, /_split/)
+  assert.match(source, /_minimal/)
+  assert.match(source, /recoveryTargets/)
+})
+
+test('step3 analysis source keeps biometric recovery non-blocking and surfaces degraded warnings', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /buildStep3NonBlockingWarningMessage/)
+  assert.match(source, /pass_2r_biometric_recovery/)
+  assert.match(source, /const warningMessage = buildStep3NonBlockingWarningMessage\(pipelineState\) \|\| null/)
+  assert.match(source, /setAnalysisWarning\(warningMessage\)/)
+  assert.match(source, /catch\s*\{\s*recoveredBiometricSlots = null\s*\}/s)
+  assert.match(source, /contrastive_biometric_recovery[\s\S]*?catch\s*\{\s*return\s*\}/)
+})
+
+test('step3 analysis source records structured actual app-path run diagnostics', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /runRecords:\s*Array\.isArray\(state\?\.runRecords\)/)
+  assert.match(source, /function appendStep3RunRecord/)
+  assert.match(source, /state\.runRecords = \[\.\.\.existing, record\]\.slice\(-20\)/)
+  assert.match(source, /function buildStep3RunRecord/)
+  assert.match(source, /maxTokensFailures/)
+  assert.match(source, /blockingReason:/)
+  assert.match(source, /counts:\s*\{/)
+  assert.match(source, /passDiagnosticsSummary:/)
+  assert.match(source, /recallSanityGate:/)
+  assert.match(source, /precisionSanityGate:/)
+})
+
+test('step3 analysis source excludes proposal-only max tokens from the close gate record', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /const blockingDiagnostics = diagnostics\.filter\(\(entry\) => entry\.passId !== 'pass_3_recurring_main_proposal'\)/)
+  assert.match(source, /const nonBlockingDiagnostics = diagnostics\.filter\(\(entry\) => entry\.passId === 'pass_3_recurring_main_proposal'\)/)
+  assert.match(source, /nonBlockingMaxTokensFailures:/)
+})
+
+test('step3 analysis source canonicalizes final characters before precision gating', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /function projectFinalCharacterRecordsForPrecision/)
+  assert.match(source, /chars = projectFinalCharacterRecordsForPrecision\(chars, data\.characters \|\| \[\], pipelineState\)/)
+  assert.match(source, /finalCharacterProjection:/)
+})
+
+test('step3 analysis source blocks generic scene tokens from human candidate admission', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /if \(key === 'scene'\) return true/)
+})
+
+test('step3 analysis source uses runAnalysis as the actual app-path verification harness', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /const \[verificationStatus, setVerificationStatus\] = useState\('idle'\)/)
+  assert.match(source, /const \[verificationRuns, setVerificationRuns\] = useState\(\[\]\)/)
+  assert.match(source, /const runVerificationHarness = useCallback\(async \(\) =>/)
+  assert.match(source, /await runAnalysis\(\{\s*trigger:\s*`verification_harness_run_\$\{index \+ 1\}`/s)
+  assert.match(source, /Step3 Verification/)
+  assert.match(source, /actual app path runAnalysis 기준 진단 및 3-run close gate/)
+})
+
+test('step3 analysis source adds skip rules before optional biometric recovery', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /function shouldRunBiometricRecovery/)
+  assert.match(source, /synthesizedBaseStyling/)
+  assert.match(source, /if \(!hasPriorAnchor && evidenceStrength === 0\) return false/)
+  assert.match(source, /if \(coverageCount >= 4 && hasUsefulBaseFloor && recoveryTargetSlots.length <= 2\) return false/)
+})
+
+test('step3 world evidence prompt accepts compact candidate input and preserves local location floor instructions', () => {
+  const prompt = buildStep3WorldEvidencePrompt({
+    places: [
+      { name: 'Quiet Room', description_en: 'A quiet interior room.', sceneIds: ['scene_1'] },
+      { name: 'Dock', description_en: 'A small dock at the water.', sceneIds: ['scene_4'] },
+    ],
+    props: [
+      { prop_id: 'prop_letter', name: 'Letter', asset_type: 'prop', description_en: 'A folded letter.', sceneIds: ['scene_1'] },
+    ],
+  })
+
+  assert.match(prompt, /Compact local place candidates/i)
+  assert.match(prompt, /scene-local location phrases/i)
+  assert.doesNotMatch(prompt, /Numbered script blocks/i)
 })
 
 test('emotion metadata preserves detected emotions on empty write and keeps compat mirror secondary', () => {

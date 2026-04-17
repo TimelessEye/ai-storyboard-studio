@@ -57,6 +57,21 @@ const STEP3_BLOCK_REF_SCHEMA = {
   items: { type: 'INTEGER' },
 }
 
+const STEP3_SCENE_ID_REF_SCHEMA = {
+  type: 'ARRAY',
+  items: { type: 'STRING' },
+}
+
+const STEP3_PROP_ID_REF_SCHEMA = {
+  type: 'ARRAY',
+  items: { type: 'STRING' },
+}
+
+const STEP3_CHARACTER_ID_REF_SCHEMA = {
+  type: 'ARRAY',
+  items: { type: 'STRING' },
+}
+
 const STEP3_QUOTE_SNIPPET_SCHEMA = {
   type: 'ARRAY',
   items: { type: 'STRING' },
@@ -225,6 +240,259 @@ export const STEP3_EVIDENCE_ANALYSIS_SCHEMA = {
   required: ['characters', 'places', 'props'],
 }
 
+const STEP3_COMPACT_RECURRING_OUTFIT_CANDIDATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    candidate_id: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    evidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+  },
+  required: ['candidate_id', 'description_en', 'evidenceBlockIds', 'sceneIds'],
+}
+
+const STEP3_COMPACT_REMOVABLE_LAYER_CANDIDATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    layer_id: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    category: { type: 'STRING' },
+    evidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+  },
+  required: ['layer_id', 'description_en', 'category', 'evidenceBlockIds', 'sceneIds'],
+}
+
+const STEP3_COMPACT_ACTIVATION_STATE_CANDIDATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    state_id: { type: 'STRING' },
+    state_label: { type: 'STRING' },
+    description_en: { type: 'STRING' },
+    related_layer_id: { type: 'STRING' },
+    state_type: { type: 'STRING' },
+    transitionBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    carryBlockIds: STEP3_BLOCK_REF_SCHEMA,
+    sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+    ownerStatus: { type: 'STRING' },
+  },
+  required: ['state_id', 'state_label', 'description_en', 'related_layer_id', 'state_type', 'transitionBlockIds', 'carryBlockIds', 'sceneIds', 'ownerStatus'],
+}
+
+export const STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    characters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          roleAliases: { type: 'ARRAY', items: { type: 'STRING' } },
+          ownedIdentityBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          ambiguousIdentityBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          coreferenceClusterHints: { type: 'ARRAY', items: { type: 'STRING' } },
+          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          referencedPropIds: STEP3_PROP_ID_REF_SCHEMA,
+          biometric_hint_en: { type: 'STRING' },
+          faceStructureHintEn: { type: 'STRING' },
+          faceStructureEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          eyeConstructionHintEn: { type: 'STRING' },
+          eyeConstructionEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          browHintEn: { type: 'STRING' },
+          browEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          noseMouthHintEn: { type: 'STRING' },
+          noseMouthEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          facialFeatureHintEn: { type: 'STRING' },
+          facialFeatureEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          bodyFrameHintEn: { type: 'STRING' },
+          bodyFrameEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          ageBandHintEn: { type: 'STRING' },
+          ageBandEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          skinToneHintEn: { type: 'STRING' },
+          skinToneEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          distinctiveMarkers: STEP3_DISTINCTIVE_MARKER_SCHEMA,
+          distinctiveMarkerEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_hair_hint_en: { type: 'STRING' },
+          stableHairEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_silhouette_hint_en: { type: 'STRING' },
+          stableSilhouetteEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_footwear_hint_en: { type: 'STRING' },
+          stableFootwearEvidenceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          firstAppearanceBlockId: { type: 'INTEGER' },
+          recurringDefaultCandidates: {
+            type: 'ARRAY',
+            items: STEP3_COMPACT_RECURRING_OUTFIT_CANDIDATE_SCHEMA,
+          },
+          removableLayerCandidates: {
+            type: 'ARRAY',
+            items: STEP3_COMPACT_REMOVABLE_LAYER_CANDIDATE_SCHEMA,
+          },
+          activationStateCandidates: {
+            type: 'ARRAY',
+            items: STEP3_COMPACT_ACTIVATION_STATE_CANDIDATE_SCHEMA,
+          },
+        },
+        required: [
+          'name',
+          'roleAliases',
+          'ownedIdentityBlockIds',
+          'ambiguousIdentityBlockIds',
+          'coreferenceClusterHints',
+          'sceneIds',
+          'referencedPropIds',
+          'biometric_hint_en',
+          'faceStructureHintEn',
+          'faceStructureEvidenceBlockIds',
+          'eyeConstructionHintEn',
+          'eyeConstructionEvidenceBlockIds',
+          'browHintEn',
+          'browEvidenceBlockIds',
+          'noseMouthHintEn',
+          'noseMouthEvidenceBlockIds',
+          'facialFeatureHintEn',
+          'facialFeatureEvidenceBlockIds',
+          'bodyFrameHintEn',
+          'bodyFrameEvidenceBlockIds',
+          'ageBandHintEn',
+          'ageBandEvidenceBlockIds',
+          'skinToneHintEn',
+          'skinToneEvidenceBlockIds',
+          'distinctiveMarkers',
+          'distinctiveMarkerEvidenceBlockIds',
+          'stable_hair_hint_en',
+          'stableHairEvidenceBlockIds',
+          'stable_silhouette_hint_en',
+          'stableSilhouetteEvidenceBlockIds',
+          'stable_footwear_hint_en',
+          'stableFootwearEvidenceBlockIds',
+          'firstAppearanceBlockId',
+          'recurringDefaultCandidates',
+          'removableLayerCandidates',
+          'activationStateCandidates',
+        ],
+      },
+    },
+  },
+  required: ['characters'],
+}
+
+export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    places: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
+          referencedPropIds: STEP3_PROP_ID_REF_SCHEMA,
+        },
+        required: ['name', 'description_en', 'sceneIds', 'referencedCharacterIds', 'referencedPropIds'],
+      },
+    },
+    props: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          prop_id: { type: 'STRING' },
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          asset_type: { type: 'STRING' },
+          visual_content: { type: 'STRING' },
+          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
+          ownerName: { type: 'STRING' },
+        },
+        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content', 'sceneIds', 'referencedCharacterIds', 'ownerName'],
+      },
+    },
+  },
+  required: ['places', 'props'],
+}
+
+export const STEP3_CHARACTER_INDEX_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    characters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          aliasCandidates: { type: 'ARRAY', items: { type: 'STRING' } },
+          firstAppearanceBlockId: { type: 'INTEGER' },
+          lastAppearanceBlockId: { type: 'INTEGER' },
+          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          mentionCount: { type: 'INTEGER' },
+        },
+        required: ['name', 'aliasCandidates', 'firstAppearanceBlockId', 'lastAppearanceBlockId', 'sceneIds', 'mentionCount'],
+      },
+    },
+  },
+  required: ['characters'],
+}
+
+export const STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    options: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          proposal_id: { type: 'STRING' },
+          label: { type: 'STRING' },
+          styleDefaultBiometricEn: { type: 'STRING' },
+          styleDefaultStylingEn: { type: 'STRING' },
+          paletteFamily: { type: 'STRING' },
+          silhouetteFamily: { type: 'STRING' },
+          expressionBaseline: { type: 'STRING' },
+          rationaleEn: { type: 'STRING' },
+        },
+        required: ['proposal_id', 'label', 'styleDefaultBiometricEn', 'styleDefaultStylingEn', 'paletteFamily', 'silhouetteFamily', 'expressionBaseline', 'rationaleEn'],
+      },
+    },
+  },
+  required: ['options'],
+}
+
+export const STEP3_TOKEN_BUDGETS = {
+  pass_0_character_index: 1536,
+  pass_1a_character_evidence: 4096,
+  pass_1a_character_evidence_compact: 1024,
+  pass_1b_world_evidence: 2048,
+  pass_2_character_synthesis: 2048,
+  pass_2r_biometric_recovery: 1024,
+  pass_3_recurring_main_proposal: 2048,
+}
+
+export const STEP3_PASS_VERSIONS = {
+  pass_0_character_index: 'v2',
+  pass_1a_character_evidence: 'v4',
+  pass_1b_world_evidence: 'v4',
+  pass_2_character_synthesis: 'v3',
+  pass_2r_biometric_recovery: 'v3',
+  pass_3_recurring_main_proposal: 'v1',
+}
+
+function formatNumberedStep3Blocks(blocks = []) {
+  return (blocks || [])
+    .map((block, index) => {
+      if (block && typeof block === 'object') {
+        const blockIndex = Number.isInteger(block.index) ? block.index : index
+        const blockText = typeof block.text === 'string' ? block.text : ''
+        return `[#${blockIndex}] ${blockText}`
+      }
+      return `[#${index}] ${typeof block === 'string' ? block : ''}`
+    })
+    .join('\n')
+}
+
 export const SCRIPT_ANALYSIS_SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -327,6 +595,46 @@ export const BIOMETRIC_RECOVERY_SCHEMA = {
     'skinToneHintEn',
     'distinctiveMarkers',
   ],
+}
+
+const BIOMETRIC_RECOVERY_SCHEMA_PROPERTIES = {
+  faceStructureHintEn: { type: 'STRING' },
+  eyeConstructionHintEn: { type: 'STRING' },
+  browHintEn: { type: 'STRING' },
+  noseMouthHintEn: { type: 'STRING' },
+  bodyFrameHintEn: { type: 'STRING' },
+  ageBandHintEn: { type: 'STRING' },
+  skinToneHintEn: { type: 'STRING' },
+  distinctiveMarkers: STEP3_DISTINCTIVE_MARKER_SCHEMA,
+}
+
+export function buildBiometricRecoverySchema(targetSlots = []) {
+  const requestedSlots = Array.isArray(targetSlots) ? targetSlots.filter((slot) => slot in BIOMETRIC_RECOVERY_SCHEMA_PROPERTIES) : []
+  if (requestedSlots.length === 0) return BIOMETRIC_RECOVERY_SCHEMA
+  return {
+    type: 'OBJECT',
+    properties: requestedSlots.reduce((acc, slot) => {
+      acc[slot] = BIOMETRIC_RECOVERY_SCHEMA_PROPERTIES[slot]
+      return acc
+    }, {}),
+    required: requestedSlots,
+  }
+}
+
+function buildBiometricRecoveryFieldGuide(targetSlots = []) {
+  const requestedSlots = Array.isArray(targetSlots) ? targetSlots.filter(Boolean) : []
+  const fieldLines = {
+    faceStructureHintEn: '- faceStructureHintEn: face geometry only',
+    eyeConstructionHintEn: '- eyeConstructionHintEn: eye construction only',
+    browHintEn: '- browHintEn: brow description only',
+    noseMouthHintEn: '- noseMouthHintEn: nose and mouth treatment only',
+    bodyFrameHintEn: '- bodyFrameHintEn: body/frame proportions only',
+    ageBandHintEn: '- ageBandHintEn: ONE canonical value only: child, teen, young adult, adult, middle-aged adult, elderly adult',
+    skinToneHintEn: '- skinToneHintEn: only if safely supported',
+    distinctiveMarkers: '- distinctiveMarkers: only stable identity markers',
+  }
+  const keys = requestedSlots.length > 0 ? requestedSlots : Object.keys(fieldLines)
+  return keys.map((key) => fieldLines[key]).filter(Boolean).join('\n')
 }
 
 // ─── Step5 장면 설명 재생성용 스키마 (fallback seed 경로에서 사용) ──────────────
@@ -621,6 +929,191 @@ Numbered script blocks:
 ${numberedBlocks}`
 }
 
+export function buildStep3CharacterEvidencePrompt(blocks = [], customStyleDescription = '') {
+  const numberedBlocks = formatNumberedStep3Blocks(blocks)
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this only as shape-language guidance for face, hair massing, silhouette, and outfit cut.\n- Do not copy a specific person or exact costume.\n- Shape language: ${characterShapeLanguage}\n`
+    : ''
+
+  return `You are running PASS 1A for a scalable Step3 character-sheet pipeline. Extract compact character evidence only.
+
+Return JSON that matches the schema exactly.
+
+PASS 1A scope:
+- characters only
+- no places
+- no props
+- no review prose
+- no proposal payloads
+- keep output compact for long-script stability
+
+Character rules:
+- Keep only downstream-consumed fields.
+- sceneIds should contain only scene ids already visible in the numbered script or inferable from block grouping if present; otherwise return [].
+- referencedPropIds should include only props that are directly relevant to this character's wardrobe or continuity evidence.
+- Identity slots must be character-owned and slot-specific. If ownership is unresolved, do not populate the slot.
+- owner unresolved or low-confidence appearance cues must be quarantined in ambiguousIdentityBlockIds instead of guessed.
+- Explicit wardrobe evidence like coat, cardigan, jacket, apron, scarf must survive as recurring/removable/activation evidence when owner is clear.
+- Do not rely on a places/props pass to preserve explicit clothing evidence.
+- recurringDefaultCandidates, removableLayerCandidates, activationStateCandidates must stay compact. Keep only the strongest few items.
+- Do not emit quote arrays or verbose snippets.
+- Do not emit duplicated mirrors of the same evidence in multiple fields.
+
+Compactness rules:
+- Prefer short slot values over long prose.
+- Keep block id arrays short and limited to the strongest supporting blocks.
+- Keep candidate arrays compact and deduplicated.
+
+Critical extraction rules:
+- roleAliases: only exact script-side labels for the same character.
+- coreferenceClusterHints: stable names/appositions only, never unresolved pronouns.
+- stable_hair_hint_en and stable_silhouette_hint_en must describe persistent identity anchors, not directorial beats.
+- removableLayerCandidates should capture explicit clothing layers even in sparse scripts.
+- activationStateCandidates should capture only stateful wardrobe deltas, not generic mood/time wording.
+- Do not create anti-state candidates.
+${shapeHintBlock}
+Numbered script blocks:
+${numberedBlocks}`
+}
+
+export function buildStep3CharacterIndexPrompt(candidates = [], customStyleDescription = '') {
+  const candidateLines = (Array.isArray(candidates) ? candidates : [])
+    .map((candidate, index) => {
+      const mentionBlocks = Array.isArray(candidate?.mentionBlockIds) ? candidate.mentionBlockIds.join(', ') : ''
+      const sceneIds = Array.isArray(candidate?.sceneIds) ? candidate.sceneIds.join(', ') : ''
+      const aliases = Array.isArray(candidate?.aliasCandidates) ? candidate.aliasCandidates.join(', ') : ''
+      return [
+        `[candidate ${index + 1}]`,
+        `label=${candidate?.label || ''}`,
+        `mentionCount=${Number(candidate?.mentionCount) || 0}`,
+        `firstBlock=${Number.isInteger(candidate?.firstAppearanceBlockId) ? candidate.firstAppearanceBlockId : -1}`,
+        `lastBlock=${Number.isInteger(candidate?.lastAppearanceBlockId) ? candidate.lastAppearanceBlockId : -1}`,
+        `sceneIds=${sceneIds || '(none)'}`,
+        `mentionBlockIds=${mentionBlocks || '(none)'}`,
+        `aliasCandidates=${aliases || '(none)'}`,
+        `sampleMentions=${Array.isArray(candidate?.sampleMentions) ? candidate.sampleMentions.join(' | ') : '(none)'}`,
+      ].join(' ; ')
+    })
+    .join('\n')
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference design language hint:\n- Use this only to keep character name/alias indexing consistent with the project style language.\n- Do not infer detailed biometrics or wardrobe states here.\n`
+    : ''
+
+  return `You are running PASS 0 for a scalable Step3 character-sheet pipeline. Build a compact character index only.
+
+Return JSON that matches the schema exactly.
+
+PASS 0 rules:
+- This is a thin indexer, not a final owner/coreference judge.
+- You are receiving compact local mention candidates, not the full script.
+- Merge or drop candidates into a compact canonical character index suitable for downstream per-character evidence passes.
+- aliasCandidates may include only character-identifying labels. Do not include pronouns like 그녀, 그, he, she, they, or generic labels like 여자, 남자, woman, man unless they are genuinely stable character-identifying labels in context.
+- Repeated relationship or role mentions such as 언니, 오빠, 엄마, 아빠, 선생님, sister, brother, mother, father, or teacher can remain as compact recurring candidates when they repeatedly settle on the same person in the candidate list.
+- Do not emit biometric slots, wardrobe states, review prose, snippets, places, props, or proposal data.
+- Keep arrays short and deduplicated.
+${shapeHintBlock}
+Compact local candidate list:
+${candidateLines || '(none)'}`
+}
+
+export function buildStep3CharacterScopedEvidencePrompt(characterName, blocks = [], customStyleDescription = '', tier = 'tier1', roleAliases = []) {
+  const numberedBlocks = formatNumberedStep3Blocks(blocks)
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this only as shape-language guidance for face, hair massing, silhouette, and outfit cut.\n- Do not copy a specific person or exact costume.\n- Shape language: ${characterShapeLanguage}\n`
+    : ''
+  const compactnessBlock = tier === 'tier1'
+    ? `- This is a Tier 1 principal recurring cast evidence pass. Fill identity and wardrobe fields when supported.\n- Keep output compact but preserve explicit clothing and stable anchors.\n`
+    : `- This is a compact Tier 2/3 evidence pass.\n- Preserve explicit clothing and clearly grounded stable anchors.\n- Leave unsupported identity slots empty instead of guessing.\n- Keep the output minimal and compact.\n`
+
+  return `You are running a character-scoped PASS 1A evidence extraction for "${characterName}".
+
+Return JSON that matches the schema exactly.
+
+Scope:
+- exactly one character in the output array
+- no places
+- no props
+- no review prose
+- no proposal payloads
+
+Character identity:
+- name must be "${characterName}".
+- roleAliases must contain only literal aliases from the provided blocks that refer to the same character.
+- This pass is downstream of a thin indexer. Re-check ownership locally from the provided blocks; do not trust prior alias grouping blindly.
+- If ownership is unresolved, quarantine appearance cues in ambiguousIdentityBlockIds and leave slot hints empty.
+
+Wardrobe invariant:
+- Explicit clothing evidence like coat, cardigan, jacket, apron, uniform, scarf must survive when owner is clear.
+- Do not drop explicit clothing because the character is low-tier or sparsely described.
+
+Compactness:
+${compactnessBlock}- Keep only downstream-consumed fields.
+- Keep block-id arrays short.
+- Keep candidate arrays compact and deduplicated.
+- Do not emit quotes or verbose snippets.
+${shapeHintBlock}
+Focused character: ${characterName}
+Known aliases from index: ${(roleAliases || []).filter(Boolean).join(', ') || '(none)'}
+
+Numbered script blocks:
+${numberedBlocks}`
+}
+
+export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescription = '') {
+  const placeLines = (Array.isArray(candidates?.places) ? candidates.places : [])
+    .map((place, index) => [
+      `[place candidate ${index + 1}]`,
+      `name=${place?.name || ''}`,
+      `description=${place?.description_en || ''}`,
+      `sceneIds=${Array.isArray(place?.sceneIds) ? place.sceneIds.join(', ') : '(none)'}`,
+    ].join(' ; '))
+    .join('\n')
+  const propLines = (Array.isArray(candidates?.props) ? candidates.props : [])
+    .map((prop, index) => [
+      `[prop candidate ${index + 1}]`,
+      `prop_id=${prop?.prop_id || ''}`,
+      `name=${prop?.name || ''}`,
+      `asset_type=${prop?.asset_type || 'prop'}`,
+      `description=${prop?.description_en || ''}`,
+      `sceneIds=${Array.isArray(prop?.sceneIds) ? prop.sceneIds.join(', ') : '(none)'}`,
+    ].join(' ; '))
+    .join('\n')
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference design language hint:\n- Use this only to keep place/prop descriptions visually consistent with the project style.\n- Do not infer new character design data here.\n`
+    : ''
+
+  return `You are running PASS 1B for a scalable Step3 character-sheet pipeline. Extract compact world evidence only.
+
+Return JSON that matches the schema exactly.
+
+PASS 1B scope:
+- places only
+- props only
+- no character biometric or wardrobe slot output
+- keep output compact for long-script stability
+
+Rules:
+- Extract only places and props that are useful downstream.
+- Each place/prop record must stay minimal.
+- Treat scene-local location phrases as valid place candidates even when they are not proper nouns.
+- Preserve compact places for recurring scene settings such as a quiet room, alley, dock, waterside, boat deck, riverside path, or similar local location phrases when present in the candidate list.
+- sceneIds should identify where the place/prop matters.
+- referencedCharacterIds should be filled only when continuity depends on that link.
+- ownerName for props should be filled only when clearly resolved; otherwise return an empty string.
+- Do not include review prose, quotes, proposal payloads, or long explanations.
+- Do not duplicate character wardrobe evidence here. Clothing worn by a character belongs in PASS 1A, not this pass.
+${shapeHintBlock}
+Compact local place candidates:
+${placeLines || '(none)'}
+
+Compact local prop candidates:
+${propLines || '(none)'}`
+}
+
 export function buildCharacterSheetSynthesisPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
@@ -680,6 +1173,9 @@ Field guidance:
 - styling_description_en: mirror base_styling_core_en exactly.
 - removable_layers: removable styling layers only.
 - generated_variants: only activation-ready variants with clear visual delta and real activation evidence.
+- Keep biometric_description_en concise: no more than 2 short sentences.
+- Keep base_styling_core_en concise: no more than 2 short sentences.
+- Keep removable_layers and generated_variants compact. Return only the strongest few items.
 
 Rules for all fields:
 - Use the evidence summary as the priority signal over any single vivid line from the excerpt.
@@ -708,7 +1204,7 @@ ${scriptContext}
 """`
 }
 
-export function buildBiometricRecoveryPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
+export function buildBiometricRecoveryPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '', targetSlots = []) {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
     ? `\nReference character design language hint:\n- Use this only to shape the stable face design, feature construction, and body proportions.\n- Character shape language: ${characterShapeLanguage}\n`
@@ -723,6 +1219,10 @@ export function buildBiometricRecoveryPrompt(name, scriptContext, evidenceSummar
   const peerBlock = peerIdentitySummary
     ? `\nOther principal characters already grounded in this project:\n${peerIdentitySummary}\n- Use these only to avoid cross-character template collapse.\n- Do not copy or lightly paraphrase another character's slot signature.\n`
     : ''
+  const slotTargets = Array.isArray(targetSlots) ? targetSlots.filter(Boolean) : []
+  const slotTargetBlock = slotTargets.length > 0
+    ? `\nRepair only these target slots when supported: ${slotTargets.join(', ')}.\nFor every untargeted or unsupported slot, return an empty string or [] rather than elaborating.\n`
+    : ''
 
   return `You are repairing a flattened character biometric description for "${name}".
 
@@ -732,14 +1232,8 @@ Evidence summary:
 ${evidenceSummary || '- No extra evidence summary was provided.'}
 
 Return slot-specific biometric hints only:
-- faceStructureHintEn: face geometry only
-- eyeConstructionHintEn: eye construction only
-- browHintEn: brow description only
-- noseMouthHintEn: nose and mouth treatment only
-- bodyFrameHintEn: body/frame proportions only
-- ageBandHintEn: ONE canonical value only: child, teen, young adult, adult, middle-aged adult, elderly adult
-- skinToneHintEn: only if safely supported
-- distinctiveMarkers: only stable identity markers
+${buildBiometricRecoveryFieldGuide(slotTargets)}
+${slotTargetBlock}
 
 Rules:
 - Generic-only wording is invalid. Phrases like "delicate features", "soft, rounded face", or "light and compact build" cannot stand alone without slot-specific detail.
@@ -751,18 +1245,50 @@ Rules:
 - If the current prior is generic shorthand, expand it into slot-specific detail instead of repeating generic beauty wording.
 - Do NOT fabricate slot differences merely to avoid overlap. If a differentiating slot is unsupported, leave it empty for review.
 - The final prose description will be derived from these slots downstream. Do not optimize for a generic polished sentence; optimize for slot-specific identity authority.
-
-Acceptable slot granularity examples:
-- faceStructureHintEn: "narrow oval face with a tapered chin" OR "broad cheek planes with a short jawline" OR "rounded-soft face geometry with simplified planes"
-- eyeConstructionHintEn: "narrower almond eyes with heavier lids" OR "small alert eyes set closer together" OR "large wide-set eyes with clean outlines and minimal internal detail"
-- browHintEn: "soft straight brows" OR "defined arched brows" OR "thin understated brows"
-- noseMouthHintEn: "a neat short nose with a firmer mouth line" OR "a compact nose-mouth grouping with a short philtrum" OR "a tiny nose and small mouth treated as minimal marks"
-- bodyFrameHintEn: "a taller narrow-shouldered frame" OR "a sturdier torso with slightly longer limbs" OR "compact head-to-body proportions with a light, delicate build"
-- Do not copy any example literally unless the current character's owned evidence or approved prior actually supports it.
-- The examples above are contrasting options, not defaults. Do not repeatedly choose the same rounded-soft / wide-set / thin-brow / tiny-nose / delicate-build stack for every principal character.
+- Keep every slot value short and slot-like. Prefer 4-10 words per string.
+- distinctiveMarkers should contain at most 2 short items.
 
 ${shapeHintBlock}${eraBlock}${priorBlock}${peerBlock}
 Character-scoped script excerpt:
+"""
+${scriptContext}
+"""`
+}
+
+export function buildRecurringMainProposalPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference character design language hint:\n- Use this only to shape style-default design options for face language, silhouette, palette, and expression baseline.\n- Do not copy a specific person or exact costume.\n- Character shape language: ${characterShapeLanguage}\n`
+    : ''
+  const filledBgs = (backgrounds || []).filter((b) => b.description && b.description.trim())
+  const eraBlock = filledBgs.length > 0
+    ? `\nEra and Setting Context: ${filledBgs.map((b) => b.description.trim()).join('; ')}.\n`
+    : ''
+  const priorBlock = priorAuthoritySummary
+    ? `\nExisting approved prior authority:\n${priorAuthoritySummary}\n- Treat this as prior approved bible context, not as mandatory truth when it is clearly weak or generic.\n`
+    : ''
+  const peerBlock = peerIdentitySummary
+    ? `\nOther principal characters for differentiation only:\n${peerIdentitySummary}\n- Use these only to avoid same-face and same-silhouette collapse.\n`
+    : ''
+
+  return `You are generating proposal-mode style-default options for a low-evidence recurring main character named "${name}".
+
+Return JSON that matches the schema exactly.
+
+Proposal rules:
+- Generate 2 or 3 options only.
+- These are style-default design proposals, not grounded facts and not approved canon.
+- Preserve grounded facts and approved continuity-critical anchors from evidence and prior context.
+- Unknowns must stay unknown; do not hallucinate plot facts.
+- Differentiate proposals across face language, silhouette family, palette family, or expression baseline.
+- Sibling resemblance may be lightly preserved, but do not collapse into the same face template as another principal character.
+- Do not reuse another principal character's full biometric/styling stack.
+- Keep each option compact and production-usable.
+
+Evidence summary:
+${evidenceSummary || '- No extra evidence summary was provided.'}
+${eraBlock}${priorBlock}${peerBlock}${shapeHintBlock}
+Script excerpt:
 """
 ${scriptContext}
 """`
@@ -779,7 +1305,8 @@ export function buildContrastiveBiometricRecoveryPrompt(
   peerBase = '',
   customStyleDescription = '',
   backgrounds = [],
-  priorAuthoritySummary = ''
+  priorAuthoritySummary = '',
+  targetSlots = []
 ) {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
@@ -791,6 +1318,10 @@ export function buildContrastiveBiometricRecoveryPrompt(
     : ''
   const priorBlock = priorAuthoritySummary
     ? `\nExisting project authority prior for this same character:\n${priorAuthoritySummary}\n- Preserve richer approved biometric authority unless owned evidence is slot-specific enough to justify replacement.\n- If the prior is stable but generic shorthand, expand it into slot-specific biometric detail instead of repeating the shorthand.\n- If the prior has already collapsed into a generic or shared cast template, do not preserve it as a trusted differentiator.\n`
+    : ''
+  const slotTargets = Array.isArray(targetSlots) ? targetSlots.filter(Boolean) : []
+  const slotTargetBlock = slotTargets.length > 0
+    ? `\nRepair only these target slots when supported: ${slotTargets.join(', ')}.\nFor every untargeted or unsupported slot, return an empty string or [] rather than elaborating.\n`
     : ''
 
   return `You are repairing shared biometric template collapse for "${name}".
@@ -810,14 +1341,8 @@ Peer character to contrast against:
 - peer base: ${peerBase || '(empty)'}
 
 Return slot-specific biometric hints only:
-- faceStructureHintEn: face geometry only
-- eyeConstructionHintEn: eye construction only
-- browHintEn: brow description only
-- noseMouthHintEn: nose and mouth treatment only
-- bodyFrameHintEn: body/frame proportions only
-- ageBandHintEn: ONE canonical value only: child, teen, young adult, adult, middle-aged adult, elderly adult
-- skinToneHintEn: only if safely supported
-- distinctiveMarkers: only stable identity markers
+${buildBiometricRecoveryFieldGuide(slotTargets)}
+${slotTargetBlock}
 
 Rules:
 - Rich but same is invalid. The current character must not resolve to the same face/eye/brow/nose-mouth/body template as the peer character.
@@ -830,6 +1355,8 @@ Rules:
 - Do NOT fabricate a new slot value merely to differ from the peer. If the owned evidence is unresolved, keep the slot sparse and let the caller review it.
 - Do not emit contradictory age strings.
 - The final prose description will be derived from these slots downstream. Do not optimize for generic polished beauty wording.
+- Keep every slot value short and slot-like. Prefer 4-10 words per string.
+- distinctiveMarkers should contain at most 2 short items.
 
 ${shapeHintBlock}${eraBlock}${priorBlock}
 Character-scoped script excerpt:

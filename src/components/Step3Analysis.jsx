@@ -7,14 +7,24 @@ import {
   buildSheetPrompt,
   buildLocationPrompt,
   buildSceneSplitPrompt,
-  buildStep3EvidencePrompt,
+  buildStep3CharacterIndexPrompt,
+  buildStep3CharacterEvidencePrompt,
+  buildStep3CharacterScopedEvidencePrompt,
+  buildStep3WorldEvidencePrompt,
   buildCharacterSheetSynthesisPrompt,
   buildBiometricRecoveryPrompt,
+  buildBiometricRecoverySchema,
   buildContrastiveBiometricRecoveryPrompt,
-  STEP3_EVIDENCE_ANALYSIS_SCHEMA,
+  buildRecurringMainProposalPrompt,
+  STEP3_CHARACTER_INDEX_SCHEMA,
+  STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA,
+  STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
   SCENE_SPLIT_SCHEMA,
   CHARACTER_DESCRIPTION_SCHEMA,
   BIOMETRIC_RECOVERY_SCHEMA,
+  STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA,
+  STEP3_TOKEN_BUDGETS,
+  STEP3_PASS_VERSIONS,
 } from '../utils/gemini'
 import { splitImageHorizontally, fileToDataUrl } from '../utils/imageUtils'
 import {
@@ -90,8 +100,1435 @@ function buildCharacterContext(script, characterName) {
   return source.slice(Math.max(0, idx - 1200), Math.min(source.length, idx + 1200))
 }
 
+function truncatePromptText(value = '', maxChars = 600) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length <= maxChars) return text
+  return `${text.slice(0, Math.max(0, maxChars - 3)).trim()}...`
+}
+
 function normalizeNameToken(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : []
+}
+
+const STEP3_PIPELINE_VERSION = 'step3-scalable-v2'
+const STEP3_GLOBAL_PASS_ITEM = '__global__'
+const STEP3_MAX_PROPOSAL_TARGETS = 6
+const STEP3_PRIOR_WEAK_REASONS = [
+  'generic_prior_identity',
+  'shared_prior_identity_template',
+  'generic_prior_styling',
+  'outerwear_only_prior_styling',
+]
+const STEP3_ALIAS_STOPWORDS = new Set([
+  '그녀', '그', '그들', '그녀들', '그녀가', '그가', '그는', '그녀는', 'he', 'she', 'they', 'them', 'her', 'him',
+  '여자', '남자', '여성', '남성', 'woman', 'man', 'girl', 'boy', 'person', 'someone',
+])
+const STEP3_RECURRING_ROLE_LABELS = new Set([
+  '언니', '오빠', '누나', '형', '엄마', '아빠', '어머니', '아버지', '할머니', '할아버지',
+  '선생님', '교사', '사장님', '기사', '목사', '신부', '수녀', '딸', '아들', '자매', '형제',
+  'sister', 'brother', 'mother', 'father', 'mom', 'dad', 'teacher', 'coach', 'doctor', 'nurse',
+])
+const STEP3_LOCATION_CANDIDATE_PATTERNS = [
+  { key: 'quiet_room', match: /조용한 방 안|방 안|quiet room|inside the room/i, name: 'Quiet Room', description: 'A quiet interior room.' },
+  { key: 'window_table_room', match: /창가|window-side|window table/i, name: 'Window-side Room', description: 'An interior room centered around a window-side table.' },
+  { key: 'alley', match: /골목|alley/i, name: 'Alley', description: 'A narrow alley outside the house.' },
+  { key: 'riverside_path', match: /강가로 향하는 길목|강가|길목|riverside path|toward the river/i, name: 'Riverside Path', description: 'A path leading toward the riverside.' },
+  { key: 'dock', match: /선착장|dock|pier|jetty/i, name: 'Dock', description: 'A small dock or pier at the water.' },
+  { key: 'waterside', match: /물가|shoreline|waterside|waterfront/i, name: 'Waterside', description: 'The waterside edge near the dock.' },
+  { key: 'boat_deck', match: /갑판|배 위|on the boat|boat deck/i, name: 'Boat Deck', description: 'The deck area of a small boat.' },
+]
+const STEP3_EXPLICIT_CLOTHING_RE = /\b(coat|cardigan|jacket|apron|uniform|scarf|dress|shirt|skirt|trousers|pants|blouse|sweater|hoodie|vest|blazer)\b|코트|가디건|재킷|자켓|앞치마|유니폼|스카프|드레스|셔츠|치마|바지/iu
+
+const STEP3_CHARACTER_NON_ENTITY_STOPWORDS = new Set([
+  '있다', '없다', '된다', '한다', '했다', '였다', '이다', '아니다',
+  '바라본다', '향한다', '걷는다', '웃는다', '울었다', '말한다', '멈춘다', '앉는다', '서있다',
+  '본다', '간다', '온다', '떠난다', '묻는다', '대답한다',
+  'looks', 'walks', 'moves', 'toward', 'inside', 'quiet',
+])
+const STEP3_KOREAN_PARTICLE_SUFFIX_RE = /(은|는|이|가|을|를|와|과|도|만|에|의|로|으로|에서|에게|께서|한테|처럼|부터|까지)$/u
+const STEP3_CHARACTER_PREDICATE_SUFFIX_RE = /(한다|했다|된다|였다|이다|아니다|있다|없다|본다|보다|바라본다|향한다|걷는다|웃는다|울었다|말한다|멈춘다|앉는다|서있다|떠난다|묻는다|대답한다)$/u
+const STEP3_PLACE_HINT_RE = /(방|골목|강가|길목|선착장|부두|물가|강변|강둑|창가|집|실내|교실|병실|선실|갑판|boat|dock|pier|jetty|alley|room|waterside|shore|riverside)/iu
+const STEP3_PROP_HINT_RE = /(사진|편지|자전거|꽃다발|수국|코트|가디건|재킷|자켓|스카프|photo|letter|bicycle|bike|bouquet|hydrangea|coat|cardigan|jacket|scarf)/iu
+const STEP3_VERIFICATION_RUN_TIMEOUT_MS = 8 * 60 * 1000
+const STEP3_VERIFICATION_RUN_COUNT = 3
+const STEP3_MAX_CHARACTER_ANALYSIS_TARGETS = 6
+
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`
+}
+
+function simpleHash(value = '') {
+  const text = typeof value === 'string' ? value : stableStringify(value)
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+function ensureStep3AnalysisState(state = {}) {
+  return {
+    pipelineVersion: STEP3_PIPELINE_VERSION,
+    passOutputs: state?.passOutputs && typeof state.passOutputs === 'object' ? state.passOutputs : {},
+    passDiagnostics: state?.passDiagnostics && typeof state.passDiagnostics === 'object' ? state.passDiagnostics : {},
+    proposalStateByCharacter: state?.proposalStateByCharacter && typeof state.proposalStateByCharacter === 'object' ? state.proposalStateByCharacter : {},
+    candidateDiagnostics: state?.candidateDiagnostics && typeof state.candidateDiagnostics === 'object' ? state.candidateDiagnostics : {},
+    runRecords: Array.isArray(state?.runRecords) ? state.runRecords : [],
+    cacheMetadata: state?.cacheMetadata && typeof state.cacheMetadata === 'object' ? state.cacheMetadata : {},
+  }
+}
+
+function cloneStep3AnalysisState(state = {}) {
+  return JSON.parse(JSON.stringify(ensureStep3AnalysisState(state)))
+}
+
+function appendStep3RunRecord(state, record = {}) {
+  const nextState = ensureStep3AnalysisState(state)
+  Object.assign(state, nextState)
+  const existing = Array.isArray(state.runRecords) ? state.runRecords : []
+  state.runRecords = [...existing, record].slice(-20)
+  return state.runRecords
+}
+
+function buildPassCacheKey({ passId = '', scriptHash = '', settingsHash = '', extraHash = '' } = {}) {
+  return [STEP3_PIPELINE_VERSION, passId, scriptHash, settingsHash, extraHash].filter(Boolean).join(':')
+}
+
+function getPassOutputBucket(state, passId) {
+  if (!state.passOutputs[passId] || typeof state.passOutputs[passId] !== 'object') {
+    state.passOutputs[passId] = {}
+  }
+  return state.passOutputs[passId]
+}
+
+function getPassDiagnosticBucket(state, passId) {
+  if (!state.passDiagnostics[passId] || typeof state.passDiagnostics[passId] !== 'object') {
+    state.passDiagnostics[passId] = {}
+  }
+  return state.passDiagnostics[passId]
+}
+
+function readCachedPass(state, passId, itemKey, cacheKey) {
+  const bucket = state?.passOutputs?.[passId]
+  const entry = bucket?.[itemKey]
+  if (!entry || entry.cacheKey !== cacheKey) return null
+  return entry.payload
+}
+
+function writePassResult(state, passId, itemKey, cacheKey, payload, diagnostic = {}) {
+  const bucket = getPassOutputBucket(state, passId)
+  bucket[itemKey] = {
+    cacheKey,
+    payload,
+    updatedAt: new Date().toISOString(),
+  }
+  const diagBucket = getPassDiagnosticBucket(state, passId)
+  diagBucket[itemKey] = {
+    pass_id: passId,
+    itemKey,
+    cacheKey,
+    ...diagnostic,
+  }
+}
+
+function recordPassFailure(state, passId, itemKey, cacheKey, diagnostic = {}) {
+  const diagBucket = getPassDiagnosticBucket(state, passId)
+  diagBucket[itemKey] = {
+    pass_id: passId,
+    itemKey,
+    cacheKey,
+    ...diagnostic,
+  }
+}
+
+function capArray(values = [], max = 8) {
+  return Array.from(new Set((Array.isArray(values) ? values : []).filter((value) => value !== undefined && value !== null && value !== ''))).slice(0, max)
+}
+
+function sanitizeAliasCandidates(values = [], max = 4) {
+  return capArray(values.map((value) => normalizeCandidateSurface(value)).filter(Boolean), max)
+    .filter((value) => !STEP3_ALIAS_STOPWORDS.has(normalizeNameToken(value)))
+    .filter((value) => !looksLikeCharacterPredicate(value))
+}
+
+function compactBlockIds(values = [], max = 8) {
+  return capArray(values.filter((value) => Number.isInteger(value)), max).sort((left, right) => left - right)
+}
+
+function compactSceneIds(values = [], max = 8) {
+  return capArray(values.map((value) => (typeof value === 'string' ? value.trim() : '')).filter(Boolean), max)
+}
+
+const STEP3_SUPPLEMENTAL_NON_ENTITY_KEYS = new Set([
+  '있다', '바라본다', '향한다', '향해', '숙이며', '들어', '서서', '떨어진', '고정되어', '아직',
+  '사진', '편지', '창가', '손', '손에', '시선', '시선은', '자전거', '수국', '몸', '몸을', '바닥', '바닥에', '그녀', '그녀의', '쪽', '쪽으로',
+])
+const STEP3_KOREAN_PARTICLE_SUFFIXES_EXACT = [
+  '께서는', '에서는', '으로는', '에게는', '한테는',
+  '께서', '으로', '에게', '한테', '에서',
+  '부터', '까지', '처럼', '은', '는', '이', '가', '을', '를', '와', '과', '도', '만', '에', '의', '로',
+]
+const STEP3_KOREAN_CONNECTIVE_SUFFIXES = [
+  '하며', '하면서', '으며', '면서', '하고', '하고서', '하게', '하게끔', '되어', '되어서', '같이',
+]
+
+function stripKoreanCandidateSuffixes(value = '') {
+  let next = typeof value === 'string' ? value.trim() : ''
+  if (!next) return ''
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const suffix of STEP3_KOREAN_PARTICLE_SUFFIXES_EXACT) {
+      if (next.length > suffix.length + 1 && next.endsWith(suffix)) {
+        next = next.slice(0, -suffix.length).trim()
+        changed = true
+        break
+      }
+    }
+  }
+  return next
+}
+
+function hasBlockedHumanCandidateKey(value = '') {
+  const key = normalizeNameToken(value)
+  if (!key) return true
+  if (key === 'scene') return true
+  return STEP3_ALIAS_STOPWORDS.has(key)
+    || STEP3_CHARACTER_NON_ENTITY_STOPWORDS.has(key)
+    || STEP3_SUPPLEMENTAL_NON_ENTITY_KEYS.has(key)
+}
+
+function normalizeCandidateSurface(value = '') {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text) return ''
+  const stripped = text
+    .replace(/^[\s"'“”‘’「『\[(]+|[\s"'“”‘’」』\])]+$/gu, '')
+  const particleStripped = stripped.replace(STEP3_KOREAN_PARTICLE_SUFFIX_RE, '')
+  return stripKoreanCandidateSuffixes(particleStripped).trim()
+}
+
+function normalizeCharacterCandidateKey(value = '') {
+  return normalizeNameToken(normalizeCandidateSurface(value))
+}
+
+function looksLikeCharacterPredicate(value = '') {
+  const normalized = normalizeCandidateSurface(value)
+  if (!normalized) return true
+  if (hasBlockedHumanCandidateKey(normalized)) return true
+  const key = normalizeNameToken(normalized)
+  if (STEP3_ALIAS_STOPWORDS.has(key) || STEP3_CHARACTER_NON_ENTITY_STOPWORDS.has(key)) return true
+  if (STEP3_KOREAN_CONNECTIVE_SUFFIXES.some((suffix) => normalized.endsWith(suffix))) return true
+  return STEP3_CHARACTER_PREDICATE_SUFFIX_RE.test(normalized)
+}
+
+function isTrustedExistingCharacterEntry(character = {}) {
+  const canonicalName = normalizeCandidateSurface(character?.name || '')
+  if (!canonicalName) return false
+  const key = normalizeNameToken(canonicalName)
+  if (!key) return false
+  if (hasBlockedHumanCandidateKey(canonicalName)) return false
+  if (STEP3_PLACE_HINT_RE.test(canonicalName) || STEP3_PROP_HINT_RE.test(canonicalName)) return false
+  if (STEP3_HUMAN_NAME_BLOCKLIST.has(canonicalName)) return false
+  if (looksLikeCharacterPredicate(canonicalName)) return false
+  if (STEP3_RECURRING_ROLE_LABELS.has(key)) return true
+  if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?$/.test(canonicalName)) return true
+  if (/^[가-힣]{2,5}$/u.test(canonicalName)) return true
+  return false
+}
+
+function buildExistingCharacterAliasMap(existingCharacters = []) {
+  const aliasMap = new Map()
+  ;(Array.isArray(existingCharacters) ? existingCharacters : []).forEach((character) => {
+    if (!isTrustedExistingCharacterEntry(character)) return
+    const canonicalName = normalizeCandidateSurface(character?.name || '')
+    if (!canonicalName) return
+    const labels = [
+      canonicalName,
+      ...(Array.isArray(character?.roleAliases) ? character.roleAliases : []),
+    ]
+    labels
+      .map((label) => normalizeCandidateSurface(label))
+      .filter(Boolean)
+      .forEach((label) => {
+        aliasMap.set(normalizeNameToken(label), canonicalName)
+      })
+  })
+  return aliasMap
+}
+
+function classifyCharacterCandidateLabel(rawLabel = '', existingAliasMap = new Map()) {
+  const normalizedLabel = normalizeCandidateSurface(rawLabel)
+  const normalizedKey = normalizeNameToken(normalizedLabel)
+  if (!normalizedKey) {
+    return { entityType: 'reject', rejectReason: 'empty_label', canonicalLabel: '' }
+  }
+  if (hasBlockedHumanCandidateKey(normalizedLabel)) {
+    return { entityType: 'reject', rejectReason: 'blocked_human_candidate_key', canonicalLabel: normalizedLabel }
+  }
+  if (existingAliasMap.has(normalizedKey)) {
+    return {
+      entityType: 'character',
+      rejectReason: '',
+      canonicalLabel: existingAliasMap.get(normalizedKey),
+      promotionReason: 'approved_prior_match',
+    }
+  }
+  if (STEP3_RECURRING_ROLE_LABELS.has(normalizedKey)) {
+    return {
+      entityType: 'character',
+      rejectReason: '',
+      canonicalLabel: normalizedLabel,
+      promotionReason: 'recurring_role_label',
+    }
+  }
+  if (looksLikeCharacterPredicate(normalizedLabel)) {
+    return { entityType: 'reject', rejectReason: 'non_entity_predicate', canonicalLabel: normalizedLabel }
+  }
+  if (STEP3_PLACE_HINT_RE.test(normalizedLabel)) {
+    return { entityType: 'place', rejectReason: 'place_like_surface', canonicalLabel: normalizedLabel }
+  }
+  if (STEP3_PROP_HINT_RE.test(normalizedLabel)) {
+    return { entityType: 'prop', rejectReason: 'prop_like_surface', canonicalLabel: normalizedLabel }
+  }
+  if (STEP3_HUMAN_NAME_BLOCKLIST.has(normalizedLabel)) {
+    return { entityType: 'reject', rejectReason: 'non_human_common_noun', canonicalLabel: normalizedLabel }
+  }
+  if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?$/.test(normalizedLabel)) {
+    return {
+      entityType: 'character',
+      rejectReason: '',
+      canonicalLabel: normalizedLabel,
+      promotionReason: 'latin_name_surface',
+    }
+  }
+  if (/^[가-힣]{2,5}$/u.test(normalizedLabel)) {
+    return {
+      entityType: 'character',
+      rejectReason: '',
+      canonicalLabel: normalizedLabel,
+      promotionReason: 'hangul_name_surface',
+    }
+  }
+  return { entityType: 'reject', rejectReason: 'weak_surface', canonicalLabel: normalizedLabel }
+}
+
+export function buildStep3PseudoScenes(blocks = []) {
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  if (sourceBlocks.length === 0) return []
+  const headingIndexes = []
+  sourceBlocks.forEach((block, index) => {
+    const text = typeof block === 'string' ? block.trim() : ''
+    if (/^scene\s+\d+/i.test(text) || /^장면\s*\d+/i.test(text)) {
+      headingIndexes.push(index)
+    }
+  })
+  if (headingIndexes.length === 0) {
+    return [{
+      id: 'step3_scene_1',
+      start_block_index: 0,
+      end_block_index: sourceBlocks.length - 1,
+    }]
+  }
+  return headingIndexes.map((startIndex, index) => ({
+    id: `step3_scene_${index + 1}`,
+    start_block_index: startIndex,
+    end_block_index: (headingIndexes[index + 1] ?? sourceBlocks.length) - 1,
+  }))
+}
+
+function buildSceneIndexByBlockLocal(scenes = []) {
+  const index = new Map()
+  ;(Array.isArray(scenes) ? scenes : []).forEach((scene) => {
+    const start = Number.isInteger(scene?.start_block_index) ? scene.start_block_index : null
+    const end = Number.isInteger(scene?.end_block_index) ? scene.end_block_index : start
+    if (start === null || end === null) return
+    for (let blockIndex = start; blockIndex <= end; blockIndex += 1) {
+      index.set(blockIndex, scene)
+    }
+  })
+  return index
+}
+
+function compactCandidateSceneIds(candidate = {}, sceneIndexByBlock = new Map()) {
+  return compactSceneIds([
+    ...asArray(candidate?.sceneIds),
+    ...asArray(candidate?.evidenceBlockIds).map((blockId) => sceneIndexByBlock.get(blockId)?.id),
+    ...asArray(candidate?.transitionBlockIds).map((blockId) => sceneIndexByBlock.get(blockId)?.id),
+    ...asArray(candidate?.carryBlockIds).map((blockId) => sceneIndexByBlock.get(blockId)?.id),
+  ])
+}
+
+function compactCharacterEvidencePayload(parsed = {}, scenes = []) {
+  const sceneIndexByBlock = buildSceneIndexByBlockLocal(scenes)
+  return {
+    characters: (Array.isArray(parsed?.characters) ? parsed.characters : []).map((character) => ({
+      ...character,
+      roleAliases: capArray(character?.roleAliases, 6),
+      ownedIdentityBlockIds: compactBlockIds(character?.ownedIdentityBlockIds),
+      ambiguousIdentityBlockIds: compactBlockIds(character?.ambiguousIdentityBlockIds),
+      coreferenceClusterHints: capArray(character?.coreferenceClusterHints, 6),
+      sceneIds: compactSceneIds([
+        ...asArray(character?.sceneIds),
+        ...collectEvidenceBlockIds(character).map((blockId) => sceneIndexByBlock.get(blockId)?.id),
+      ]),
+      referencedPropIds: capArray(character?.referencedPropIds, 6),
+      faceStructureEvidenceBlockIds: compactBlockIds(character?.faceStructureEvidenceBlockIds),
+      eyeConstructionEvidenceBlockIds: compactBlockIds(character?.eyeConstructionEvidenceBlockIds),
+      browEvidenceBlockIds: compactBlockIds(character?.browEvidenceBlockIds),
+      noseMouthEvidenceBlockIds: compactBlockIds(character?.noseMouthEvidenceBlockIds),
+      facialFeatureEvidenceBlockIds: compactBlockIds(character?.facialFeatureEvidenceBlockIds),
+      bodyFrameEvidenceBlockIds: compactBlockIds(character?.bodyFrameEvidenceBlockIds),
+      ageBandEvidenceBlockIds: compactBlockIds(character?.ageBandEvidenceBlockIds),
+      skinToneEvidenceBlockIds: compactBlockIds(character?.skinToneEvidenceBlockIds),
+      distinctiveMarkerEvidenceBlockIds: compactBlockIds(character?.distinctiveMarkerEvidenceBlockIds),
+      stableHairEvidenceBlockIds: compactBlockIds(character?.stableHairEvidenceBlockIds),
+      stableSilhouetteEvidenceBlockIds: compactBlockIds(character?.stableSilhouetteEvidenceBlockIds),
+      stableFootwearEvidenceBlockIds: compactBlockIds(character?.stableFootwearEvidenceBlockIds),
+      recurringDefaultCandidates: asArray(character?.recurringDefaultCandidates).slice(0, 3).map((candidate) => ({
+        ...candidate,
+        evidenceBlockIds: compactBlockIds(candidate?.evidenceBlockIds),
+        sceneIds: compactCandidateSceneIds(candidate, sceneIndexByBlock),
+      })),
+      removableLayerCandidates: asArray(character?.removableLayerCandidates).slice(0, 5).map((candidate) => ({
+        ...candidate,
+        evidenceBlockIds: compactBlockIds(candidate?.evidenceBlockIds),
+        sceneIds: compactCandidateSceneIds(candidate, sceneIndexByBlock),
+      })),
+      activationStateCandidates: asArray(character?.activationStateCandidates).slice(0, 4).map((candidate) => ({
+        ...candidate,
+        transitionBlockIds: compactBlockIds(candidate?.transitionBlockIds),
+        carryBlockIds: compactBlockIds(candidate?.carryBlockIds),
+        sceneIds: compactCandidateSceneIds(candidate, sceneIndexByBlock),
+      })),
+    })),
+  }
+}
+
+function compactWorldEvidencePayload(parsed = {}) {
+  return {
+    places: (Array.isArray(parsed?.places) ? parsed.places : []).map((place) => ({
+      name: typeof place?.name === 'string' ? place.name.trim() : '',
+      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+      sceneIds: compactSceneIds(place?.sceneIds),
+      referencedCharacterIds: capArray(place?.referencedCharacterIds, 6),
+      referencedPropIds: capArray(place?.referencedPropIds, 8),
+    })).filter((place) => place.name),
+    props: (Array.isArray(parsed?.props) ? parsed.props : []).map((prop) => ({
+      prop_id: typeof prop?.prop_id === 'string' ? prop.prop_id.trim() : '',
+      name: typeof prop?.name === 'string' ? prop.name.trim() : '',
+      description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
+      asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
+      visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+      sceneIds: compactSceneIds(prop?.sceneIds),
+      referencedCharacterIds: capArray(prop?.referencedCharacterIds, 6),
+      ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
+    })).filter((prop) => prop.name),
+  }
+}
+
+function buildWorldEvidenceFromExistingState(data = {}) {
+  return {
+    places: (Array.isArray(data?.locations) ? data.locations : []).map((location) => ({
+      name: typeof location?.name === 'string' ? location.name.trim() : '',
+      description_en: typeof location?.description === 'string' ? location.description.trim() : '',
+      sceneIds: [],
+      referencedCharacterIds: [],
+      referencedPropIds: [],
+    })).filter((location) => location.name),
+    props: (Array.isArray(data?.props) ? data.props : []).map((prop) => ({
+      prop_id: typeof prop?.prop_id === 'string' ? prop.prop_id.trim() : '',
+      name: typeof prop?.name === 'string' ? prop.name.trim() : '',
+      description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
+      asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
+      visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+      sceneIds: [],
+      referencedCharacterIds: [],
+      ownerName: '',
+    })).filter((prop) => prop.name),
+  }
+}
+
+export function buildWorldEvidenceFromLocalCandidates(localCandidates = {}) {
+  return {
+    places: (Array.isArray(localCandidates?.places) ? localCandidates.places : []).map((place) => ({
+      name: typeof place?.name === 'string' ? place.name.trim() : '',
+      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+      sceneIds: compactSceneIds(place?.sceneIds, 6),
+      referencedCharacterIds: capArray(place?.referencedCharacterIds, 6),
+      referencedPropIds: capArray(place?.referencedPropIds, 8),
+    })).filter((place) => place.name),
+    props: (Array.isArray(localCandidates?.props) ? localCandidates.props : []).map((prop) => ({
+      prop_id: typeof prop?.prop_id === 'string' ? prop.prop_id.trim() : '',
+      name: typeof prop?.name === 'string' ? prop.name.trim() : '',
+      description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
+      asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
+      visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+      sceneIds: compactSceneIds(prop?.sceneIds, 6),
+      referencedCharacterIds: capArray(prop?.referencedCharacterIds, 6),
+      ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
+    })).filter((prop) => prop.name),
+  }
+}
+
+function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = []) {
+  const explicitWardrobeIds = compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4)
+  const explicitWardrobeText = explicitWardrobeIds
+    .map((blockId) => (typeof blocks?.[blockId] === 'string' ? blocks[blockId].trim() : ''))
+    .filter(Boolean)
+    .join(' ')
+  const fallbackRemovableDescription = /\b(coat|cardigan|jacket|apron|uniform|scarf)\b/i.exec(explicitWardrobeText)?.[1] || ''
+  return {
+    name: indexEntry?.name || '',
+    roleAliases: sanitizeAliasCandidates(indexEntry?.aliasCandidates || indexEntry?.roleAliases || [], 4),
+    ownedIdentityBlockIds: [],
+    ambiguousIdentityBlockIds: compactBlockIds(indexEntry?.mentionBlockIds, 4),
+    coreferenceClusterHints: sanitizeAliasCandidates(indexEntry?.aliasCandidates || indexEntry?.roleAliases || [], 4),
+    sceneIds: compactSceneIds(indexEntry?.sceneIds, 6),
+    referencedPropIds: [],
+    biometric_hint_en: '',
+    faceStructureHintEn: '',
+    faceStructureEvidenceBlockIds: [],
+    eyeConstructionHintEn: '',
+    eyeConstructionEvidenceBlockIds: [],
+    browHintEn: '',
+    browEvidenceBlockIds: [],
+    noseMouthHintEn: '',
+    noseMouthEvidenceBlockIds: [],
+    facialFeatureHintEn: '',
+    facialFeatureEvidenceBlockIds: [],
+    bodyFrameHintEn: '',
+    bodyFrameEvidenceBlockIds: [],
+    ageBandHintEn: '',
+    ageBandEvidenceBlockIds: [],
+    skinToneHintEn: '',
+    skinToneEvidenceBlockIds: [],
+    distinctiveMarkers: [],
+    distinctiveMarkerEvidenceBlockIds: [],
+    stable_hair_hint_en: '',
+    stableHairEvidenceBlockIds: [],
+    stable_silhouette_hint_en: '',
+    stableSilhouetteEvidenceBlockIds: [],
+    stable_footwear_hint_en: '',
+    stableFootwearEvidenceBlockIds: [],
+    firstAppearanceBlockId: Number.isInteger(indexEntry?.firstAppearanceBlockId) ? indexEntry.firstAppearanceBlockId : -1,
+    recurringDefaultCandidates: [],
+    removableLayerCandidates: fallbackRemovableDescription
+      ? [{
+        layer_id: `${normalizeNameToken(indexEntry?.name) || 'character'}_explicit_layer_1`,
+        description_en: fallbackRemovableDescription,
+        category: 'outerwear',
+        evidenceBlockIds: explicitWardrobeIds,
+        sceneIds: compactSceneIds(indexEntry?.sceneIds, 4),
+      }]
+      : [],
+    activationStateCandidates: [],
+  }
+}
+
+function compactCharacterIndexPayload(parsed = {}) {
+  return {
+    characters: (Array.isArray(parsed?.characters) ? parsed.characters : []).map((character) => ({
+      name: normalizeCandidateSurface(character?.name || ''),
+      aliasCandidates: sanitizeAliasCandidates(character?.aliasCandidates || character?.roleAliases || [], 4),
+      firstAppearanceBlockId: Number.isInteger(character?.firstAppearanceBlockId) ? character.firstAppearanceBlockId : -1,
+      lastAppearanceBlockId: Number.isInteger(character?.lastAppearanceBlockId) ? character.lastAppearanceBlockId : -1,
+      sceneIds: compactSceneIds(character?.sceneIds, 6),
+      mentionBlockIds: compactBlockIds(character?.mentionBlockIds, 8),
+      explicitWardrobeBlockIds: compactBlockIds(character?.explicitWardrobeBlockIds, 6),
+      mentionCount: Number.isInteger(character?.mentionCount) ? character.mentionCount : compactBlockIds(character?.mentionBlockIds, 8).length,
+    })).filter((character) => character.name),
+  }
+}
+
+function extractSceneRefsForBlocks(blockIds = [], scenes = []) {
+  const refs = new Set()
+  const ids = compactBlockIds(blockIds, 32)
+  ;(Array.isArray(scenes) ? scenes : []).forEach((scene) => {
+    const start = Number.isInteger(scene?.start_block_index) ? scene.start_block_index : null
+    const end = Number.isInteger(scene?.end_block_index) ? scene.end_block_index : start
+    if (start === null || end === null) return
+    if (ids.some((blockId) => blockId >= start && blockId <= end) && scene?.id) {
+      refs.add(scene.id)
+    }
+  })
+  return [...refs].slice(0, 6)
+}
+
+function isRecurringRoleLabel(value = '') {
+  return STEP3_RECURRING_ROLE_LABELS.has(normalizeNameToken(value))
+}
+
+function hasPromotableRecurringRoleCue(entry = {}) {
+  return isRecurringRoleLabel(entry?.label)
+    && (Number(entry?.mentionCount) || 0) >= 2
+}
+
+const STEP3_HUMAN_NAME_BLOCKLIST = new Set([
+  '시선', '창가', '사진', '자전거', '수국', '꽃다발', '손', '손끝', '눈빛', '표정', '미소', '방', '골목', '강가', '길목', '선착장', '물가',
+])
+
+function hasHumanReferenceContext(sample = '') {
+  const text = typeof sample === 'string' ? sample : ''
+  if (!text) return false
+  return /언니|오빠|누나|형|엄마|아빠|선생님|sister|brother|mother|father|teacher|말하|웃|울|걷|앉|서있|손을|눈을|얼굴|표정|미소/i.test(text)
+}
+
+function shouldAdmitHumanCandidateToken(rawLabel = '', sample = '', existingAliasMap = new Map()) {
+  const normalizedLabel = normalizeCandidateSurface(rawLabel)
+  const key = normalizeNameToken(normalizedLabel)
+  if (!key) return false
+  if (existingAliasMap.has(key)) return true
+  if (STEP3_RECURRING_ROLE_LABELS.has(key)) return true
+  if (hasBlockedHumanCandidateKey(normalizedLabel)) return false
+  if (STEP3_ALIAS_STOPWORDS.has(key) || STEP3_CHARACTER_NON_ENTITY_STOPWORDS.has(key)) return false
+  if (looksLikeCharacterPredicate(normalizedLabel)) return false
+  if (STEP3_PLACE_HINT_RE.test(normalizedLabel) || STEP3_PROP_HINT_RE.test(normalizedLabel)) return false
+  if (STEP3_HUMAN_NAME_BLOCKLIST.has(normalizedLabel)) return false
+  if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?$/.test(normalizedLabel)) return true
+  if (!/^[가-힣]{2,4}$/u.test(normalizedLabel)) return false
+  return hasHumanReferenceContext(sample)
+}
+
+function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], existingCharacters = []) {
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  const scenePool = Array.isArray(scenes) && scenes.length > 0 ? scenes : buildStep3PseudoScenes(sourceBlocks)
+  const rawCandidateMap = new Map()
+  const acceptedMap = new Map()
+  const rejected = []
+  const duplicateMerges = []
+  const existingAliasMap = buildExistingCharacterAliasMap(existingCharacters)
+  const existingEntries = (Array.isArray(existingCharacters) ? existingCharacters : [])
+    .filter((character) => isTrustedExistingCharacterEntry(character))
+    .map((character) => ({
+      canonicalName: normalizeCandidateSurface(character?.name || ''),
+      aliases: sanitizeAliasCandidates([character?.name, ...(Array.isArray(character?.roleAliases) ? character.roleAliases : [])], 6),
+    }))
+    .filter((entry) => entry.canonicalName)
+
+  const addMention = (label, blockId, sourceType = 'unknown', sample = '') => {
+    const normalizedLabel = normalizeCandidateSurface(label)
+    const key = normalizeNameToken(normalizedLabel)
+    if (!key) return
+    if (!rawCandidateMap.has(key)) {
+      rawCandidateMap.set(key, {
+        rawLabel: normalizedLabel,
+        mentionBlockIds: [],
+        explicitWardrobeBlockIds: [],
+        sampleMentions: [],
+        sourceTypes: [],
+      })
+    }
+    const entry = rawCandidateMap.get(key)
+    entry.mentionBlockIds.push(blockId)
+    entry.sourceTypes.push(sourceType)
+    if (sample) entry.sampleMentions.push(sample)
+    const blockText = typeof sourceBlocks[blockId] === 'string' ? sourceBlocks[blockId] : ''
+    if (STEP3_EXPLICIT_CLOTHING_RE.test(blockText)) {
+      entry.explicitWardrobeBlockIds.push(blockId)
+    }
+  }
+
+  sourceBlocks.forEach((blockText, blockId) => {
+    const text = typeof blockText === 'string' ? blockText : ''
+    const sample = text.slice(0, 120)
+    existingEntries.forEach((entry) => {
+      const matchedAlias = entry.aliases.find((alias) => alias && text.includes(alias))
+      if (matchedAlias) addMention(entry.canonicalName, blockId, 'approved_prior_match', sample)
+    })
+
+    const hangulMatches = [...new Set(text.match(/[가-힣]{2,5}/gu) || [])]
+    hangulMatches.forEach((token) => {
+      if (!shouldAdmitHumanCandidateToken(token, sample, existingAliasMap)) return
+      addMention(token, blockId, 'hangul_token', sample)
+    })
+
+    STEP3_RECURRING_ROLE_LABELS.forEach((token) => {
+      if (!text.includes(token)) return
+      addMention(token, blockId, 'recurring_role_label', sample)
+    })
+
+    const latinMatches = [...new Set(text.match(/\b[A-Z][a-z]{1,20}\b/g) || [])]
+    latinMatches.forEach((token) => {
+      if (!shouldAdmitHumanCandidateToken(token, sample, existingAliasMap)) return
+      addMention(token, blockId, 'latin_token', sample)
+    })
+  })
+
+  ;[...rawCandidateMap.values()].forEach((entry) => {
+    const mentionBlockIds = compactBlockIds(entry.mentionBlockIds, 8)
+    const sampleMentions = capArray(entry.sampleMentions, 2)
+    const sourceTypes = capArray(entry.sourceTypes, 4)
+    const passesHumanAdmission = sourceTypes.some((type) => type === 'approved_prior_match' || type === 'recurring_role_label')
+      || shouldAdmitHumanCandidateToken(entry.rawLabel, sampleMentions.join(' '), existingAliasMap)
+    if (!passesHumanAdmission) {
+      rejected.push({
+        label: entry.rawLabel,
+        rawLabel: entry.rawLabel,
+        aliasCandidates: [],
+        mentionBlockIds,
+        explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
+        mentionCount: mentionBlockIds.length,
+        firstAppearanceBlockId: mentionBlockIds[0] ?? -1,
+        lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
+        sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
+        sampleMentions,
+        sourceTypes,
+        entityType: 'reject',
+        rejectReason: 'failed_human_candidate_admission',
+        promotionReason: '',
+      })
+      return
+    }
+    const classification = classifyCharacterCandidateLabel(entry.rawLabel, existingAliasMap)
+    const compactEntry = {
+      label: classification.canonicalLabel || entry.rawLabel,
+      rawLabel: entry.rawLabel,
+      aliasCandidates: sanitizeAliasCandidates([entry.rawLabel], 4),
+      mentionBlockIds,
+      explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
+      mentionCount: mentionBlockIds.length,
+      firstAppearanceBlockId: mentionBlockIds[0] ?? -1,
+      lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
+      sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
+      sampleMentions,
+      sourceTypes,
+      entityType: classification.entityType,
+      rejectReason: classification.rejectReason || '',
+      promotionReason: classification.promotionReason || '',
+    }
+    if (classification.entityType !== 'character') {
+      rejected.push(compactEntry)
+      return
+    }
+    const canonicalKey = normalizeCharacterCandidateKey(classification.canonicalLabel || entry.rawLabel)
+    if (!canonicalKey) {
+      rejected.push({ ...compactEntry, entityType: 'reject', rejectReason: 'empty_canonical_key' })
+      return
+    }
+    if (!acceptedMap.has(canonicalKey)) {
+      acceptedMap.set(canonicalKey, compactEntry)
+      return
+    }
+    const existing = acceptedMap.get(canonicalKey)
+    duplicateMerges.push({
+      canonicalName: existing.label,
+      mergedLabels: capArray([existing.rawLabel, compactEntry.rawLabel], 4),
+      reason: 'same_canonical_character_surface',
+    })
+    acceptedMap.set(canonicalKey, {
+      ...existing,
+      aliasCandidates: sanitizeAliasCandidates([...(existing.aliasCandidates || []), ...(compactEntry.aliasCandidates || []), compactEntry.rawLabel], 4),
+      mentionBlockIds: compactBlockIds([...(existing.mentionBlockIds || []), ...(compactEntry.mentionBlockIds || [])], 8),
+      explicitWardrobeBlockIds: compactBlockIds([...(existing.explicitWardrobeBlockIds || []), ...(compactEntry.explicitWardrobeBlockIds || [])], 4),
+      mentionCount: Math.max(Number(existing.mentionCount) || 0, Number(compactEntry.mentionCount) || 0),
+      firstAppearanceBlockId: [existing.firstAppearanceBlockId, compactEntry.firstAppearanceBlockId].filter(Number.isInteger).sort((left, right) => left - right)[0] ?? -1,
+      lastAppearanceBlockId: [existing.lastAppearanceBlockId, compactEntry.lastAppearanceBlockId].filter(Number.isInteger).sort((left, right) => right - left)[0] ?? -1,
+      sceneIds: compactSceneIds([...(existing.sceneIds || []), ...(compactEntry.sceneIds || [])], 6),
+      sampleMentions: capArray([...(existing.sampleMentions || []), ...(compactEntry.sampleMentions || [])], 2),
+      sourceTypes: capArray([...(existing.sourceTypes || []), ...(compactEntry.sourceTypes || [])], 4),
+      promotionReason: existing.promotionReason || compactEntry.promotionReason || '',
+    })
+  })
+
+  const accepted = [...acceptedMap.values()]
+    .filter((entry) => entry.label && entry.mentionCount > 0)
+    .filter((entry) => {
+      const key = normalizeNameToken(entry.label)
+      if (STEP3_RECURRING_ROLE_LABELS.has(key)) {
+        return hasPromotableRecurringRoleCue(entry) || existingAliasMap.has(key)
+      }
+      if (!shouldAdmitHumanCandidateToken(entry.label, (entry.sampleMentions || []).join(' '), existingAliasMap)) {
+        return false
+      }
+      if (entry.promotionReason === 'hangul_name_surface' && entry.mentionCount < 2 && !existingAliasMap.has(key)) {
+        return false
+      }
+      return true
+    })
+    .sort((left, right) => right.mentionCount - left.mentionCount)
+    .slice(0, 24)
+
+  return { accepted, rejected, duplicateMerges }
+}
+
+export function buildLocalCharacterIndexCandidates(blocks = [], scenes = [], existingCharacters = []) {
+  return buildLocalCharacterIndexCandidateBundle(blocks, scenes, existingCharacters).accepted
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  const scenePool = Array.isArray(scenes) && scenes.length > 0 ? scenes : buildStep3PseudoScenes(sourceBlocks)
+  const candidateMap = new Map()
+  const existingEntries = (Array.isArray(existingCharacters) ? existingCharacters : [])
+    .map((character) => ({
+      label: character?.name || '',
+      aliases: sanitizeAliasCandidates([character?.name, ...(Array.isArray(character?.roleAliases) ? character.roleAliases : [])], 6),
+    }))
+    .filter((entry) => entry.label)
+
+  const addMention = (label, blockId, alias = '', sample = '') => {
+    const key = normalizeNameToken(label)
+    if (!key) return
+    if (!candidateMap.has(key)) {
+      candidateMap.set(key, {
+        label: label.trim(),
+        aliasCandidates: [],
+        mentionBlockIds: [],
+        explicitWardrobeBlockIds: [],
+        sampleMentions: [],
+      })
+    }
+    const entry = candidateMap.get(key)
+    if (alias) entry.aliasCandidates.push(alias)
+    entry.mentionBlockIds.push(blockId)
+    if (sample) entry.sampleMentions.push(sample)
+    const blockText = typeof sourceBlocks[blockId] === 'string' ? sourceBlocks[blockId] : ''
+    if (STEP3_EXPLICIT_CLOTHING_RE.test(blockText)) {
+      entry.explicitWardrobeBlockIds.push(blockId)
+    }
+  }
+
+  sourceBlocks.forEach((blockText, blockId) => {
+    const text = typeof blockText === 'string' ? blockText : ''
+    existingEntries.forEach((entry) => {
+      const matchedAlias = entry.aliases.find((alias) => alias && text.includes(alias))
+      if (matchedAlias) addMention(entry.label, blockId, matchedAlias, text.slice(0, 120))
+    })
+
+    const hangulMatches = text.match(/[가-힣]{2,5}/g) || []
+    hangulMatches.forEach((token) => {
+      if (STEP3_ALIAS_STOPWORDS.has(normalizeNameToken(token))) return
+      addMention(token, blockId, token, text.slice(0, 120))
+    })
+
+    STEP3_RECURRING_ROLE_LABELS.forEach((token) => {
+      if (!text.includes(token)) return
+      addMention(token, blockId, token, text.slice(0, 120))
+    })
+
+    const latinMatches = text.match(/\b[A-Z][a-z]{1,20}\b/g) || []
+    latinMatches.forEach((token) => {
+      if (STEP3_ALIAS_STOPWORDS.has(normalizeNameToken(token))) return
+      addMention(token, blockId, token, text.slice(0, 120))
+    })
+  })
+
+  return [...candidateMap.values()]
+    .map((entry) => {
+      const mentionBlockIds = compactBlockIds(entry.mentionBlockIds, 8)
+      return {
+        label: entry.label,
+        aliasCandidates: sanitizeAliasCandidates(entry.aliasCandidates, 4),
+        mentionBlockIds,
+        explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
+        mentionCount: mentionBlockIds.length,
+        firstAppearanceBlockId: mentionBlockIds[0] ?? -1,
+        lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
+        sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
+        sampleMentions: capArray(entry.sampleMentions, 2),
+      }
+    })
+    .filter((entry) => entry.label && entry.mentionCount > 0)
+    .sort((left, right) => right.mentionCount - left.mentionCount)
+    .slice(0, 24)
+}
+
+export function buildLocalWorldEvidenceCandidates(blocks = [], scenes = [], existingCharacters = []) {
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  const scenePool = Array.isArray(scenes) && scenes.length > 0 ? scenes : buildStep3PseudoScenes(sourceBlocks)
+  const characterNames = (Array.isArray(existingCharacters) ? existingCharacters : [])
+    .map((character) => character?.name)
+    .filter(Boolean)
+  const places = new Map()
+  const props = new Map()
+
+  const addPlace = (key, name, description, blockId) => {
+    if (!key || !name) return
+    if (!places.has(key)) {
+      places.set(key, {
+        name,
+        description_en: description,
+        sceneIds: [],
+        referencedCharacterIds: [],
+        referencedPropIds: [],
+        evidenceBlockIds: [],
+      })
+    }
+    const entry = places.get(key)
+    entry.evidenceBlockIds.push(blockId)
+    entry.sceneIds.push(...extractSceneRefsForBlocks([blockId], scenePool))
+  }
+
+  const addProp = (key, name, description, blockId) => {
+    if (!key || !name) return
+    if (!props.has(key)) {
+      props.set(key, {
+        prop_id: key,
+        name,
+        description_en: description,
+        asset_type: /boat/i.test(name) || /배/.test(name) ? 'vehicle' : 'prop',
+        visual_content: '',
+        sceneIds: [],
+        referencedCharacterIds: [],
+        ownerName: '',
+        evidenceBlockIds: [],
+      })
+    }
+    const entry = props.get(key)
+    entry.evidenceBlockIds.push(blockId)
+    entry.sceneIds.push(...extractSceneRefsForBlocks([blockId], scenePool))
+  }
+
+  sourceBlocks.forEach((blockText, blockId) => {
+    const text = typeof blockText === 'string' ? blockText : ''
+    STEP3_LOCATION_CANDIDATE_PATTERNS.forEach((pattern) => {
+      if (!pattern.match.test(text)) return
+      addPlace(pattern.key, pattern.name, pattern.description, blockId)
+    })
+    if (/편지|letter/i.test(text)) addProp('prop_letter', 'Letter', 'A letter that appears in the scene.', blockId)
+    if (/사진|photo/i.test(text)) addProp('prop_photo', 'Photo', 'A small printed photograph handled in the scene.', blockId)
+    if (/자전거|bicycle|bike/i.test(text)) addProp('prop_bicycle', 'Bicycle', 'A bicycle used for movement in the scene.', blockId)
+    if (/수국|hydrangea/i.test(text)) addProp('prop_hydrangea', 'Hydrangea Bouquet', 'A bouquet of blue hydrangea flowers.', blockId)
+    if (/작은 배|배 한 척|boat/i.test(text)) addProp('prop_boat', 'Small Boat', 'A small boat near the dock.', blockId)
+  })
+
+  const referencedCharacterIds = capArray(characterNames, 6)
+  return {
+    places: [...places.values()].map((place) => ({
+      ...place,
+      sceneIds: compactSceneIds(place.sceneIds, 6),
+      referencedCharacterIds,
+      referencedPropIds: [],
+    })),
+    props: [...props.values()].map((prop) => ({
+      ...prop,
+      sceneIds: compactSceneIds(prop.sceneIds, 6),
+      referencedCharacterIds,
+    })),
+  }
+}
+
+function mergeWorldEvidenceOutputs(primary = {}, fallback = {}) {
+  const mergeByName = (items = [], fallbackItems = [], keyField = 'name') => {
+    const merged = new Map()
+    ;[...(Array.isArray(items) ? items : []), ...(Array.isArray(fallbackItems) ? fallbackItems : [])].forEach((item) => {
+      const key = normalizeNameToken(item?.[keyField] || item?.prop_id || '')
+      if (!key) return
+      if (!merged.has(key)) {
+        merged.set(key, { ...item })
+        return
+      }
+      const existing = merged.get(key)
+      merged.set(key, {
+        ...existing,
+        ...item,
+        sceneIds: compactSceneIds([...(existing.sceneIds || []), ...(item.sceneIds || [])], 6),
+        referencedCharacterIds: capArray([...(existing.referencedCharacterIds || []), ...(item.referencedCharacterIds || [])], 6),
+        referencedPropIds: capArray([...(existing.referencedPropIds || []), ...(item.referencedPropIds || [])], 8),
+      })
+    })
+    return [...merged.values()]
+  }
+
+  return {
+    places: mergeByName(primary?.places, fallback?.places, 'name'),
+    props: mergeByName(primary?.props, fallback?.props, 'name'),
+  }
+}
+
+export function buildStep3RecallSanityErrorMessage({
+  script = '',
+  blocks = [],
+  localIndexCandidates = [],
+  finalCharacters = [],
+  finalLocations = [],
+  pipelineState = {},
+} = {}) {
+  const hasNonEmptyScript = typeof script === 'string' && script.trim().length > 0
+  if (!hasNonEmptyScript) return ''
+  const pseudoSceneCount = buildStep3PseudoScenes(blocks).length
+  const missingRecurringRole = (Array.isArray(localIndexCandidates) ? localIndexCandidates : [])
+    .filter((entry) => hasPromotableRecurringRoleCue(entry))
+    .filter((entry) => !(Array.isArray(finalCharacters) ? finalCharacters : []).some((character) => normalizeNameToken(character?.name) === normalizeNameToken(entry?.label)))
+  const reasons = []
+  if (pseudoSceneCount >= 2 && (!Array.isArray(finalLocations) || finalLocations.length === 0)) {
+    reasons.push(`multi-scene script yielded 0 places across ${pseudoSceneCount} inferred scenes`)
+  }
+  if ((Array.isArray(finalCharacters) ? finalCharacters.length : 0) <= 1 && missingRecurringRole.length > 0) {
+    reasons.push(`recurring secondary cues were dropped: ${missingRecurringRole.map((entry) => entry.label).join(', ')}`)
+  }
+  if (reasons.length === 0) return ''
+  const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
+  const failed = diagnostics.filter((entry) => entry.status === 'failed')
+  return [
+    'Step3 recall sanity gate blocked a sparse success state.',
+    ...reasons.map((reason) => `${reason}.`),
+    failed.length > 0 ? `Failed passes: ${failed.map((entry) => `${entry.passId}:${entry.finishReason || entry.status}`).join(', ')}.` : '',
+  ].filter(Boolean).join(' ')
+}
+
+function buildStep3PrecisionSanityErrorMessage({
+  finalCharacters = [],
+  finalLocations = [],
+  finalProps = [],
+  pipelineState = {},
+} = {}) {
+  const duplicateCharacterNames = []
+  const seenCharacterNames = new Set()
+  ;(Array.isArray(finalCharacters) ? finalCharacters : []).forEach((character) => {
+    const key = normalizeCharacterCandidateKey(character?.name)
+    if (!key) return
+    if (seenCharacterNames.has(key)) duplicateCharacterNames.push(character.name)
+    else seenCharacterNames.add(key)
+  })
+  const leakedNonEntityCharacters = (Array.isArray(finalCharacters) ? finalCharacters : [])
+    .map((character) => normalizeCandidateSurface(character?.name || ''))
+    .filter(Boolean)
+    .filter((name) => classifyCharacterCandidateLabel(name, new Map()).entityType !== 'character')
+  const locationKeys = new Set((Array.isArray(finalLocations) ? finalLocations : []).map((location) => normalizeNameToken(location?.name)).filter(Boolean))
+  const propKeys = new Set((Array.isArray(finalProps) ? finalProps : []).map((prop) => normalizeNameToken(prop?.name)).filter(Boolean))
+  const crossTypeConfusion = (Array.isArray(finalCharacters) ? finalCharacters : [])
+    .map((character) => normalizeCandidateSurface(character?.name || ''))
+    .filter(Boolean)
+    .filter((name) => {
+      const key = normalizeNameToken(name)
+      return locationKeys.has(key) || propKeys.has(key)
+    })
+
+  const diagnostics = pipelineState?.candidateDiagnostics?.characterIndex || {}
+  const rejectedNonEntityCount = (Array.isArray(diagnostics?.rejected) ? diagnostics.rejected : [])
+    .filter((entry) => entry?.entityType === 'reject' || entry?.entityType === 'place' || entry?.entityType === 'prop')
+    .length
+  const reasons = []
+  if (duplicateCharacterNames.length > 0) {
+    reasons.push(`duplicate canonical character candidates remained in final output: ${duplicateCharacterNames.join(', ')}`)
+  }
+  if (leakedNonEntityCharacters.length > 0) {
+    reasons.push(`non-entity character leakage detected: ${leakedNonEntityCharacters.join(', ')}`)
+  }
+  if (crossTypeConfusion.length > 0) {
+    reasons.push(`character/place/prop confusion detected for: ${crossTypeConfusion.join(', ')}`)
+  }
+  if (rejectedNonEntityCount > 0 && (duplicateCharacterNames.length > 0 || leakedNonEntityCharacters.length > 0)) {
+    reasons.push(`local candidate diagnostics rejected ${rejectedNonEntityCount} non-character candidates before merge`)
+  }
+  if (reasons.length === 0) return ''
+  return [
+    'Step3 precision sanity gate blocked a noisy success state.',
+    ...reasons.map((reason) => `${reason}.`),
+  ].join(' ')
+}
+
+function pickSpacedIds(values = [], count = 2) {
+  const ids = compactBlockIds(values, 32)
+  if (ids.length <= count) return ids
+  if (count <= 1) return [ids[0]]
+  const picks = []
+  for (let index = 0; index < count; index += 1) {
+    const sourceIndex = Math.round((index * (ids.length - 1)) / (count - 1))
+    picks.push(ids[sourceIndex])
+  }
+  return compactBlockIds(picks, count)
+}
+
+function determineCharacterTier(indexEntry = {}, existingCharacters = []) {
+  const nameKey = normalizeNameToken(indexEntry?.name)
+  const prior = (Array.isArray(existingCharacters) ? existingCharacters : []).find((character) => {
+    const aliases = [character?.name, ...(Array.isArray(character?.roleAliases) ? character.roleAliases : [])]
+      .map(normalizeNameToken)
+      .filter(Boolean)
+    return aliases.includes(nameKey)
+  })
+  if (prior?.recurringMainAuthorityState?.recurringMain) return 'tier1'
+  const mentionCount = Number(indexEntry?.mentionCount) || 0
+  if (mentionCount >= 4) return 'tier1'
+  if (mentionCount >= 2) return 'tier2'
+  return 'tier3'
+}
+
+function selectCharacterEvidenceSubsetBlocks(blocks = [], indexEntry = {}, tier = 'tier1') {
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  const mentionIds = compactBlockIds(indexEntry?.mentionBlockIds, 24)
+  const explicitWardrobeIds = compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 12)
+  const firstAppearanceBlockId = Number.isInteger(indexEntry?.firstAppearanceBlockId) ? indexEntry.firstAppearanceBlockId : null
+  const latestMentionBlockId = mentionIds.length > 0 ? mentionIds[mentionIds.length - 1] : null
+  const recurringAnchorIds = pickSpacedIds(mentionIds, tier === 'tier1' ? 4 : tier === 'tier2' ? 3 : 2)
+  const explicitAnchorIds = [
+    explicitWardrobeIds[0] ?? null,
+    explicitWardrobeIds[explicitWardrobeIds.length - 1] ?? null,
+  ].filter(Number.isInteger)
+  const centerIds = compactBlockIds([
+    firstAppearanceBlockId,
+    latestMentionBlockId,
+    ...recurringAnchorIds,
+    ...explicitAnchorIds,
+  ], tier === 'tier1' ? 8 : tier === 'tier2' ? 6 : 5)
+
+  const neighborhoodRadius = tier === 'tier1' ? 1 : 0
+  const selectedIds = new Set()
+  centerIds.forEach((blockId) => {
+    for (let offset = -neighborhoodRadius; offset <= neighborhoodRadius; offset += 1) {
+      const candidate = blockId + offset
+      if (candidate >= 0 && candidate < sourceBlocks.length) {
+        selectedIds.add(candidate)
+      }
+    }
+  })
+  explicitWardrobeIds.forEach((blockId) => {
+    if (blockId >= 0 && blockId < sourceBlocks.length) selectedIds.add(blockId)
+  })
+  mentionIds.slice(0, tier === 'tier1' ? 2 : 1).forEach((blockId) => {
+    if (blockId >= 0 && blockId < sourceBlocks.length) selectedIds.add(blockId)
+  })
+
+  return [...selectedIds]
+    .sort((left, right) => left - right)
+    .map((blockId) => ({
+      index: blockId,
+      text: typeof sourceBlocks[blockId] === 'string' ? sourceBlocks[blockId] : '',
+    }))
+    .filter((block) => block.text)
+}
+
+function countDistinctivenessWeakReasons(character = {}) {
+  return asArray(character?.biometricReviewReasons).filter((reason) => STEP3_PRIOR_WEAK_REASONS.includes(reason)).length
+}
+
+function buildRecurringMainProposalEligibility(characters = []) {
+  return (Array.isArray(characters) ? characters : [])
+    .filter((character) => character?.recurringMainAuthorityState?.recurringMain)
+    .map((character) => {
+      const weakReasonCount = countDistinctivenessWeakReasons(character)
+      const sparseIdentity = Boolean(character?.recurringMainAuthorityState?.sparseIdentity)
+      const sparseStyling = Boolean(character?.recurringMainAuthorityState?.sparseStyling)
+      const eligible = weakReasonCount > 0 && (sparseIdentity || sparseStyling)
+      return {
+        name: character?.name,
+        eligible,
+        reason: eligible ? 'weak_generic_prior_recurring_main' : 'usable_prior_or_not_sparse',
+        score: (Number(character?.recurringMainAuthorityState?.sceneCount) || 0) * 10 + weakReasonCount * 3 + (sparseIdentity ? 2 : 0) + (sparseStyling ? 1 : 0),
+      }
+    })
+    .sort((left, right) => right.score - left.score)
+}
+
+async function runCachedStructuredPass({
+  pipelineState,
+  passId,
+  itemKey = STEP3_GLOBAL_PASS_ITEM,
+  cacheKey,
+  prompt,
+  apiKey,
+  schema,
+  maxOutputTokens,
+  temperature = 0.2,
+  thinkingBudget = null,
+  transform = (value) => value,
+  diagnosticMeta = {},
+}) {
+  const promptChars = typeof prompt === 'string' ? prompt.length : 0
+  const cached = readCachedPass(pipelineState, passId, itemKey, cacheKey)
+  if (cached) {
+    writePassResult(pipelineState, passId, itemKey, cacheKey, cached, {
+      status: 'cached',
+      finishReason: 'CACHE_HIT',
+      tokenBudget: maxOutputTokens,
+      truncated: false,
+      retryable: false,
+      promptChars,
+      ...diagnosticMeta,
+    })
+    return cached
+  }
+
+  try {
+    const parsed = await generateStructuredText({
+      prompt,
+      apiKey,
+      schema,
+      maxOutputTokens,
+      temperature,
+      thinkingBudget,
+    })
+    const payload = transform(parsed)
+    writePassResult(pipelineState, passId, itemKey, cacheKey, payload, {
+      status: 'completed',
+      finishReason: 'STOP',
+      tokenBudget: maxOutputTokens,
+      truncated: false,
+      retryable: false,
+      promptChars,
+      ...diagnosticMeta,
+    })
+    return payload
+  } catch (error) {
+    const truncated = /MAX_TOKENS/i.test(String(error?.message || ''))
+    const previewMatch = String(error?.message || '').match(/(?:응답 미리보기|response preview):\s*"([^"]*)"/i)
+    recordPassFailure(pipelineState, passId, itemKey, cacheKey, {
+      status: 'failed',
+      finishReason: truncated ? 'MAX_TOKENS' : 'ERROR',
+      tokenBudget: maxOutputTokens,
+      truncated,
+      retryable: true,
+      error: String(error?.message || error),
+      promptChars,
+      responseShapePreview: previewMatch?.[1] || '',
+      ...diagnosticMeta,
+    })
+    throw error
+  }
+}
+
+function summarizeStep3PassDiagnostics(pipelineState = {}) {
+  const diagnostics = pipelineState?.passDiagnostics && typeof pipelineState.passDiagnostics === 'object'
+    ? pipelineState.passDiagnostics
+    : {}
+  return Object.entries(diagnostics).flatMap(([passId, items]) =>
+    Object.values(items || {}).map((entry) => ({
+      passId,
+      status: entry?.status || 'unknown',
+      finishReason: entry?.finishReason || '',
+      truncated: Boolean(entry?.truncated),
+      itemKey: entry?.itemKey || '',
+      route: entry?.route || '',
+      characterName: entry?.characterName || '',
+      tokenBudget: entry?.tokenBudget ?? null,
+      promptChars: entry?.promptChars ?? null,
+      cache: entry?.status === 'cached' ? 'hit' : 'miss',
+      retryCount: entry?.retryCount ?? 0,
+      recoveryTargets: Array.isArray(entry?.recoveryTargets) ? entry.recoveryTargets : [],
+      responseShapePreview: entry?.responseShapePreview || '',
+    }))
+  )
+}
+
+function hasStep3SuccessfulOutput(payload, kind = 'character') {
+  if (kind === 'character') {
+    return Array.isArray(payload?.characters) && payload.characters.length > 0
+  }
+  return (
+    (Array.isArray(payload?.places) && payload.places.length > 0) ||
+    (Array.isArray(payload?.props) && payload.props.length > 0)
+  )
+}
+
+function buildStep3ZeroResultErrorMessage({ script = '', pipelineState = {}, evidenceParsed = {}, finalCharacters = [], finalLocations = [] } = {}) {
+  const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
+  const failed = diagnostics.filter((entry) => entry.status === 'failed')
+  const cached = diagnostics.filter((entry) => entry.status === 'cached')
+  const characterEvidenceCount = Array.isArray(evidenceParsed?.characters) ? evidenceParsed.characters.length : 0
+  const worldEvidenceCount = (Array.isArray(evidenceParsed?.places) ? evidenceParsed.places.length : 0) + (Array.isArray(evidenceParsed?.props) ? evidenceParsed.props.length : 0)
+  const hasNonEmptyScript = typeof script === 'string' && script.trim().length > 0
+  if (!hasNonEmptyScript) return ''
+  const fragments = [
+    `Step3 analysis returned 0 characters and 0 locations for a non-empty script.`,
+    `Pass 1A characters=${characterEvidenceCount}.`,
+    `Pass 1B world=${worldEvidenceCount}.`,
+    `Final assembly characters=${finalCharacters.length}, locations=${finalLocations.length}.`,
+  ]
+  if (failed.length > 0) {
+    fragments.push(`Failed passes: ${failed.map((entry) => `${entry.passId}:${entry.finishReason || entry.status}`).join(', ')}.`)
+  }
+  if (cached.length > 0) {
+    fragments.push(`Cached passes reused: ${cached.map((entry) => entry.passId).filter((value, index, array) => array.indexOf(value) === index).join(', ')}.`)
+  }
+  return fragments.join(' ')
+}
+
+function buildStep3NonBlockingWarningMessage(pipelineState = {}) {
+  const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
+  const degradedRecoveryEntries = diagnostics.filter((entry) =>
+    entry.passId === 'pass_2r_biometric_recovery' && entry.status === 'failed'
+  )
+  if (degradedRecoveryEntries.length === 0) return ''
+  const affectedCharacters = [...new Set(
+    degradedRecoveryEntries
+      .map((entry) => entry.characterName || '')
+      .filter(Boolean)
+  )]
+  const affectedLabel = affectedCharacters.length > 0
+    ? affectedCharacters.join(', ')
+    : '일부 캐릭터'
+  return `${affectedLabel}의 생김새 보강 패스가 생략되어 기본 분석 결과로 계속 진행했습니다.`
+}
+
+function buildStep3RunRecord({
+  runId = '',
+  scriptHash = '',
+  trigger = 'app_ui',
+  status = 'unknown',
+  startedAt = '',
+  completedAt = '',
+  errorMessage = '',
+  warningMessage = '',
+  recallSanityError = '',
+  precisionSanityError = '',
+  finalCharacterCount = 0,
+  finalLocationCount = 0,
+  finalPropCount = 0,
+  pipelineState = {},
+} = {}) {
+  const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
+  const blockingDiagnostics = diagnostics.filter((entry) => entry.passId !== 'pass_3_recurring_main_proposal')
+  const nonBlockingDiagnostics = diagnostics.filter((entry) => entry.passId === 'pass_3_recurring_main_proposal')
+  const optionalEnrichmentDiagnostics = blockingDiagnostics.filter((entry) => entry.passId === 'pass_2r_biometric_recovery')
+  const blockingDiagnosticsForCloseGate = blockingDiagnostics.filter((entry) => entry.passId !== 'pass_2r_biometric_recovery')
+  const maxTokensEntries = blockingDiagnosticsForCloseGate.filter((entry) => entry.finishReason === 'MAX_TOKENS')
+  const nonBlockingMaxTokensEntries = [...nonBlockingDiagnostics, ...optionalEnrichmentDiagnostics]
+    .filter((entry) => entry.finishReason === 'MAX_TOKENS')
+  const finishedAt = completedAt || new Date().toISOString()
+  const recallSanityGate = recallSanityError ? 'failed' : 'passed'
+  const precisionSanityGate = precisionSanityError ? 'failed' : 'passed'
+  return {
+    runId,
+    scriptHash,
+    trigger,
+    status,
+    startedAt,
+    completedAt: finishedAt,
+    finishedAt,
+    errorMessage,
+    warningMessage,
+    blockingReason: errorMessage || recallSanityError || precisionSanityError || '',
+    counts: {
+      characters: finalCharacterCount,
+      locations: finalLocationCount,
+      props: finalPropCount,
+    },
+    finalCharacterCount,
+    finalLocationCount,
+    finalPropCount,
+    recallSanityGate,
+    precisionSanityGate,
+    recallGate: recallSanityGate,
+    precisionGate: precisionSanityGate,
+    maxTokensFailures: maxTokensEntries.length,
+    nonBlockingMaxTokensFailures: nonBlockingMaxTokensEntries.length,
+    passDiagnosticsSummary: diagnostics.map((entry) => ({
+      passId: entry.passId,
+      status: entry.status,
+      finishReason: entry.finishReason,
+      itemKey: entry.itemKey,
+      route: entry.route,
+      characterName: entry.characterName,
+      tokenBudget: entry.tokenBudget,
+      promptChars: entry.promptChars,
+      retryCount: entry.retryCount,
+    })),
+    diagnostics,
+  }
+}
+
+function buildStep3VerificationSummary(runRecords = []) {
+  const runs = Array.isArray(runRecords) ? runRecords : []
+  const allSucceeded = runs.length === STEP3_VERIFICATION_RUN_COUNT && runs.every((record) => record?.status === 'success')
+  const anyMaxTokens = runs.some((record) => (record?.maxTokensFailures || 0) > 0)
+  const anySanityFailure = runs.some((record) =>
+    record?.recallSanityGate === 'failed' || record?.precisionSanityGate === 'failed'
+  )
+  const anyTimeout = runs.some((record) => record?.status === 'timeout' || record?.status === 'aborted')
+  let terminalStatus = 'indeterminate'
+  if (anyTimeout) {
+    terminalStatus = 'timeout'
+  } else if (allSucceeded && !anyMaxTokens && !anySanityFailure) {
+    terminalStatus = 'passed'
+  } else if (
+    runs.length >= STEP3_VERIFICATION_RUN_COUNT ||
+    runs.some((record) => record?.status && record.status !== 'success')
+  ) {
+    terminalStatus = 'failed'
+  }
+  return {
+    pass: terminalStatus === 'passed',
+    runCount: runs.length,
+    anyMaxTokens,
+    anySanityFailure,
+    anyTimeout,
+    terminalStatus,
+  }
+}
+
+function isVerificationHarnessRunningStatus(status = '') {
+  return typeof status === 'string' && (status === 'running' || status.startsWith('run_'))
+}
+
+function pickPreferredProjectedCharacter(left = {}, right = {}) {
+  const leftScore = [
+    left?.biometric_description_en,
+    left?.sheet_biometric_description_en,
+    left?.base_styling_core_en,
+    left?.sheet_base_styling_en,
+    left?.default_outfit_state_en,
+  ].filter((value) => typeof value === 'string' && value.trim()).join(' ').length
+  const rightScore = [
+    right?.biometric_description_en,
+    right?.sheet_biometric_description_en,
+    right?.base_styling_core_en,
+    right?.sheet_base_styling_en,
+    right?.default_outfit_state_en,
+  ].filter((value) => typeof value === 'string' && value.trim()).join(' ').length
+  return rightScore > leftScore ? right : left
+}
+
+function projectFinalCharacterRecordsForPrecision(characters = [], existingCharacters = [], pipelineState = null) {
+  const trustedAliasMap = buildExistingCharacterAliasMap(existingCharacters)
+  const acceptedMap = new Map()
+  const rejected = []
+  const duplicateMerges = []
+
+  ;(Array.isArray(characters) ? characters : []).forEach((character) => {
+    const rawName = character?.name || ''
+    const classification = classifyCharacterCandidateLabel(rawName, trustedAliasMap)
+    if (classification.entityType !== 'character') {
+      rejected.push({
+        name: rawName,
+        normalizedName: normalizeCandidateSurface(rawName),
+        rejectReason: classification.rejectReason || 'non_character_projection',
+      })
+      return
+    }
+    const canonicalName = classification.canonicalLabel || normalizeCandidateSurface(rawName)
+    const canonicalKey = normalizeCharacterCandidateKey(canonicalName)
+    if (!canonicalKey) {
+      rejected.push({
+        name: rawName,
+        normalizedName: canonicalName,
+        rejectReason: 'empty_projection_key',
+      })
+      return
+    }
+    const nextCharacter = {
+      ...character,
+      name: canonicalName,
+    }
+    if (!acceptedMap.has(canonicalKey)) {
+      acceptedMap.set(canonicalKey, nextCharacter)
+      return
+    }
+    const existing = acceptedMap.get(canonicalKey)
+    duplicateMerges.push({
+      canonicalName,
+      mergedNames: capArray([existing?.name, nextCharacter?.name], 4),
+      reason: 'final_projection_duplicate_character',
+    })
+    acceptedMap.set(canonicalKey, pickPreferredProjectedCharacter(existing, nextCharacter))
+  })
+
+  if (pipelineState && typeof pipelineState === 'object') {
+    pipelineState.candidateDiagnostics = {
+      ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+      finalCharacterProjection: {
+        rejected,
+        duplicateMerges,
+      },
+    }
+  }
+
+  return [...acceptedMap.values()]
 }
 
 function collectEvidenceBlockIds(characterEvidence) {
@@ -153,39 +1590,42 @@ function resolveCharacterPrior(characterEvidence, existingCharacters = [], scene
   return (existingCharacters || []).find((character) => normalizeNameToken(character?.name) === top) || null
 }
 
-function buildPriorAuthoritySummary(character = null) {
+function buildPriorAuthoritySummary(character = null, options = {}) {
   if (!character || typeof character !== 'object') return ''
+  const compact = Boolean(options?.compact)
   const lines = []
   if (character.name) lines.push(`- Character name: ${character.name}`)
   if (character.biometric_description_en) {
-    lines.push(`- Prior biometric authority: ${character.biometric_description_en}`)
+    lines.push(`- Prior biometric authority: ${truncatePromptText(character.biometric_description_en, compact ? 220 : 480)}`)
   }
   if (character.base_styling_core_en || character.styling_description_en) {
-    lines.push(`- Prior base: ${character.base_styling_core_en || character.styling_description_en}`)
+    lines.push(`- Prior base: ${truncatePromptText(character.base_styling_core_en || character.styling_description_en, compact ? 220 : 420)}`)
   }
   if (character.default_outfit_state_en) {
-    lines.push(`- Prior default outfit: ${character.default_outfit_state_en}`)
+    lines.push(`- Prior default outfit: ${truncatePromptText(character.default_outfit_state_en, compact ? 180 : 320)}`)
   }
   const removable = Array.isArray(character.removable_layers)
     ? character.removable_layers.map((layer) => layer?.description_en).filter(Boolean)
     : []
   if (removable.length > 0) {
-    lines.push(`- Prior removable layers: ${removable.join('; ')}`)
+    lines.push(`- Prior removable layers: ${removable.slice(0, compact ? 2 : 4).map((value) => truncatePromptText(value, compact ? 120 : 220)).join('; ')}`)
   }
   const variants = Array.isArray(character.generated_variants)
     ? character.generated_variants.map((variant) => variant?.variant_name || variant?.description_en).filter(Boolean)
     : []
   if (variants.length > 0) {
-    lines.push(`- Prior activation-ready variants: ${variants.join('; ')}`)
+    lines.push(`- Prior activation-ready variants: ${variants.slice(0, compact ? 2 : 4).map((value) => truncatePromptText(value, compact ? 120 : 220)).join('; ')}`)
   }
   return lines.join('\n')
 }
 
-function buildPeerIdentitySummary(currentEvidence, allEvidence = [], existingCharacters = [], scenes = []) {
+function buildPeerIdentitySummary(currentEvidence, allEvidence = [], existingCharacters = [], scenes = [], options = {}) {
   const currentName = normalizeNameToken(currentEvidence?.name)
+  const maxPeers = Number.isInteger(options?.maxPeers) ? options.maxPeers : 4
+  const compact = Boolean(options?.compact)
   const peers = (allEvidence || [])
     .filter((character) => normalizeNameToken(character?.name) && normalizeNameToken(character?.name) !== currentName)
-    .slice(0, 4)
+    .slice(0, maxPeers)
   const lines = peers.map((peer) => {
     const prior = resolveCharacterPrior(peer, existingCharacters, scenes)
     const slotParts = [
@@ -197,11 +1637,11 @@ function buildPeerIdentitySummary(currentEvidence, allEvidence = [], existingCha
       peer?.ageBandHintEn ? `age=${peer.ageBandHintEn}` : '',
     ].filter(Boolean)
     const priorParts = [
-      prior?.biometric_description_en ? `prior biometric=${prior.biometric_description_en}` : '',
-      (prior?.base_styling_core_en || prior?.styling_description_en) ? `prior base=${prior?.base_styling_core_en || prior?.styling_description_en}` : '',
+      prior?.biometric_description_en ? `prior biometric=${truncatePromptText(prior.biometric_description_en, compact ? 120 : 220)}` : '',
+      (prior?.base_styling_core_en || prior?.styling_description_en) ? `prior base=${truncatePromptText(prior?.base_styling_core_en || prior?.styling_description_en, compact ? 120 : 220)}` : '',
     ].filter(Boolean)
     const joined = [...slotParts, ...priorParts].join(' | ')
-    return joined ? `- ${peer.name}: ${joined}` : ''
+    return joined ? `- ${peer.name}: ${truncatePromptText(joined, compact ? 220 : 420)}` : ''
   }).filter(Boolean)
   return lines.join('\n')
 }
@@ -227,6 +1667,104 @@ function needsBiometricRecovery(text) {
     return true
   }
   return false
+}
+
+function collectBiometricRecoveryTargets(text) {
+  const source = typeof text === 'string' ? text.trim() : ''
+  const coverage = hasBiometricSlotCoverage(source)
+  const targets = new Set()
+  if (!source || !coverage.face || /soft,\s*rounded face/i.test(source)) targets.add('faceStructureHintEn')
+  if (!source || !coverage.eyes) targets.add('eyeConstructionHintEn')
+  if (!source || !coverage.brow) targets.add('browHintEn')
+  if (!source || !coverage.noseMouth) targets.add('noseMouthHintEn')
+  if (!source || !coverage.body || /light and compact build|delicate build/i.test(source)) targets.add('bodyFrameHintEn')
+  if (!source || !coverage.age || /young adult young adult|child;|; child/i.test(source)) targets.add('ageBandHintEn')
+  return [...targets]
+}
+
+const BIOMETRIC_RECOVERY_SLOT_GROUPS = [
+  ['faceStructureHintEn'],
+  ['eyeConstructionHintEn', 'browHintEn'],
+  ['noseMouthHintEn'],
+  ['bodyFrameHintEn', 'ageBandHintEn'],
+]
+
+function buildBiometricRecoveryGroups(targetSlots = []) {
+  const requested = new Set((Array.isArray(targetSlots) ? targetSlots : []).filter(Boolean))
+  if (requested.size === 0) return []
+  const groups = BIOMETRIC_RECOVERY_SLOT_GROUPS
+    .map((group) => group.filter((slot) => requested.has(slot)))
+    .filter((group) => group.length > 0)
+  const covered = new Set(groups.flat())
+  ;[...requested].forEach((slot) => {
+    if (!covered.has(slot)) groups.push([slot])
+  })
+  return groups
+}
+
+function buildEmptyBiometricRecoverySlots() {
+  return {
+    faceStructureHintEn: '',
+    eyeConstructionHintEn: '',
+    browHintEn: '',
+    noseMouthHintEn: '',
+    bodyFrameHintEn: '',
+    ageBandHintEn: '',
+    skinToneHintEn: '',
+    distinctiveMarkers: [],
+  }
+}
+
+function mergeBiometricRecoverySlotPayload(base = {}, patch = {}) {
+  return {
+    ...base,
+    faceStructureHintEn: patch?.faceStructureHintEn || base?.faceStructureHintEn || '',
+    eyeConstructionHintEn: patch?.eyeConstructionHintEn || base?.eyeConstructionHintEn || '',
+    browHintEn: patch?.browHintEn || base?.browHintEn || '',
+    noseMouthHintEn: patch?.noseMouthHintEn || base?.noseMouthHintEn || '',
+    bodyFrameHintEn: patch?.bodyFrameHintEn || base?.bodyFrameHintEn || '',
+    ageBandHintEn: patch?.ageBandHintEn || base?.ageBandHintEn || '',
+    skinToneHintEn: patch?.skinToneHintEn || base?.skinToneHintEn || '',
+    distinctiveMarkers: Array.isArray(patch?.distinctiveMarkers) && patch.distinctiveMarkers.length > 0
+      ? patch.distinctiveMarkers
+      : (Array.isArray(base?.distinctiveMarkers) ? base.distinctiveMarkers : []),
+  }
+}
+
+function isStep3MaxTokensError(error) {
+  return /MAX_TOKENS/i.test(String(error?.message || ''))
+}
+
+function shouldRunBiometricRecovery({
+  characterEvidence = {},
+  priorCharacter = null,
+  biometric = '',
+  recoveryTargetSlots = [],
+  synthesizedBaseStyling = '',
+}) {
+  if (!Array.isArray(recoveryTargetSlots) || recoveryTargetSlots.length === 0) return false
+  const isPrincipalRecurring = characterEvidence?.analysisTier === 'tier1'
+    || Boolean(priorCharacter?.recurringMainAuthorityState?.recurringMain)
+  if (!isPrincipalRecurring) return false
+  const evidenceStrength = identityEvidenceStrength(characterEvidence)
+  const hasPriorAnchor = Boolean(
+    (priorCharacter?.biometric_description_en || '').trim()
+    || (priorCharacter?.sheet_biometric_description_en || '').trim()
+  )
+  const coverageCount = Object.values(hasBiometricSlotCoverage(biometric)).filter(Boolean).length
+  const baseFloorText = String(
+    synthesizedBaseStyling
+    || priorCharacter?.base_styling_core_en
+    || priorCharacter?.sheet_base_styling_en
+    || priorCharacter?.styling_description_en
+    || ''
+  ).trim()
+  const hasUsefulBaseFloor = baseFloorText.length >= 40
+  if (!hasPriorAnchor && evidenceStrength === 0) return false
+  if (coverageCount >= 5 && recoveryTargetSlots.length <= 1) return false
+  if (coverageCount >= 4 && hasUsefulBaseFloor && recoveryTargetSlots.length <= 2) return false
+  if (coverageCount >= 3 && !hasPriorAnchor && evidenceStrength < 2 && recoveryTargetSlots.length <= 2) return false
+  return true
 }
 
 function extractBiometricSignature(text) {
@@ -259,7 +1797,11 @@ function identityEvidenceStrength(characterEvidence = {}) {
   ].reduce((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0)
 }
 
-function buildCharacterContextFromEvidence(script, blocks, characterEvidence) {
+function buildCharacterContextFromEvidence(script, blocks, characterEvidence, options = {}) {
+  const maxEvidenceBlocks = Number.isInteger(options?.maxEvidenceBlocks) ? options.maxEvidenceBlocks : 8
+  const windowRadius = Number.isInteger(options?.windowRadius) ? options.windowRadius : 1
+  const includeGlobalFallback = options?.includeGlobalFallback ?? true
+  const fallbackChars = Number.isInteger(options?.fallbackChars) ? options.fallbackChars : 900
   const ownedIdentityBlockIds = Array.isArray(characterEvidence?.ownedIdentityBlockIds) && characterEvidence.ownedIdentityBlockIds.length > 0
     ? characterEvidence.ownedIdentityBlockIds
     : [
@@ -286,11 +1828,11 @@ function buildCharacterContextFromEvidence(script, blocks, characterEvidence) {
     ])),
   ]
     .filter(Number.isInteger)
-  const uniqueBlockIds = [...new Set(evidenceBlockIds)].sort((a, b) => a - b)
-  if (uniqueBlockIds.length === 0) return buildCharacterContext(script, characterEvidence?.name || '')
+  const uniqueBlockIds = [...new Set(evidenceBlockIds)].sort((a, b) => a - b).slice(0, maxEvidenceBlocks)
+  if (uniqueBlockIds.length === 0) return includeGlobalFallback ? truncatePromptText(buildCharacterContext(script, characterEvidence?.name || ''), fallbackChars) : ''
   const windowed = new Set()
   uniqueBlockIds.forEach((blockId) => {
-    for (let index = Math.max(0, blockId - 1); index <= Math.min(blocks.length - 1, blockId + 1); index += 1) {
+    for (let index = Math.max(0, blockId - windowRadius); index <= Math.min(blocks.length - 1, blockId + windowRadius); index += 1) {
       windowed.add(index)
     }
   })
@@ -301,13 +1843,164 @@ function buildCharacterContextFromEvidence(script, blocks, characterEvidence) {
   const ambiguousBlockIds = Array.isArray(characterEvidence?.ambiguousIdentityBlockIds)
     ? [...new Set(characterEvidence.ambiguousIdentityBlockIds.filter(Number.isInteger))].sort((a, b) => a - b)
     : []
-  const fallback = buildCharacterContext(script, characterEvidence?.name || '')
+  const fallback = truncatePromptText(buildCharacterContext(script, characterEvidence?.name || ''), fallbackChars)
   return [
     clusterHints.length > 0 ? `[character_coreference_cluster]\n${clusterHints.join(', ')}` : '',
     ownedContext ? `[owned_character_context]\n${ownedContext}` : '',
     ambiguousBlockIds.length > 0 ? `[ambiguous_blocks_excluded_from_identity]\n${ambiguousBlockIds.join(', ')}` : '',
-    `[global_fallback_context]\n${fallback}`,
+    includeGlobalFallback && fallback ? `[global_fallback_context]\n${fallback}` : '',
   ].filter(Boolean).join('\n\n').trim()
+}
+
+async function runBiometricRecoveryWithRetry({
+  pipelineState,
+  characterKey,
+  characterName,
+  routeBase,
+  scriptHash,
+  settingsHash,
+  priorAuthorityHash,
+  evidence,
+  targetSlots,
+  scriptContext,
+  evidenceSummary,
+  customStyleDescription,
+  backgrounds,
+  priorAuthoritySummary,
+  peerIdentitySummary,
+  apiKey,
+  promptBuilder,
+}) {
+  const groups = buildBiometricRecoveryGroups(targetSlots)
+  if (groups.length === 0) return buildEmptyBiometricRecoverySlots()
+
+  const runGroup = async ({
+    slots,
+    route,
+    context,
+    summary,
+    priorSummary,
+    peerSummary,
+    retryMode = 'primary',
+  }) => {
+    try {
+      return await runCachedStructuredPass({
+        pipelineState,
+        passId: 'pass_2r_biometric_recovery',
+        itemKey: `${characterKey}:${route}:${slots.join('+')}`,
+        cacheKey: buildPassCacheKey({
+          passId: 'pass_2r_biometric_recovery',
+          scriptHash,
+          settingsHash,
+          extraHash: simpleHash({
+            version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+            character: characterKey,
+            route,
+            retryMode,
+            evidence,
+            priorAuthorityHash,
+            targetSlots: slots,
+            context,
+            summary,
+            priorSummary,
+            peerSummary,
+          }),
+        }),
+        prompt: promptBuilder({
+          scriptContext: context,
+          evidenceSummary: summary,
+          priorAuthoritySummary: priorSummary,
+          peerIdentitySummary: peerSummary,
+          targetSlots: slots,
+        }),
+        apiKey,
+        schema: buildBiometricRecoverySchema(slots),
+        maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+        transform: (parsed) => parsed,
+        diagnosticMeta: {
+          route,
+          characterName,
+          retryCount: retryMode === 'primary' ? 0 : retryMode === 'split' ? 1 : 2,
+          recoveryTargets: slots,
+        },
+      })
+    } catch (error) {
+      if (!isStep3MaxTokensError(error)) throw error
+      if (slots.length > 1) {
+        let merged = buildEmptyBiometricRecoverySlots()
+        for (const singleSlot of slots.map((slot) => [slot])) {
+          const recovered = await runGroup({
+            slots: singleSlot,
+            route: `${route}_split`,
+            context,
+            summary,
+            priorSummary,
+            peerSummary,
+            retryMode: 'split',
+          })
+          merged = mergeBiometricRecoverySlotPayload(merged, recovered)
+        }
+        return merged
+      }
+
+      const minimalContext = truncatePromptText(context, 320)
+      const minimalSummary = truncatePromptText(summary, 220)
+      const minimalPriorSummary = truncatePromptText(priorSummary, 160)
+      return runCachedStructuredPass({
+        pipelineState,
+        passId: 'pass_2r_biometric_recovery',
+        itemKey: `${characterKey}:${route}:minimal:${slots.join('+')}`,
+        cacheKey: buildPassCacheKey({
+          passId: 'pass_2r_biometric_recovery',
+          scriptHash,
+          settingsHash,
+          extraHash: simpleHash({
+            version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+            character: characterKey,
+            route,
+            retryMode: 'minimal',
+            evidence,
+            priorAuthorityHash,
+            targetSlots: slots,
+            context: minimalContext,
+            summary: minimalSummary,
+            priorSummary: minimalPriorSummary,
+          }),
+        }),
+        prompt: promptBuilder({
+          scriptContext: minimalContext,
+          evidenceSummary: minimalSummary,
+          priorAuthoritySummary: minimalPriorSummary,
+          peerIdentitySummary: '',
+          targetSlots: slots,
+        }),
+        apiKey,
+        schema: buildBiometricRecoverySchema(slots),
+        maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+        transform: (parsed) => parsed,
+        diagnosticMeta: {
+          route: `${route}_minimal`,
+          characterName,
+          retryCount: 2,
+          recoveryTargets: slots,
+        },
+      })
+    }
+  }
+
+  let merged = buildEmptyBiometricRecoverySlots()
+  for (const group of groups) {
+    const recovered = await runGroup({
+      slots: group,
+      route: routeBase,
+      context: scriptContext,
+      summary: evidenceSummary,
+      priorSummary: priorAuthoritySummary,
+      peerSummary: peerIdentitySummary,
+    })
+    merged = mergeBiometricRecoverySlotPayload(merged, recovered)
+  }
+  return merged
 }
 
 function buildEmptyActivationEvidence() {
@@ -1567,57 +3260,312 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     (data.characters?.length > 0 || data.locations?.length > 0) ? 'done' : 'idle'
   )
   const [analysisError, setAnalysisError] = useState(null)
+  const [analysisWarning, setAnalysisWarning] = useState(null)
+  const [verificationStatus, setVerificationStatus] = useState('idle')
+  const [verificationRuns, setVerificationRuns] = useState([])
   const [splitError,    setSplitError]    = useState(null)
   const [showAddChar, setShowAddChar] = useState(false)
   const [showAddLoc,  setShowAddLoc]  = useState(false)
+  const verificationSessionRef = useRef(null)
+  const verificationInFlightRef = useRef(false)
+  const verificationPendingQueueRef = useRef([])
+  const runAnalysisInFlightRef = useRef(null)
 
   const characters = data.characters || []
   const locations  = data.locations  || []
+  const step3RunRecords = Array.isArray(data.step3AnalysisState?.runRecords) ? data.step3AnalysisState.runRecords : []
+  const latestStep3RunRecord = step3RunRecords[step3RunRecords.length - 1] || null
+  const verificationSummary = buildStep3VerificationSummary(verificationRuns)
+  const verificationInProgress = isVerificationHarnessRunningStatus(verificationStatus)
 
   // 1차 분석 — AI로 인물·장소 추출
-  const runAnalysis = useCallback(async () => {
-    if (!apiKey) { setAnalysisError('API 키를 먼저 설정해주세요 (우상단 버튼)'); return }
-    setStatus('analyzing')
-    setAnalysisError(null)
-    try {
+  const runAnalysis = useCallback(async (options = {}) => {
+    if (runAnalysisInFlightRef.current) {
+      return runAnalysisInFlightRef.current
+    }
+
+    const executionPromise = (async () => {
+      if (!apiKey) { setAnalysisError('API 키를 먼저 설정해주세요 (우상단 버튼)'); return }
+      setStatus('analyzing')
+      setAnalysisError(null)
+      setAnalysisWarning(null)
+      const pipelineState = cloneStep3AnalysisState(data.step3AnalysisState)
+      pipelineState.passDiagnostics = {}
+      const runStartedAt = new Date().toISOString()
+      const runId = `step3_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      let scriptHash = ''
+      let recallSanityError = ''
+      let precisionSanityError = ''
+      let finalCharacterCount = 0
+      let finalLocationCount = 0
+      let finalPropCount = 0
+      try {
       const script = data.script || ''
       const blocks = chunkScript(script)
-      const evidencePrompt = buildStep3EvidencePrompt(blocks, data.customStyleDescription || '')
-      const evidenceParsed = await generateStructuredText({
-        prompt: evidencePrompt,
-        apiKey,
-        schema: STEP3_EVIDENCE_ANALYSIS_SCHEMA,
-        maxOutputTokens: 8192,
-        temperature: 0.2,
+      const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, data.scenes || [], data.characters || [])
+      const localIndexCandidates = localCharacterCandidateBundle.accepted
+      const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, data.scenes || [], data.characters || [])
+      scriptHash = simpleHash(script)
+      const settingsHash = simpleHash({
+        customStyleDescription: data.customStyleDescription || '',
+        backgrounds: (data.backgrounds || []).map((background) => ({
+          id: background?.id || '',
+          name: background?.name || '',
+          prompt: background?.prompt || '',
+        })),
+        localIndexCandidates,
+        localWorldCandidates,
       })
+      pipelineState.cacheMetadata = {
+        scriptHash,
+        settingsHash,
+        pipelineVersion: STEP3_PIPELINE_VERSION,
+        updatedAt: new Date().toISOString(),
+      }
+      pipelineState.candidateDiagnostics = {
+        ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+        characterIndex: {
+          accepted: localCharacterCandidateBundle.accepted,
+          rejected: localCharacterCandidateBundle.rejected,
+          duplicateMerges: localCharacterCandidateBundle.duplicateMerges,
+        },
+      }
+      let characterIndexOutput
+      try {
+        characterIndexOutput = await runCachedStructuredPass({
+          pipelineState,
+          passId: 'pass_0_character_index',
+          cacheKey: buildPassCacheKey({
+            passId: 'pass_0_character_index',
+            scriptHash,
+            settingsHash,
+            extraHash: STEP3_PASS_VERSIONS.pass_0_character_index,
+          }),
+          prompt: buildStep3CharacterIndexPrompt(localIndexCandidates, data.customStyleDescription || ''),
+          apiKey,
+          schema: STEP3_CHARACTER_INDEX_SCHEMA,
+          maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_0_character_index,
+          transform: compactCharacterIndexPayload,
+        })
+      } catch {
+        characterIndexOutput = compactCharacterIndexPayload({
+          characters: localIndexCandidates.map((candidate) => ({
+            name: candidate.label,
+            aliasCandidates: candidate.aliasCandidates,
+            firstAppearanceBlockId: candidate.firstAppearanceBlockId,
+            lastAppearanceBlockId: candidate.lastAppearanceBlockId,
+            sceneIds: candidate.sceneIds,
+            mentionBlockIds: candidate.mentionBlockIds,
+            explicitWardrobeBlockIds: candidate.explicitWardrobeBlockIds,
+            mentionCount: candidate.mentionCount,
+          })),
+        })
+      }
+      let worldEvidenceOutput
+      try {
+        worldEvidenceOutput = await runCachedStructuredPass({
+          pipelineState,
+          passId: 'pass_1b_world_evidence',
+          cacheKey: buildPassCacheKey({
+            passId: 'pass_1b_world_evidence',
+            scriptHash,
+            settingsHash,
+            extraHash: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
+          }),
+          prompt: buildStep3WorldEvidencePrompt(localWorldCandidates, data.customStyleDescription || ''),
+          apiKey,
+          schema: STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
+          maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
+          transform: compactWorldEvidencePayload,
+        })
+      } catch {
+        worldEvidenceOutput = mergeWorldEvidenceOutputs(
+          buildWorldEvidenceFromExistingState(data),
+          buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+        )
+      }
+      const existingAliasMap = buildExistingCharacterAliasMap(data.characters || [])
+      const localIndexByName = new Map(
+        localIndexCandidates.map((entry) => [normalizeCharacterCandidateKey(entry?.label), entry])
+      )
+      const llmCharacterIndexEntries = (Array.isArray(characterIndexOutput?.characters) ? characterIndexOutput.characters : []).map((entry) => {
+        const localEntry = localIndexByName.get(normalizeCharacterCandidateKey(entry?.name)) || {}
+        const classification = classifyCharacterCandidateLabel(entry?.name || '', existingAliasMap)
+        const hasLocalSupport = Boolean(localEntry?.label) || (Array.isArray(localEntry?.mentionBlockIds) && localEntry.mentionBlockIds.length > 0)
+        const hasTrustedPromotion = classification?.promotionReason === 'approved_prior_match' || classification?.promotionReason === 'recurring_role_label'
+        if (classification?.entityType !== 'character') return null
+        if (!hasLocalSupport && !hasTrustedPromotion) return null
+        return {
+          ...entry,
+          name: normalizeCandidateSurface(classification?.canonicalLabel || entry?.name || ''),
+          aliasCandidates: sanitizeAliasCandidates([
+            ...(Array.isArray(entry?.aliasCandidates) ? entry.aliasCandidates : []),
+            ...(Array.isArray(localEntry?.aliasCandidates) ? localEntry.aliasCandidates : []),
+          ], 4),
+          mentionBlockIds: compactBlockIds(localEntry?.mentionBlockIds, 8),
+          explicitWardrobeBlockIds: compactBlockIds(localEntry?.explicitWardrobeBlockIds, 4),
+          firstAppearanceBlockId: Number.isInteger(entry?.firstAppearanceBlockId) ? entry.firstAppearanceBlockId : (localEntry?.firstAppearanceBlockId ?? -1),
+          lastAppearanceBlockId: Number.isInteger(entry?.lastAppearanceBlockId) ? entry.lastAppearanceBlockId : (localEntry?.lastAppearanceBlockId ?? -1),
+          sceneIds: compactSceneIds([
+            ...(Array.isArray(entry?.sceneIds) ? entry.sceneIds : []),
+            ...(Array.isArray(localEntry?.sceneIds) ? localEntry.sceneIds : []),
+          ], 6),
+          mentionCount: Number.isInteger(entry?.mentionCount) ? entry.mentionCount : (localEntry?.mentionCount || 0),
+        }
+      }).filter((entry) => entry?.name)
+      const characterIndexMap = new Map()
+      llmCharacterIndexEntries.forEach((entry) => {
+        const key = normalizeCharacterCandidateKey(entry?.name)
+        if (!key) return
+        if (!characterIndexMap.has(key)) {
+          characterIndexMap.set(key, entry)
+          return
+        }
+        const existing = characterIndexMap.get(key)
+        characterIndexMap.set(key, {
+          ...existing,
+          name: normalizeCandidateSurface(existing?.name || entry?.name || ''),
+          aliasCandidates: sanitizeAliasCandidates([...(existing?.aliasCandidates || []), ...(entry?.aliasCandidates || []), entry?.name], 4),
+          mentionBlockIds: compactBlockIds([...(existing?.mentionBlockIds || []), ...(entry?.mentionBlockIds || [])], 8),
+          explicitWardrobeBlockIds: compactBlockIds([...(existing?.explicitWardrobeBlockIds || []), ...(entry?.explicitWardrobeBlockIds || [])], 4),
+          firstAppearanceBlockId: [existing?.firstAppearanceBlockId, entry?.firstAppearanceBlockId].filter(Number.isInteger).sort((left, right) => left - right)[0] ?? -1,
+          lastAppearanceBlockId: [existing?.lastAppearanceBlockId, entry?.lastAppearanceBlockId].filter(Number.isInteger).sort((left, right) => right - left)[0] ?? -1,
+          sceneIds: compactSceneIds([...(existing?.sceneIds || []), ...(entry?.sceneIds || [])], 6),
+          mentionCount: Math.max(Number(existing?.mentionCount) || 0, Number(entry?.mentionCount) || 0),
+        })
+      })
+      localIndexCandidates
+        .filter((entry) => hasPromotableRecurringRoleCue(entry))
+        .forEach((entry) => {
+          const key = normalizeCharacterCandidateKey(entry?.label)
+          if (!key || characterIndexMap.has(key)) return
+          characterIndexMap.set(key, {
+            name: normalizeCandidateSurface(entry.label),
+            aliasCandidates: sanitizeAliasCandidates(entry.aliasCandidates, 4),
+            mentionBlockIds: compactBlockIds(entry.mentionBlockIds, 8),
+            explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
+            firstAppearanceBlockId: entry.firstAppearanceBlockId ?? -1,
+            lastAppearanceBlockId: entry.lastAppearanceBlockId ?? -1,
+            sceneIds: compactSceneIds(entry.sceneIds, 6),
+            mentionCount: Number(entry.mentionCount) || 0,
+          })
+        })
+      const characterIndexEntries = [...characterIndexMap.values()]
+      const trustedCharacterIndexEntries = characterIndexEntries.filter((entry) => {
+        const classification = classifyCharacterCandidateLabel(entry?.name || entry?.label || '', existingAliasMap)
+        return classification?.promotionReason === 'approved_prior_match' || classification?.promotionReason === 'recurring_role_label'
+      })
+      const analysisCharacterIndexEntries = (trustedCharacterIndexEntries.length > 0 ? trustedCharacterIndexEntries : characterIndexEntries)
+        .sort((left, right) => (Number(right?.mentionCount) || 0) - (Number(left?.mentionCount) || 0))
+        .slice(0, STEP3_MAX_CHARACTER_ANALYSIS_TARGETS)
+      const characterEvidenceOutputs = await Promise.all(analysisCharacterIndexEntries.map(async (indexEntry) => {
+        const tier = determineCharacterTier(indexEntry, data.characters || [])
+        const subsetBlocks = selectCharacterEvidenceSubsetBlocks(blocks, indexEntry, tier)
+        const itemKey = normalizeNameToken(indexEntry?.name) || `character_${simpleHash(indexEntry)}`
+        try {
+          const output = await runCachedStructuredPass({
+            pipelineState,
+            passId: 'pass_1a_character_evidence',
+            itemKey,
+            cacheKey: buildPassCacheKey({
+              passId: 'pass_1a_character_evidence',
+              scriptHash,
+              settingsHash,
+              extraHash: simpleHash({
+                version: STEP3_PASS_VERSIONS.pass_1a_character_evidence,
+                itemKey,
+                tier,
+                indexEntry,
+                subsetBlockIds: subsetBlocks.map((block) => block.index),
+              }),
+            }),
+            prompt: buildStep3CharacterScopedEvidencePrompt(
+              indexEntry?.name || '',
+              subsetBlocks,
+              data.customStyleDescription || '',
+              tier,
+              indexEntry?.aliasCandidates || indexEntry?.roleAliases || []
+            ),
+            apiKey,
+            schema: STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA,
+            maxOutputTokens: tier === 'tier1'
+              ? STEP3_TOKEN_BUDGETS.pass_1a_character_evidence
+              : STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
+            transform: (parsed) => compactCharacterEvidencePayload(parsed, data.scenes || []),
+          })
+          return Array.isArray(output?.characters)
+            ? { ...output.characters[0], analysisTier: tier }
+            : null
+        } catch {
+          return {
+            ...buildFallbackCharacterEvidenceFromIndex(indexEntry, blocks),
+            analysisTier: tier,
+          }
+        }
+      }))
+      const mergedWorldEvidenceOutput = mergeWorldEvidenceOutputs(
+        worldEvidenceOutput,
+        buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+      )
+      const evidenceParsed = {
+        characters: characterEvidenceOutputs.filter(Boolean),
+        places: Array.isArray(mergedWorldEvidenceOutput?.places) ? mergedWorldEvidenceOutput.places : [],
+        props: Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props : [],
+      }
+      if (
+        script.trim() &&
+        !hasStep3SuccessfulOutput({ characters: evidenceParsed.characters }, 'character') &&
+        !hasStep3SuccessfulOutput(mergedWorldEvidenceOutput, 'world')
+      ) {
+        throw new Error(buildStep3ZeroResultErrorMessage({
+          script,
+          pipelineState,
+          evidenceParsed,
+          finalCharacters: [],
+          finalLocations: [],
+        }))
+      }
       const evidenceCharacters = Array.isArray(evidenceParsed.characters) ? evidenceParsed.characters : []
       const draftCharacters = await Promise.all(evidenceCharacters.map(async (characterEvidence) => {
-        const evidenceSummary = buildEvidenceSummary(characterEvidence)
-        const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence)
+        const evidenceSummary = buildEvidenceSummary(characterEvidence, { compact: true, maxCandidates: 2, includeBlockIds: false })
+        const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence, {
+          maxEvidenceBlocks: 6,
+          windowRadius: 0,
+          includeGlobalFallback: true,
+          fallbackChars: 700,
+        })
         const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], data.scenes || [])
-        const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
-        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], data.scenes || [])
+        const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter, { compact: true })
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], data.scenes || [], {
+          compact: true,
+          maxPeers: 2,
+        })
+        const characterKey = normalizeNameToken(characterEvidence?.name) || `character_${simpleHash(characterEvidence)}`
+        const priorAuthorityHash = simpleHash({
+          biometric: priorCharacter?.biometric_description_en || '',
+          base: priorCharacter?.base_styling_core_en || priorCharacter?.styling_description_en || '',
+          defaultOutfit: priorCharacter?.default_outfit_state_en || '',
+          removableLayers: Array.isArray(priorCharacter?.removable_layers)
+            ? priorCharacter.removable_layers.map((layer) => layer?.description_en || '')
+            : [],
+        })
         try {
-          const synthesisPrompt = buildCharacterSheetSynthesisPrompt(
-            characterEvidence.name,
-            scriptContext,
-            evidenceSummary,
-            data.customStyleDescription || '',
-            data.backgrounds || [],
-            priorAuthoritySummary,
-            peerIdentitySummary
-          )
-          const synthesized = await generateStructuredText({
-            prompt: synthesisPrompt,
-            apiKey,
-            schema: CHARACTER_DESCRIPTION_SCHEMA,
-            maxOutputTokens: 8192,
-            temperature: 0.2,
-          })
-          let biometric = synthesized.biometric_description_en?.trim() || characterEvidence.biometric_hint_en || ''
-          let recoveredBiometricSlots = null
-          if (needsBiometricRecovery(biometric)) {
-            const recoveryPrompt = buildBiometricRecoveryPrompt(
+          const synthesized = await runCachedStructuredPass({
+            pipelineState,
+            passId: 'pass_2_character_synthesis',
+            itemKey: characterKey,
+            cacheKey: buildPassCacheKey({
+              passId: 'pass_2_character_synthesis',
+              scriptHash,
+              settingsHash,
+              extraHash: simpleHash({
+                version: STEP3_PASS_VERSIONS.pass_2_character_synthesis,
+                character: characterKey,
+                evidence: characterEvidence,
+                priorAuthorityHash,
+              }),
+            }),
+            prompt: buildCharacterSheetSynthesisPrompt(
               characterEvidence.name,
               scriptContext,
               evidenceSummary,
@@ -1625,35 +3573,82 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               data.backgrounds || [],
               priorAuthoritySummary,
               peerIdentitySummary
-            )
-            const recovered = await generateStructuredText({
-              prompt: recoveryPrompt,
-              apiKey,
-              schema: BIOMETRIC_RECOVERY_SCHEMA,
-              maxOutputTokens: 8192,
-              temperature: 0.2,
-            })
-            const recoveredBiometric = composeBiometricDescriptionFromSlots({
-              faceStructureHintEn: recovered.faceStructureHintEn || '',
-              eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
-              browHintEn: recovered.browHintEn || '',
-              noseMouthHintEn: recovered.noseMouthHintEn || '',
-              bodyFrameHintEn: recovered.bodyFrameHintEn || '',
-              ageBandHintEn: recovered.ageBandHintEn || '',
-              skinToneHintEn: recovered.skinToneHintEn || '',
-              distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
-            })
-            recoveredBiometricSlots = {
-              faceStructureHintEn: recovered.faceStructureHintEn || '',
-              eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
-              browHintEn: recovered.browHintEn || '',
-              noseMouthHintEn: recovered.noseMouthHintEn || '',
-              bodyFrameHintEn: recovered.bodyFrameHintEn || '',
-              ageBandHintEn: recovered.ageBandHintEn || '',
-              skinToneHintEn: recovered.skinToneHintEn || '',
-              distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+            ),
+            apiKey,
+            schema: CHARACTER_DESCRIPTION_SCHEMA,
+            maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_2_character_synthesis,
+            transform: (parsed) => parsed,
+            diagnosticMeta: {
+              route: 'character_synthesis',
+              characterName: characterEvidence?.name || '',
+            },
+          })
+          let biometric = synthesized.biometric_description_en?.trim() || characterEvidence.biometric_hint_en || ''
+          let recoveredBiometricSlots = null
+          const recoveryTargetSlots = collectBiometricRecoveryTargets(biometric)
+          if (shouldRunBiometricRecovery({
+            characterEvidence,
+            priorCharacter,
+            biometric,
+            recoveryTargetSlots,
+            synthesizedBaseStyling: synthesized.base_styling_core_en?.trim() || synthesized.styling_description_en?.trim() || '',
+          })) {
+            try {
+              const recovered = await runBiometricRecoveryWithRetry({
+                pipelineState,
+                characterKey,
+                characterName: characterEvidence?.name || '',
+                routeBase: 'biometric_recovery',
+                scriptHash,
+                settingsHash,
+                priorAuthorityHash: simpleHash({
+                  priorAuthorityHash,
+                  biometric,
+                }),
+                evidence: characterEvidence,
+                targetSlots: recoveryTargetSlots,
+                scriptContext,
+                evidenceSummary,
+                customStyleDescription: data.customStyleDescription || '',
+                backgrounds: data.backgrounds || [],
+                priorAuthoritySummary,
+                peerIdentitySummary,
+                apiKey,
+                promptBuilder: ({ scriptContext: currentContext, evidenceSummary: currentSummary, priorAuthoritySummary: currentPriorSummary, peerIdentitySummary: currentPeerSummary, targetSlots: currentTargetSlots }) => buildBiometricRecoveryPrompt(
+                  characterEvidence.name,
+                  currentContext,
+                  currentSummary,
+                  data.customStyleDescription || '',
+                  data.backgrounds || [],
+                  currentPriorSummary,
+                  currentPeerSummary,
+                  currentTargetSlots
+                ),
+              })
+              const recoveredBiometric = composeBiometricDescriptionFromSlots({
+                faceStructureHintEn: recovered.faceStructureHintEn || '',
+                eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+                browHintEn: recovered.browHintEn || '',
+                noseMouthHintEn: recovered.noseMouthHintEn || '',
+                bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+                ageBandHintEn: recovered.ageBandHintEn || '',
+                skinToneHintEn: recovered.skinToneHintEn || '',
+                distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+              })
+              recoveredBiometricSlots = {
+                faceStructureHintEn: recovered.faceStructureHintEn || '',
+                eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+                browHintEn: recovered.browHintEn || '',
+                noseMouthHintEn: recovered.noseMouthHintEn || '',
+                bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+                ageBandHintEn: recovered.ageBandHintEn || '',
+                skinToneHintEn: recovered.skinToneHintEn || '',
+                distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+              }
+              if (recoveredBiometric) biometric = recoveredBiometric
+            } catch {
+              recoveredBiometricSlots = null
             }
-            if (recoveredBiometric) biometric = recoveredBiometric
           }
           return {
             name: characterEvidence.name,
@@ -1667,7 +3662,24 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             emotions_detected: Array.isArray(synthesized.emotions_detected) ? synthesized.emotions_detected : [],
           }
         } catch {
-          return null
+          return {
+            name: characterEvidence.name,
+            biometric_description_en: priorCharacter?.biometric_description_en || characterEvidence.biometric_hint_en || '',
+            faceStructureHintEn: characterEvidence.faceStructureHintEn || '',
+            eyeConstructionHintEn: characterEvidence.eyeConstructionHintEn || '',
+            browHintEn: characterEvidence.browHintEn || '',
+            noseMouthHintEn: characterEvidence.noseMouthHintEn || '',
+            bodyFrameHintEn: characterEvidence.bodyFrameHintEn || '',
+            ageBandHintEn: characterEvidence.ageBandHintEn || '',
+            skinToneHintEn: characterEvidence.skinToneHintEn || '',
+            distinctiveMarkers: Array.isArray(characterEvidence.distinctiveMarkers) ? characterEvidence.distinctiveMarkers : [],
+            base_styling_core_en: priorCharacter?.base_styling_core_en || priorCharacter?.styling_description_en || '',
+            default_outfit_state_en: priorCharacter?.default_outfit_state_en || '',
+            styling_description_en: priorCharacter?.styling_description_en || priorCharacter?.base_styling_core_en || '',
+            removable_layers: Array.isArray(priorCharacter?.removable_layers) ? priorCharacter.removable_layers : [],
+            generated_variants: Array.isArray(priorCharacter?.generated_variants) ? priorCharacter.generated_variants : [],
+            emotions_detected: Array.isArray(priorCharacter?.emotions_detected) ? priorCharacter.emotions_detected : [],
+          }
         }
       }))
       // biometric이 모호한 캐릭터만 재생성 (styling은 비어있어도 허용)
@@ -1760,53 +3772,83 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           const targetEvidence = evidenceByName.get(targetKey)
           const targetDraft = draftByName.get(targetKey)
           if (!targetEvidence || !targetDraft) return
-          const targetContext = buildCharacterContextFromEvidence(script, blocks, targetEvidence)
-          const targetEvidenceSummary = buildEvidenceSummary(targetEvidence)
+          const targetContext = buildCharacterContextFromEvidence(script, blocks, targetEvidence, {
+            maxEvidenceBlocks: 5,
+            windowRadius: 0,
+            includeGlobalFallback: true,
+            fallbackChars: 500,
+          })
+          const targetEvidenceSummary = buildEvidenceSummary(targetEvidence, { compact: true, maxCandidates: 1, includeBlockIds: false })
           const priorCharacter = resolveCharacterPrior(targetEvidence, data.characters || [], data.scenes || [])
-          const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
-          const contrastivePrompt = buildContrastiveBiometricRecoveryPrompt(
-            target.name,
-            targetContext,
-            target.biometric_description_en || targetDraft.biometric_description_en || '',
-            target.base_styling_core_en || target.styling_description_en || targetDraft.base_styling_core_en || '',
-            targetEvidenceSummary,
-            peer?.name || '',
-            peer?.biometric_description_en || '',
-            peer?.base_styling_core_en || peer?.styling_description_en || '',
-            data.customStyleDescription || '',
-            data.backgrounds || [],
-            priorAuthoritySummary
-          )
-          const recovered = await generateStructuredText({
-            prompt: contrastivePrompt,
-            apiKey,
-            schema: BIOMETRIC_RECOVERY_SCHEMA,
-            maxOutputTokens: 4096,
-            temperature: 0.2,
-          })
-          const recoveredBiometric = composeBiometricDescriptionFromSlots({
-            faceStructureHintEn: recovered.faceStructureHintEn || '',
-            eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
-            browHintEn: recovered.browHintEn || '',
-            noseMouthHintEn: recovered.noseMouthHintEn || '',
-            bodyFrameHintEn: recovered.bodyFrameHintEn || '',
-            ageBandHintEn: recovered.ageBandHintEn || '',
-            skinToneHintEn: recovered.skinToneHintEn || '',
-            distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
-          })
-          if (!recoveredBiometric) return
-          draftByName.set(targetKey, {
-            ...targetDraft,
-            biometric_description_en: recoveredBiometric,
-            faceStructureHintEn: recovered.faceStructureHintEn || '',
-            eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
-            browHintEn: recovered.browHintEn || '',
-            noseMouthHintEn: recovered.noseMouthHintEn || '',
-            bodyFrameHintEn: recovered.bodyFrameHintEn || '',
-            ageBandHintEn: recovered.ageBandHintEn || '',
-            skinToneHintEn: recovered.skinToneHintEn || '',
-            distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
-          })
+          const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter, { compact: true })
+          const contrastiveTargetSlots = collectBiometricRecoveryTargets(target.biometric_description_en || targetDraft.biometric_description_en || '')
+          const effectiveContrastiveTargetSlots = contrastiveTargetSlots.length > 0
+            ? contrastiveTargetSlots
+            : ['faceStructureHintEn', 'eyeConstructionHintEn', 'bodyFrameHintEn']
+          try {
+            const recovered = await runBiometricRecoveryWithRetry({
+              pipelineState,
+              characterKey: `${targetKey}:contrastive`,
+              characterName: target?.name || '',
+              routeBase: 'contrastive_biometric_recovery',
+              scriptHash,
+              settingsHash,
+              priorAuthorityHash: simpleHash({
+                version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+                target: targetKey,
+                peer: normalizeNameToken(peer?.name),
+                targetBiometric: target.biometric_description_en || targetDraft.biometric_description_en || '',
+              }),
+              evidence: targetEvidence,
+              targetSlots: effectiveContrastiveTargetSlots,
+              scriptContext: targetContext,
+              evidenceSummary: targetEvidenceSummary,
+              customStyleDescription: data.customStyleDescription || '',
+              backgrounds: data.backgrounds || [],
+              priorAuthoritySummary,
+              peerIdentitySummary: `${peer?.name || ''} | ${peer?.biometric_description_en || ''} | ${peer?.base_styling_core_en || peer?.styling_description_en || ''}`,
+              apiKey,
+              promptBuilder: ({ scriptContext: currentContext, evidenceSummary: currentSummary, priorAuthoritySummary: currentPriorSummary, targetSlots: currentTargetSlots }) => buildContrastiveBiometricRecoveryPrompt(
+                target.name,
+                currentContext,
+                target.biometric_description_en || targetDraft.biometric_description_en || '',
+                target.base_styling_core_en || target.styling_description_en || targetDraft.base_styling_core_en || '',
+                currentSummary,
+                peer?.name || '',
+                peer?.biometric_description_en || '',
+                peer?.base_styling_core_en || peer?.styling_description_en || '',
+                data.customStyleDescription || '',
+                data.backgrounds || [],
+                currentPriorSummary,
+                currentTargetSlots
+              ),
+            })
+            const recoveredBiometric = composeBiometricDescriptionFromSlots({
+              faceStructureHintEn: recovered.faceStructureHintEn || '',
+              eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+              browHintEn: recovered.browHintEn || '',
+              noseMouthHintEn: recovered.noseMouthHintEn || '',
+              bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+              ageBandHintEn: recovered.ageBandHintEn || '',
+              skinToneHintEn: recovered.skinToneHintEn || '',
+              distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+            })
+            if (!recoveredBiometric) return
+            draftByName.set(targetKey, {
+              ...targetDraft,
+              biometric_description_en: recoveredBiometric,
+              faceStructureHintEn: recovered.faceStructureHintEn || '',
+              eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
+              browHintEn: recovered.browHintEn || '',
+              noseMouthHintEn: recovered.noseMouthHintEn || '',
+              bodyFrameHintEn: recovered.bodyFrameHintEn || '',
+              ageBandHintEn: recovered.ageBandHintEn || '',
+              skinToneHintEn: recovered.skinToneHintEn || '',
+              distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+            })
+          } catch {
+            return
+          }
         }))
         resolvedDraftCharacters = resolvedDraftCharacters.map((character) => draftByName.get(normalizeNameToken(character?.name)) || character)
         stabilized = stabilizeStep3Analysis({
@@ -1816,7 +3858,100 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
         })
       }
-      const chars = (stabilized.characters || []).map((c, i) => ({
+      const previousProposalState = pipelineState.proposalStateByCharacter && typeof pipelineState.proposalStateByCharacter === 'object'
+        ? pipelineState.proposalStateByCharacter
+        : {}
+      const proposalEligibility = buildRecurringMainProposalEligibility(stabilized.characters || [])
+      const proposalTargets = proposalEligibility
+        .filter((entry) => entry.eligible)
+        .slice(0, STEP3_MAX_PROPOSAL_TARGETS)
+      const proposalTargetNames = new Set(proposalTargets.map((entry) => normalizeNameToken(entry?.name)))
+      const nextProposalState = {}
+      await Promise.all(proposalTargets.map(async (entry) => {
+        const characterName = entry?.name || ''
+        const characterKey = normalizeNameToken(characterName)
+        if (!characterKey) return
+        const characterEvidence = evidenceByName.get(characterKey) || {}
+        const stabilizedCharacter = (stabilized.characters || []).find((character) => normalizeNameToken(character?.name) === characterKey) || null
+        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], data.scenes || [])
+        const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], data.scenes || [])
+        const evidenceSummary = buildEvidenceSummary(characterEvidence)
+        const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence)
+        try {
+          const proposalResult = await runCachedStructuredPass({
+            pipelineState,
+            passId: 'pass_3_recurring_main_proposal',
+            itemKey: characterKey,
+            cacheKey: buildPassCacheKey({
+              passId: 'pass_3_recurring_main_proposal',
+              scriptHash,
+              settingsHash,
+              extraHash: simpleHash({
+                version: STEP3_PASS_VERSIONS.pass_3_recurring_main_proposal,
+                character: characterKey,
+                evidence: characterEvidence,
+                prior: {
+                  biometric: priorCharacter?.biometric_description_en || '',
+                  styling: priorCharacter?.base_styling_core_en || priorCharacter?.styling_description_en || '',
+                },
+              }),
+            }),
+            prompt: buildRecurringMainProposalPrompt(
+              characterName,
+              scriptContext,
+              evidenceSummary,
+              data.customStyleDescription || '',
+              data.backgrounds || [],
+              priorAuthoritySummary,
+              peerIdentitySummary
+            ),
+            apiKey,
+            schema: STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA,
+            maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_3_recurring_main_proposal,
+            transform: (parsed) => parsed,
+          })
+          const previousEntry = previousProposalState[characterKey] || {}
+          nextProposalState[characterKey] = {
+            eligibility: 'eligible',
+            reason: entry.reason || 'weak_generic_prior_recurring_main',
+            options: Array.isArray(proposalResult?.options) ? proposalResult.options : [],
+            selectedOptionId: previousEntry.selectedOptionId || null,
+            approvalStatus: previousEntry.approvalStatus || 'unapproved',
+            passStatus: 'completed',
+            characterName,
+            sparseIdentity: Boolean(stabilizedCharacter?.recurringMainAuthorityState?.sparseIdentity),
+            sparseStyling: Boolean(stabilizedCharacter?.recurringMainAuthorityState?.sparseStyling),
+          }
+        } catch {
+          const previousEntry = previousProposalState[characterKey] || {}
+          nextProposalState[characterKey] = {
+            eligibility: 'eligible',
+            reason: entry.reason || 'weak_generic_prior_recurring_main',
+            options: [],
+            selectedOptionId: previousEntry.selectedOptionId || null,
+            approvalStatus: previousEntry.approvalStatus || 'unapproved',
+            passStatus: 'failed',
+            characterName,
+          }
+        }
+      }))
+      proposalEligibility.forEach((entry) => {
+        const characterKey = normalizeNameToken(entry?.name)
+        if (!characterKey || proposalTargetNames.has(characterKey)) return
+        const previousEntry = previousProposalState[characterKey] || {}
+        nextProposalState[characterKey] = {
+          eligibility: entry.eligible ? 'eligible' : 'not_eligible',
+          reason: entry.eligible ? 'proposal_cap_exceeded' : entry.reason || 'usable_prior_or_not_sparse',
+          options: Array.isArray(previousEntry.options) ? previousEntry.options : [],
+          selectedOptionId: previousEntry.selectedOptionId || null,
+          approvalStatus: previousEntry.approvalStatus || 'unapproved',
+          passStatus: entry.eligible ? 'skipped' : 'not_required',
+          characterName: entry.name,
+        }
+      })
+      pipelineState.proposalStateByCharacter = nextProposalState
+      let chars = (stabilized.characters || []).map((c, i) => ({
         ...buildCharacterRecord({
           id: `char_${i}`,
           name: c.name,
@@ -1847,6 +3982,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         biometricReviewRequired: Boolean(c.biometricReviewRequired),
         biometricReviewReasons: Array.isArray(c.biometricReviewReasons) ? c.biometricReviewReasons : [],
       }))
+      chars = projectFinalCharacterRecordsForPrecision(chars, data.characters || [], pipelineState)
       const locs = (stabilized.places || []).map((l, i) => ({
         id: `loc_${i}`,
         name: l.name,
@@ -1861,15 +3997,382 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         reference_image: null,
         variants: [],
       })).filter(p => p.name)
-      onChange({ ...data, characters: chars, locations: locs, props })
+      if (script.trim() && chars.length === 0 && locs.length === 0) {
+        throw new Error(buildStep3ZeroResultErrorMessage({
+          script,
+          pipelineState,
+          evidenceParsed,
+          finalCharacters: chars,
+          finalLocations: locs,
+        }))
+      }
+      recallSanityError = buildStep3RecallSanityErrorMessage({
+        script,
+        blocks,
+        localIndexCandidates,
+        finalCharacters: chars,
+        finalLocations: locs,
+        pipelineState,
+      })
+      if (recallSanityError) {
+        throw new Error(recallSanityError)
+      }
+      precisionSanityError = buildStep3PrecisionSanityErrorMessage({
+        finalCharacters: chars,
+        finalLocations: locs,
+        finalProps: props,
+        pipelineState,
+      })
+      if (precisionSanityError) {
+        throw new Error(precisionSanityError)
+      }
+      finalCharacterCount = chars.length
+      finalLocationCount = locs.length
+      finalPropCount = props.length
+      const warningMessage = buildStep3NonBlockingWarningMessage(pipelineState) || null
+      const runRecord = buildStep3RunRecord({
+        runId,
+        scriptHash,
+        trigger: options?.trigger || 'app_ui',
+        status: 'success',
+        startedAt: runStartedAt,
+        completedAt: new Date().toISOString(),
+        warningMessage,
+        recallSanityError,
+        precisionSanityError,
+        finalCharacterCount,
+        finalLocationCount,
+        finalPropCount,
+        pipelineState,
+      })
+      appendStep3RunRecord(pipelineState, runRecord)
+      onChange({ ...data, characters: chars, locations: locs, props, step3AnalysisState: pipelineState })
+      setAnalysisWarning(warningMessage)
       setStatus('done')
+      return runRecord
     } catch (e) {
+      const runRecord = buildStep3RunRecord({
+        runId,
+        scriptHash,
+        trigger: options?.trigger || 'app_ui',
+        status: 'error',
+        startedAt: runStartedAt,
+        completedAt: new Date().toISOString(),
+        errorMessage: e.message || 'Step3 analysis failed',
+        warningMessage: '',
+        recallSanityError,
+        precisionSanityError,
+        finalCharacterCount,
+        finalLocationCount,
+        finalPropCount,
+        pipelineState,
+      })
+      appendStep3RunRecord(pipelineState, runRecord)
       setAnalysisError(e.message)
+      setAnalysisWarning(null)
+      onChange({ ...data, step3AnalysisState: pipelineState })
       setStatus('error')
+        return runRecord
+      }
+    })()
+
+    runAnalysisInFlightRef.current = executionPromise
+    try {
+      return await executionPromise
+    } finally {
+      if (runAnalysisInFlightRef.current === executionPromise) {
+        runAnalysisInFlightRef.current = null
+      }
     }
   }, [data, onChange, apiKey])
 
   useEffect(() => { if (status === 'idle') runAnalysis() }, []) // eslint-disable-line
+
+  const runVerificationHarness = useCallback(async () => {
+    if (verificationInFlightRef.current) return
+    const sessionId = `verification_session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const fixtureId = `script_${simpleHash(data.script || '').slice(0, 12)}`
+    const lifecycleTrace = []
+    const runs = []
+
+    const pushLifecycle = (entry = {}) => {
+      lifecycleTrace.push({
+        at: new Date().toISOString(),
+        sessionId,
+        fixtureId,
+        runIndex: entry.runIndex ?? null,
+        stateTransition: entry.stateTransition || '',
+        inFlight: verificationInFlightRef.current,
+        pendingQueueLength: verificationPendingQueueRef.current.length,
+        stopReason: entry.stopReason || '',
+        note: entry.note || '',
+      })
+    }
+
+    const applyHarnessState = (nextState, entry = {}) => {
+      setVerificationStatus(nextState)
+      pushLifecycle({
+        ...entry,
+        stateTransition: nextState,
+      })
+    }
+
+    const normalizeVerificationRun = (record, fallback = {}, runMeta = {}) => {
+      const nowIso = new Date().toISOString()
+      const startedAt = record?.startedAt || fallback.startedAt || nowIso
+      const finishedAt = record?.finishedAt || record?.completedAt || fallback.finishedAt || nowIso
+      const statusValue = typeof record?.status === 'string' ? record.status : (fallback.status || 'indeterminate')
+      const recallGate = record?.recallSanityGate || record?.recallGate || (statusValue === 'success' ? 'passed' : 'indeterminate')
+      const precisionGate = record?.precisionSanityGate || record?.precisionGate || (statusValue === 'success' ? 'passed' : 'indeterminate')
+      return {
+        ...(record && typeof record === 'object' ? record : {}),
+        status: statusValue,
+        startedAt,
+        completedAt: finishedAt,
+        finishedAt,
+        recallSanityGate: recallGate,
+        precisionSanityGate: precisionGate,
+        recallGate,
+        precisionGate,
+        verificationSessionTrace: {
+          session_id: sessionId,
+          fixture_id: fixtureId,
+          run_index_requested: runMeta.runIndexRequested ?? null,
+          run_index_started: runMeta.runIndexStarted ?? null,
+          run_index_finished: runMeta.runIndexFinished ?? null,
+          enqueue_time: runMeta.enqueueTime || null,
+          start_time: runMeta.startTime || null,
+          finish_time: runMeta.finishTime || null,
+          in_flight: false,
+          pending_queue_length: verificationPendingQueueRef.current.length,
+          stop_reason: runMeta.stopReason || '',
+          state_transition: runMeta.stateTransition || [],
+        },
+      }
+    }
+
+    const runAnalysisWithTimeout = async (index, runNumber, runStartedAt) => {
+      let timeoutId = null
+      const timeoutPromise = new Promise((resolve) => {
+        timeoutId = window.setTimeout(() => resolve({ __verificationTimeout: true }), STEP3_VERIFICATION_RUN_TIMEOUT_MS)
+      })
+      const analysisPromise = (async () => await runAnalysis({
+        trigger: `verification_harness_run_${index + 1}`,
+      }))()
+      const raceResult = await Promise.race([
+        analysisPromise,
+        timeoutPromise,
+      ])
+      if (timeoutId) window.clearTimeout(timeoutId)
+      if (raceResult?.__verificationTimeout) {
+        return normalizeVerificationRun({
+          runId: `verification_timeout_${Date.now()}_${runNumber}`,
+          trigger: `verification_harness_run_${runNumber}`,
+          status: 'timeout',
+          errorMessage: `verification harness run ${runNumber} timed out after ${STEP3_VERIFICATION_RUN_TIMEOUT_MS}ms`,
+          warningMessage: '',
+          blockingReason: 'verification_harness_timeout',
+          finalCharacterCount: 0,
+          finalLocationCount: 0,
+          finalPropCount: 0,
+          maxTokensFailures: 0,
+          nonBlockingMaxTokensFailures: 0,
+          diagnostics: [],
+        }, {
+          startedAt: runStartedAt,
+          finishedAt: new Date().toISOString(),
+          status: 'timeout',
+        })
+      }
+      return normalizeVerificationRun(raceResult, {
+        startedAt: runStartedAt,
+        finishedAt: new Date().toISOString(),
+      })
+    }
+
+    verificationSessionRef.current = {
+      session_id: sessionId,
+      fixture_id: fixtureId,
+      started_at: new Date().toISOString(),
+      state: 'idle',
+      stop_reason: '',
+    }
+    verificationPendingQueueRef.current = Array.from({ length: STEP3_VERIFICATION_RUN_COUNT }, (_, index) => index + 1)
+    verificationInFlightRef.current = false
+    setVerificationRuns([])
+    applyHarnessState('idle', {
+      note: 'session_start',
+    })
+
+    try {
+      while (verificationPendingQueueRef.current.length > 0) {
+        const runNumber = verificationPendingQueueRef.current.shift()
+        const index = runNumber - 1
+        const runMeta = {
+          runIndexRequested: runNumber,
+          runIndexStarted: null,
+          runIndexFinished: null,
+          enqueueTime: new Date().toISOString(),
+          startTime: null,
+          finishTime: null,
+          stopReason: '',
+          stateTransition: [],
+        }
+        runMeta.stateTransition.push(`run_${runNumber}_pending`)
+        applyHarnessState(`run_${runNumber}_pending`, {
+          runIndex: runNumber,
+          note: 'run_pending',
+        })
+
+        let normalizedResult = null
+        try {
+          verificationInFlightRef.current = true
+          runMeta.runIndexStarted = runNumber
+          runMeta.startTime = new Date().toISOString()
+          runMeta.stateTransition.push(`run_${runNumber}_running`)
+          applyHarnessState(`run_${runNumber}_running`, {
+            runIndex: runNumber,
+            note: 'run_started',
+          })
+
+          normalizedResult = await runAnalysisWithTimeout(index, runNumber, runMeta.startTime)
+          if (normalizedResult?.status === 'timeout') {
+            runMeta.stopReason = `run_${runNumber}_timeout`
+          } else if (normalizedResult?.status && normalizedResult.status !== 'success') {
+            runMeta.stopReason = `run_${runNumber}_${normalizedResult.status}`
+          }
+        } catch (error) {
+          runMeta.stopReason = `run_${runNumber}_aborted`
+          normalizedResult = normalizeVerificationRun({
+            runId: `verification_aborted_${Date.now()}_${runNumber}`,
+            trigger: `verification_harness_run_${runNumber}`,
+            status: 'aborted',
+            errorMessage: error?.message || `verification harness run ${runNumber} aborted`,
+            warningMessage: '',
+            blockingReason: 'verification_harness_run_aborted',
+            finalCharacterCount: 0,
+            finalLocationCount: 0,
+            finalPropCount: 0,
+            maxTokensFailures: 0,
+            nonBlockingMaxTokensFailures: 0,
+            diagnostics: [],
+          }, {
+            startedAt: runMeta.startTime || new Date().toISOString(),
+            finishedAt: new Date().toISOString(),
+            status: 'aborted',
+          })
+        } finally {
+          verificationInFlightRef.current = false
+          runMeta.runIndexFinished = runNumber
+          runMeta.finishTime = new Date().toISOString()
+          runMeta.stateTransition.push(`run_${runNumber}_finished`)
+          if (!normalizedResult) {
+            normalizedResult = normalizeVerificationRun({
+              runId: `verification_indeterminate_${Date.now()}_${runNumber}`,
+              trigger: `verification_harness_run_${runNumber}`,
+              status: 'indeterminate',
+              errorMessage: `verification harness run ${runNumber} returned no result`,
+              warningMessage: '',
+              blockingReason: 'verification_harness_empty_result',
+              finalCharacterCount: 0,
+              finalLocationCount: 0,
+              finalPropCount: 0,
+              maxTokensFailures: 0,
+              nonBlockingMaxTokensFailures: 0,
+              diagnostics: [],
+            }, {
+              startedAt: runMeta.startTime || new Date().toISOString(),
+              finishedAt: runMeta.finishTime,
+              status: 'indeterminate',
+            })
+          }
+          normalizedResult = normalizeVerificationRun(normalizedResult, {
+            startedAt: runMeta.startTime || new Date().toISOString(),
+            finishedAt: runMeta.finishTime,
+            status: normalizedResult?.status || 'indeterminate',
+          }, runMeta)
+          runs.push(normalizedResult)
+          setVerificationRuns([...runs])
+          applyHarnessState(`run_${runNumber}_finished`, {
+            runIndex: runNumber,
+            stopReason: runMeta.stopReason,
+            note: normalizedResult.status || 'indeterminate',
+          })
+        }
+
+        if (!normalizedResult || normalizedResult.status !== 'success') {
+          verificationSessionRef.current = {
+            ...verificationSessionRef.current,
+            state: normalizedResult?.status === 'timeout' ? 'timed_out' : 'failed',
+            stop_reason: runMeta.stopReason || `run_${runNumber}_non_success`,
+          }
+          break
+        }
+      }
+    } catch (error) {
+      const nowIso = new Date().toISOString()
+      runs.push({
+        runId: `verification_indeterminate_${Date.now()}`,
+        trigger: 'verification_harness_internal_error',
+        status: 'indeterminate',
+        startedAt: nowIso,
+        completedAt: nowIso,
+        finishedAt: nowIso,
+        errorMessage: error?.message || 'verification harness failed unexpectedly',
+        warningMessage: '',
+        recallSanityGate: 'indeterminate',
+        precisionSanityGate: 'indeterminate',
+        recallGate: 'indeterminate',
+        precisionGate: 'indeterminate',
+        maxTokensFailures: 0,
+        nonBlockingMaxTokensFailures: 0,
+        verificationSessionTrace: {
+          session_id: sessionId,
+          fixture_id: fixtureId,
+          run_index_requested: null,
+          run_index_started: null,
+          run_index_finished: null,
+          enqueue_time: nowIso,
+          start_time: nowIso,
+          finish_time: nowIso,
+          in_flight: false,
+          pending_queue_length: verificationPendingQueueRef.current.length,
+          stop_reason: 'verification_harness_internal_error',
+          state_transition: [],
+        },
+      })
+      setVerificationRuns([...runs])
+      verificationSessionRef.current = {
+        ...verificationSessionRef.current,
+        state: 'failed',
+        stop_reason: 'verification_harness_internal_error',
+      }
+    } finally {
+      verificationInFlightRef.current = false
+      const summary = buildStep3VerificationSummary(runs)
+      const explicitTerminalStatus = summary.terminalStatus || 'indeterminate'
+      const finalStatus = explicitTerminalStatus === 'passed'
+        ? 'passed'
+        : explicitTerminalStatus === 'timeout'
+          ? 'timeout'
+          : explicitTerminalStatus === 'failed'
+            ? 'failed'
+            : 'indeterminate'
+      verificationSessionRef.current = {
+        ...verificationSessionRef.current,
+        state: finalStatus === 'passed' ? 'completed' : finalStatus,
+        finished_at: new Date().toISOString(),
+        stop_reason: verificationSessionRef.current?.stop_reason || (finalStatus === 'passed' ? '' : 'verification_close_gate_not_passed'),
+        lifecycle: lifecycleTrace,
+      }
+      setVerificationStatus(finalStatus)
+      pushLifecycle({
+        stateTransition: finalStatus === 'passed' ? 'completed' : finalStatus,
+        stopReason: verificationSessionRef.current?.stop_reason || '',
+        note: 'session_finish',
+      })
+    }
+  }, [runAnalysis, data.script])
 
   // 2차: AI 장면 분할 후 Step4로
   const handleNext = async () => {
@@ -1961,7 +4464,31 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       <div className="text-4xl mb-4">⚠️</div>
       <p className="text-red-400 font-medium mb-2">분석 실패</p>
       <p className="text-gray-500 text-sm mb-6">{analysisError}</p>
-      <button onClick={runAnalysis} className="px-6 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-sm font-medium">다시 시도</button>
+      <div className="flex items-center justify-center gap-3 mb-6">
+        <button onClick={runAnalysis} className="px-6 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-sm font-medium">다시 시도</button>
+        <button
+          onClick={runVerificationHarness}
+          disabled={verificationInProgress}
+          className="px-4 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-gray-300 text-sm font-medium disabled:opacity-50"
+        >
+          {verificationInProgress ? '검증 실행 중...' : '3-run verification'}
+        </button>
+      </div>
+      {latestStep3RunRecord && (
+        <div className="mx-auto max-w-2xl text-left rounded-2xl border border-gray-800 bg-gray-900/60 p-4">
+          <div className="text-sm font-medium text-white mb-2">Latest Step3 diagnostics</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-400">
+            <div>run_id: {latestStep3RunRecord.runId}</div>
+            <div>script_hash: {latestStep3RunRecord.scriptHash || 'n/a'}</div>
+            <div>status: {latestStep3RunRecord.status}</div>
+            <div>trigger: {latestStep3RunRecord.trigger}</div>
+            <div>characters: {latestStep3RunRecord.finalCharacterCount}</div>
+            <div>places: {latestStep3RunRecord.finalLocationCount}</div>
+            <div>props: {latestStep3RunRecord.finalPropCount}</div>
+            <div>max_tokens_failures: {latestStep3RunRecord.maxTokensFailures}</div>
+          </div>
+        </div>
+      )}
     </div>
   )
 
@@ -1983,6 +4510,119 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         </div>
         <button onClick={runAnalysis} className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors">재분석</button>
       </div>
+      {analysisWarning && (
+        <div className="mb-8 p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl">
+          <div className="text-sm font-medium text-amber-300 mb-1">일부 보강은 생략되고 기본 결과로 계속 진행했습니다</div>
+          <div className="text-xs text-amber-100/80">{analysisWarning}</div>
+        </div>
+      )}
+      <details className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/60 overflow-hidden">
+        <summary className="cursor-pointer list-none px-4 py-3 flex items-center justify-between">
+          <div>
+            <div className="text-sm font-medium text-white">Step3 Verification</div>
+            <div className="text-xs text-gray-500">
+              actual app path runAnalysis 기준 진단 및 3-run close gate
+            </div>
+          </div>
+          <span className="text-xs text-gray-500">
+            {latestStep3RunRecord
+              ? `${latestStep3RunRecord.status} · chars ${latestStep3RunRecord.finalCharacterCount} · places ${latestStep3RunRecord.finalLocationCount}`
+              : 'no runs recorded'}
+          </span>
+        </summary>
+        <div className="px-4 pb-4 space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={runVerificationHarness}
+              disabled={verificationInProgress || status === 'analyzing'}
+              className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-300 hover:text-white hover:border-gray-600 transition-colors disabled:opacity-50"
+            >
+              {verificationInProgress ? '3-run verification 실행 중...' : '실제 앱 경로 3-run verification'}
+            </button>
+            <span className="text-xs text-gray-500">
+              status: {verificationStatus}
+              {verificationRuns.length > 0 && ` · runs ${verificationRuns.length}/3`}
+            </span>
+            {verificationRuns.length > 0 && (
+              <span className="text-xs text-gray-500">
+                close gate: {verificationSummary.pass ? 'pass' : 'not yet'}
+              </span>
+            )}
+          </div>
+          {latestStep3RunRecord && (
+            <div className="rounded-xl border border-gray-800 bg-black/20 p-3">
+              <div className="text-xs text-gray-400 mb-2">latest actual app-path run</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-300">
+                <div>run_id: <span className="text-gray-400">{latestStep3RunRecord.runId}</span></div>
+                <div>script_hash: <span className="text-gray-400">{latestStep3RunRecord.scriptHash || 'n/a'}</span></div>
+                <div>status: <span className="text-gray-400">{latestStep3RunRecord.status}</span></div>
+                <div>trigger: <span className="text-gray-400">{latestStep3RunRecord.trigger}</span></div>
+                <div>characters: <span className="text-gray-400">{latestStep3RunRecord.finalCharacterCount}</span></div>
+                <div>places: <span className="text-gray-400">{latestStep3RunRecord.finalLocationCount}</span></div>
+                <div>props: <span className="text-gray-400">{latestStep3RunRecord.finalPropCount}</span></div>
+                <div>max_tokens_failures: <span className="text-gray-400">{latestStep3RunRecord.maxTokensFailures}</span></div>
+                <div>recall gate: <span className="text-gray-400">{latestStep3RunRecord.recallSanityGate}</span></div>
+                <div>precision gate: <span className="text-gray-400">{latestStep3RunRecord.precisionSanityGate}</span></div>
+              </div>
+              {latestStep3RunRecord.errorMessage && (
+                <div className="mt-2 text-xs text-red-300">{latestStep3RunRecord.errorMessage}</div>
+              )}
+              {latestStep3RunRecord.warningMessage && (
+                <div className="mt-2 text-xs text-amber-300">{latestStep3RunRecord.warningMessage}</div>
+              )}
+              <div className="mt-3 overflow-x-auto">
+                <table className="min-w-full text-xs text-left">
+                  <thead className="text-gray-500">
+                    <tr>
+                      <th className="py-1 pr-3">pass_id</th>
+                      <th className="py-1 pr-3">route</th>
+                      <th className="py-1 pr-3">status</th>
+                      <th className="py-1 pr-3">finish</th>
+                      <th className="py-1 pr-3">budget</th>
+                      <th className="py-1 pr-3">cache</th>
+                      <th className="py-1 pr-3">retry</th>
+                      <th className="py-1 pr-3">character</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-gray-300">
+                    {(latestStep3RunRecord.diagnostics || []).slice(-12).map((entry, index) => (
+                      <tr key={`${entry.passId}_${entry.route}_${entry.itemKey}_${index}`} className="border-t border-gray-900">
+                        <td className="py-1 pr-3">{entry.passId}</td>
+                        <td className="py-1 pr-3">{entry.route || '-'}</td>
+                        <td className="py-1 pr-3">{entry.status}</td>
+                        <td className="py-1 pr-3">{entry.finishReason || '-'}</td>
+                        <td className="py-1 pr-3">{entry.tokenBudget ?? '-'}</td>
+                        <td className="py-1 pr-3">{entry.cache}</td>
+                        <td className="py-1 pr-3">{entry.retryCount}</td>
+                        <td className="py-1 pr-3">{entry.characterName || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          {verificationRuns.length > 0 && (
+            <div className="rounded-xl border border-gray-800 bg-black/20 p-3">
+              <div className="text-xs text-gray-400 mb-2">3-run verification history</div>
+              <div className="space-y-2">
+                {verificationRuns.map((run, index) => (
+                  <div key={run?.runId || `verification_${index}`} className="text-xs text-gray-300 flex flex-wrap gap-3">
+                    <span>run {index + 1}</span>
+                    <span>status: {run?.status || 'unknown'}</span>
+                    <span>chars: {run?.finalCharacterCount ?? '-'}</span>
+                    <span>places: {run?.finalLocationCount ?? '-'}</span>
+                    <span>props: {run?.finalPropCount ?? '-'}</span>
+                    <span>max_tokens: {run?.maxTokensFailures ?? '-'}</span>
+                    <span>recall: {run?.recallSanityGate || '-'}</span>
+                    <span>precision: {run?.precisionSanityGate || '-'}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 인물 섹션 */}
       <section className="mb-10">
