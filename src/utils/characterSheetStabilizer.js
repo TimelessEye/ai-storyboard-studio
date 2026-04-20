@@ -12,6 +12,8 @@ const SILHOUETTE_RE = /\b(silhouette|a-line|fitted|loose|tailored|slim|oversized
 const ANTI_STATE_RE = /\b(without|no\s+\w+|base look only|base outfit only|plain base|without any)\b/i
 const PROP_LIKE_LAYER_RE = /\b(hydrangea|bouquet|flower|letter|photo|photograph|bottle|book|bag|basket|umbrella|boat|oar)\b/i
 const DIRECTORIAL_RE = /\b(moves? with the wind|windblown|flutters?|fluttering|streams? behind|glowing in|bathed in|illuminated by|caught in the breeze|blowing in the breeze|swaying|swayed by the wind|in the breeze|in dawn light|under the bright|soft dawn light)\b/i
+const TRANSIENT_BODY_ACTION_RE = /\b(standing|looking|bending|approaching|running|walking|leaning|reaching|turning|facing|toward|down|deck|gaze|gazes)\b/i
+const SCENE_LOCATION_STYLING_RE = /\b(on|at|in|inside|outside|toward|from|near|beside|by|through|room|window|table|alley|street|path|river|riverside|dock|pier|boat|deck|shore|waterside|scene|camera|gaze|looking|standing|running|walking|approaching|bending|reaching)\b/i
 const STATE_TRANSITION_RE = /\b(puts?\s+on|putting\s+on|slips?\s+on|slipping\s+on|throws?\s+on|throwing\s+on|takes?\s+off|taking\s+off|removes?|removed|buttons?|unbuttons?|wraps?|wrapped|dons?|donning|wears?\s+after)\b/i
 const COLOR_RE = /\b(cream|pink|light pink|forest green|green|navy|dark navy|beige|brown|dark brown|blue|white|black)\b/i
 const FACE_STRUCTURE_RE = /\b(face|jaw|cheek|oval|round(?:ed)?|angular|soft face|sharp face|heart-shaped)\b/i
@@ -26,6 +28,8 @@ const DISTINCTIVE_MARKER_RE = /\b(freckles?|mole|scar|dimples?|eyelids?)\b/i
 const GENERIC_BIOMETRIC_RE = /\b(delicate features|soft features|soft,\s*rounded face|rounded,?\s*gentle face|gentle face|light and compact build|light,?\s*compact build|light,?\s*delicate build)\b/i
 const GENERIC_AGE_RE = /\b(young adult|adult|child|teen(?:ager)?|middle-aged|elderly|older)\b(?:[\s;:,]+(?:young adult|adult|child|teen(?:ager)?|middle-aged|elderly|older)\b)+/i
 const UNSPECIFIED_BIOMETRIC_RE = /\bunspecified facial features(?: and body proportions)?|unspecified body proportions\b/i
+const GENERIC_STYLING_SUBSTITUTE_RE = /\b(?:simple|plain|basic|generic|ordinary)\s+(?:top|shirt|blouse)\b|\b(?:top|shirt|blouse)\s+and\s+(?:trousers|pants)\b|\bshoulder-length\s+dark\s+hair\b|\ba\s+(?:woman|man|person|girl|boy)\s+with\s+(?:[a-z-]+\s+){0,3}hair\b/i
+const STABLE_OUTFIT_FAMILY_RE = /\b(?:dress|coat|cardigan|jacket|blazer|sweater|skirt|vest)\b/i
 const VALID_EMOTION_IDS = ['neutral', 'happy', 'sad', 'surprised', 'angry', 'serene', 'worried', 'tense']
 
 const IDENTITY_SLOT_CONFIG = [
@@ -61,6 +65,42 @@ const BIOMETRIC_SLOT_STATE_KEYS = [
 const BIOMETRIC_SLOT_COMPARISON_KEYS = [...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn', 'skinToneHintEn', 'distinctiveMarkers']
 const SAME_FACE_OVERLAP_THRESHOLD = 4
 const DIFFERENTIATION_REVIEW_MIN_AXES = 2
+const CAST_DIFFERENTIATION_MIN_AXES = 2
+
+const SEMANTIC_BIOMETRIC_FAMILY_PATTERNS = {
+  faceStructureHintEn: [
+    ['rounded_soft', /\b(round(?:ed)?|soft|gentle|oval-to-round)\b.*\bface\b|\bface\b.*\b(round(?:ed)?|soft|gentle|oval-to-round)\b/i],
+    ['long_oval', /\b(longer|elongated|long)\b.*\boval\b|\boval\b.*\b(longer|elongated|long)\b/i],
+    ['narrow_tapered', /\b(narrow|tapered|slender)\b.*\b(face|oval|chin|jaw)\b|\b(face|oval|chin|jaw)\b.*\b(narrow|tapered|slender)\b/i],
+    ['angular_defined', /\b(angular|defined|sharp|firmer)\b.*\b(face|jaw|cheek)\b|\b(face|jaw|cheek)\b.*\b(angular|defined|sharp|firmer)\b/i],
+    ['broad_cheek', /\b(broad|wide)\b.*\bcheek\b|\bcheek\b.*\b(broad|wide)\b/i],
+    ['heart_shaped', /\bheart[-\s]?shaped\b/i],
+  ],
+  eyeConstructionHintEn: [
+    ['large_wide_open', /\b(large|open|round|forward-facing|wide-set|widely spaced)\b.*\beyes?\b|\beyes?\b.*\b(large|open|round|forward-facing|wide-set|widely spaced)\b/i],
+    ['almond_heavy_lidded', /\b(almond|heavy-lidded|hooded|soft-lidded|downturned)\b.*\beyes?\b|\beyes?\b.*\b(almond|heavy-lidded|hooded|soft-lidded|downturned)\b/i],
+    ['small_close_alert', /\b(small|close-set|closer together|alert)\b.*\beyes?\b|\beyes?\b.*\b(small|close-set|closer together|alert)\b/i],
+    ['minimal_clean', /\b(clean outlines?|minimal internal detail|simple outlines?)\b/i],
+  ],
+  browHintEn: [
+    ['thin_understated', /\b(thin|understated|sparse|fine)\b.*\bbrows?\b|\bbrows?\b.*\b(thin|understated|sparse|fine)\b/i],
+    ['soft_straight', /\b(soft|straight|gentle|curved)\b.*\bbrows?\b|\bbrows?\b.*\b(soft|straight|gentle|curved)\b/i],
+    ['defined_arched', /\b(defined|arched|firm)\b.*\bbrows?\b|\bbrows?\b.*\b(defined|arched|firm)\b/i],
+  ],
+  noseMouthHintEn: [
+    ['tiny_minimal', /\b(tiny|minimal|dot-like|subtle)\b.*\b(nose|mouth|marks?)\b|\b(nose|mouth|marks?)\b.*\b(tiny|minimal|dot-like|subtle)\b/i],
+    ['compact_short', /\b(compact|short|small)\b.*\b(nose|nose-mouth|philtrum|mouth)\b|\b(nose|nose-mouth|philtrum|mouth)\b.*\b(compact|short|small)\b/i],
+    ['firm_defined', /\b(firm|defined|fine-lined|clean lines?)\b.*\b(nose|mouth|lips?|line)\b|\b(nose|mouth|lips?|line)\b.*\b(firm|defined|fine-lined|clean lines?)\b/i],
+    ['soft_contour', /\b(soft|gentle|rounded)\b.*\b(nose|mouth|lips?|contours?)\b|\b(nose|mouth|lips?|contours?)\b.*\b(soft|gentle|rounded)\b/i],
+  ],
+  bodyFrameHintEn: [
+    ['compact_delicate', /\b(compact|petite|small|light|delicate|head-to-body proportion is compact)\b/i],
+    ['slender_graceful', /\b(slender|graceful|agile|finely proportioned)\b/i],
+    ['taller_straight', /\b(tall(?:er)?|longer|straight(?:er)?|elongated)\b/i],
+    ['narrow_shouldered', /\bnarrow-shouldered\b/i],
+    ['sturdy_broad', /\b(sturdy|broad-shouldered|broad|solid)\b/i],
+  ],
+}
 
 function collectOwnedIdentityBlockIds(evidence = {}) {
   return uniq([
@@ -317,10 +357,37 @@ function pickAnchorPhrase(sources = [], matcher, {
   return ''
 }
 
+function sanitizeOwnedIdentitySlotValue(key = '', value = '') {
+  const text = normalizeText(value)
+  if (!text) return ''
+  if (key === 'ageBandHintEn') return normalizeAgeBandValue(text)
+  if (key === 'faceStructureHintEn') {
+    if ((TRANSIENT_BODY_ACTION_RE.test(text) || SCENE_LOCATION_STYLING_RE.test(text)) && !FACE_STRUCTURE_RE.test(text)) return ''
+    return sanitizeFaceStructurePhrase(text)
+  }
+  if (key === 'bodyFrameHintEn') return sanitizeBodyFramePhrase(text)
+  if (key === 'skinToneHintEn') return sanitizeSkinTonePhrase(text)
+  const matcherByKey = {
+    eyeConstructionHintEn: EYE_CONSTRUCTION_RE,
+    browHintEn: BROW_RE,
+    noseMouthHintEn: NOSE_MOUTH_RE,
+    facialFeatureHintEn: FACIAL_FEATURE_RE,
+  }
+  const matcher = matcherByKey[key]
+  if (
+    matcher
+    && (TRANSIENT_BODY_ACTION_RE.test(text) || SCENE_LOCATION_STYLING_RE.test(text))
+    && !matcher.test(text)
+  ) {
+    return ''
+  }
+  return normalizeSlotPhrase(text)
+}
+
 function ownedIdentitySlots(evidence = {}) {
   const slots = {}
   IDENTITY_SLOT_CONFIG.forEach(({ key, blockKey }) => {
-    slots[key] = asArray(evidence?.[blockKey]).length > 0 ? normalizeText(evidence?.[key]) : ''
+    slots[key] = asArray(evidence?.[blockKey]).length > 0 ? sanitizeOwnedIdentitySlotValue(key, evidence?.[key]) : ''
   })
   if (slots.facialFeatureHintEn) {
     const derived = extractBiometricSlots(slots.facialFeatureHintEn)
@@ -499,12 +566,19 @@ function normalizeSlotPhrase(value = '') {
     .replace(/^(she|he|they)\s+(is|are)\s+/i, '')
     .replace(/^(she|he|they)\s+reads\s+as\s+/i, '')
     .replace(/^(with|and)\s+/i, '')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/\s+,\s*/g, ', ')
+    .replace(/^[,;:\s]+/g, '')
+    .replace(/[,;:\s]+$/g, '')
     .replace(/[.!?]+$/g, '')
     .trim()
 }
 
 function joinDescriptionList(values = []) {
-  const cleaned = values.map((value) => normalizeSlotPhrase(value)).filter(Boolean)
+  const cleaned = values
+    .map((value) => normalizeSlotPhrase(value))
+    .filter(Boolean)
+    .map((value) => value.replace(/^[A-Z]/, (letter) => letter.toLowerCase()))
   if (cleaned.length === 0) return ''
   if (cleaned.length === 1) return cleaned[0]
   if (cleaned.length === 2) return `${cleaned[0]} and ${cleaned[1]}`
@@ -573,6 +647,45 @@ function stripDirectorialClauses(value = '') {
   return cleanSentenceArtifacts(keptClauses.join('. '))
 }
 
+function extractOwnedStylingAnchorPhrase(clause = '') {
+  const normalized = normalizeText(clause)
+  if (!normalized) return ''
+  const colorPrefix = normalized.match(/\b(cream|pink|light pink|forest green|green|navy|dark navy|beige|brown|dark brown|blue|white|black)\b/i)?.[0] || ''
+  const outfitMatch = normalized.match(/\b(?:sleeveless\s+|long\s+|short\s+|soft\s+|plain\s+|tailored\s+|loose\s+|fitted\s+|flared\s+|a-line\s+|midi\s+|ankle-length\s+|pink\s+|cream\s+|navy\s+|beige\s+|brown\s+|white\s+|black\s+)*(?:dress|coat|cardigan|jacket|blazer|sweater|skirt|shirt|blouse|trousers|pants|vest)\b(?:\s+with\s+(?:a\s+)?(?:soft\s+)?(?:a-line|straight-cut|flared|tailored|fitted|loose)\s+silhouette)?/i)
+  if (outfitMatch) return normalizeSlotPhrase([colorPrefix, outfitMatch[0]].filter(Boolean).join(' '))
+  const hairMatch = normalized.match(/\b(?:short|long|medium-length|shoulder-length|wavy|curly|straight|layered|bobbed|braided)?\s*hair(?:style)?\b(?:\s+(?:forms|as|in|with)\s+[^.!?;]{1,48})?/i)
+  if (hairMatch) return normalizeSlotPhrase(hairMatch[0])
+  const silhouetteMatch = normalized.match(/\b(?:a-line|straight-cut|flared|tailored|fitted|loose|slim|oversized|midi|ankle-length)\s+silhouette\b/i)
+  if (silhouetteMatch) return normalizeSlotPhrase(silhouetteMatch[0])
+  const footwearMatch = normalized.match(/\b(?:shoes?|boots?|sandals?|sneakers?|heels?|loafers?|flats?|slippers?)\b/i)
+  if (footwearMatch) return normalizeSlotPhrase(footwearMatch[0])
+  return ''
+}
+
+function sanitizeCharacterOwnedStylingText(value = '') {
+  const normalized = stripDirectorialClauses(value)
+  if (!normalized) return ''
+  const kept = []
+  splitIntoClauses(normalized).forEach((clause) => {
+    const genericSubstitute = GENERIC_STYLING_SUBSTITUTE_RE.test(clause)
+    const hasStableOutfitFamily = STABLE_OUTFIT_FAMILY_RE.test(clause) || OUTERWEAR_RE.test(clause)
+    if (genericSubstitute && !hasStableOutfitFamily) return
+    const ownedAnchor = HAIR_RE.test(clause)
+      || SILHOUETTE_RE.test(clause)
+      || FOOTWEAR_RE.test(clause)
+      || OUTERWEAR_RE.test(clause)
+      || COLOR_RE.test(clause)
+    if (!ownedAnchor) return
+    if (SCENE_LOCATION_STYLING_RE.test(clause)) {
+      const anchorPhrase = extractOwnedStylingAnchorPhrase(clause)
+      if (anchorPhrase && !SCENE_LOCATION_STYLING_RE.test(anchorPhrase)) kept.push(anchorPhrase)
+      return
+    }
+    kept.push(clause)
+  })
+  return cleanSentenceArtifacts(kept.join('. '))
+}
+
 function sanitizeFaceStructurePhrase(value = '') {
   let text = normalizeSlotPhrase(value)
     .replace(/^(child|teen|young adult|adult|middle-aged adult|elderly adult)\s+with\s+/i, '')
@@ -588,6 +701,12 @@ function sanitizeFaceStructurePhrase(value = '') {
 function sanitizeBodyFramePhrase(value = '') {
   let text = normalizeSlotPhrase(value)
   if (!text) return ''
+  if (
+    TRANSIENT_BODY_ACTION_RE.test(text)
+    && !/\b(frame|build|proportions?|stature|tall(?:er)?|short(?:er)?|slender|compact|petite|broad-shouldered|narrow-shouldered|elongated|longer|sturdy)\b/i.test(text)
+  ) {
+    return ''
+  }
   if (/^compact$/i.test(text)) {
     return 'head-to-body proportion is compact'
   }
@@ -860,23 +979,48 @@ function normalizeBiometricComparisonValue(key, value) {
   return normalizeSlotPhrase(value).toLowerCase()
 }
 
+function semanticBiometricFamily(key, value) {
+  const normalized = normalizeBiometricComparisonValue(key, value)
+  if (!normalized) return ''
+  if (key === 'ageBandHintEn') return normalized
+  if (key === 'skinToneHintEn') return normalizeText(value).toLowerCase()
+  if (key === 'distinctiveMarkers') return normalized
+  const patterns = SEMANTIC_BIOMETRIC_FAMILY_PATTERNS[key] || []
+  const matchedFamilies = patterns
+    .filter(([, pattern]) => pattern.test(normalized))
+    .map(([family]) => family)
+  return matchedFamilies.length > 0 ? matchedFamilies.join('+') : normalized
+}
+
+function biometricAxisMatches(key, leftValue, rightValue) {
+  const leftExact = normalizeBiometricComparisonValue(key, leftValue)
+  const rightExact = normalizeBiometricComparisonValue(key, rightValue)
+  if (!leftExact || !rightExact) return false
+  if (leftExact === rightExact) return true
+  const leftFamily = semanticBiometricFamily(key, leftValue)
+  const rightFamily = semanticBiometricFamily(key, rightValue)
+  return Boolean(leftFamily && rightFamily && leftFamily === rightFamily)
+}
+
+function biometricAxisDiffers(key, leftValue, rightValue) {
+  const leftExact = normalizeBiometricComparisonValue(key, leftValue)
+  const rightExact = normalizeBiometricComparisonValue(key, rightValue)
+  if (!leftExact || !rightExact) return false
+  if (leftExact === rightExact) return false
+  const leftFamily = semanticBiometricFamily(key, leftValue)
+  const rightFamily = semanticBiometricFamily(key, rightValue)
+  return Boolean(leftFamily && rightFamily && leftFamily !== rightFamily)
+}
+
 function biometricSlotOverlapCount(left = {}, right = {}) {
   return [...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn']
-    .filter((key) => {
-      const leftValue = normalizeBiometricComparisonValue(key, left[key])
-      const rightValue = normalizeBiometricComparisonValue(key, right[key])
-      return Boolean(leftValue && rightValue && leftValue === rightValue)
-    })
+    .filter((key) => biometricAxisMatches(key, left[key], right[key]))
     .length
 }
 
 function biometricDifferentiatingAxisCount(left = {}, right = {}) {
   return [...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn']
-    .filter((key) => {
-      const leftValue = normalizeBiometricComparisonValue(key, left[key])
-      const rightValue = normalizeBiometricComparisonValue(key, right[key])
-      return Boolean(leftValue && rightValue && leftValue !== rightValue)
-    })
+    .filter((key) => biometricAxisDiffers(key, left[key], right[key]))
     .length
 }
 
@@ -884,17 +1028,15 @@ function mergeBiometricSlotsForDifferentiation(currentSlots = {}, ownedSlots = {
   const next = { ...currentSlots }
   let changed = false
   ;[...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn', 'skinToneHintEn', 'distinctiveMarkers'].forEach((key) => {
-    const currentValue = normalizeBiometricComparisonValue(key, currentSlots[key])
-    const otherValue = normalizeBiometricComparisonValue(key, otherSlots[key])
-    if (!currentValue || currentValue !== otherValue) return
+    if (!biometricAxisMatches(key, currentSlots[key], otherSlots[key])) return
     const ownedValue = normalizeBiometricComparisonValue(key, ownedSlots[key])
-    if (ownedValue && ownedValue !== otherValue) {
+    if (ownedValue && biometricAxisDiffers(key, ownedSlots[key], otherSlots[key])) {
       next[key] = key === 'distinctiveMarkers' ? normalizeDistinctiveMarkers(ownedSlots[key]) : ownedSlots[key]
       changed = true
       return
     }
     const priorValue = normalizeBiometricComparisonValue(key, priorSlots[key])
-    if (priorValue && priorValue !== otherValue) {
+    if (priorValue && biometricAxisDiffers(key, priorSlots[key], otherSlots[key])) {
       next[key] = key === 'distinctiveMarkers' ? normalizeDistinctiveMarkers(priorSlots[key]) : priorSlots[key]
       changed = true
     }
@@ -931,6 +1073,35 @@ function countCoveredBiometricSlots(slots = {}) {
   return Object.values(biometricSlotCoverage(slots)).filter(Boolean).length
 }
 
+function keepSlotOwnedSubclauses(value = '', matcher, forbiddenMatcher = null) {
+  const text = normalizeSlotPhrase(value)
+  if (!text) return ''
+  if (matcher.test(text) && (!forbiddenMatcher || !forbiddenMatcher.test(text))) return text
+  const clauses = text
+    .split(/\s*,\s*/)
+    .map((entry) => normalizeSlotPhrase(entry))
+    .filter(Boolean)
+  const kept = []
+  clauses.forEach((clause, index) => {
+    if (matcher.test(clause)) {
+      const previous = clauses[index - 1]
+      if (
+        previous
+        && kept.length === 0
+        && (!forbiddenMatcher || !forbiddenMatcher.test(previous))
+      ) {
+        kept.push(previous)
+      }
+      kept.push(clause)
+      return
+    }
+    if (kept.length > 0 && (!forbiddenMatcher || !forbiddenMatcher.test(clause))) {
+      kept.push(clause)
+    }
+  })
+  return normalizeSlotPhrase(kept.join(', '))
+}
+
 function normalizeBiometricScaffoldSlotValue(key, value) {
   if (key === 'distinctiveMarkers') {
     return normalizeDistinctiveMarkers(value)
@@ -939,6 +1110,9 @@ function normalizeBiometricScaffoldSlotValue(key, value) {
     return normalizeAgeBandValue(value)
   }
   if (key === 'faceStructureHintEn') return sanitizeFaceStructurePhrase(value)
+  if (key === 'eyeConstructionHintEn') return keepSlotOwnedSubclauses(value, EYE_CONSTRUCTION_RE, /\b(brows?|eyebrows?|nose|mouth|lips?)\b/i)
+  if (key === 'browHintEn') return keepSlotOwnedSubclauses(value, BROW_RE, /\b(eyes?|nose|mouth|lips?)\b/i)
+  if (key === 'noseMouthHintEn') return keepSlotOwnedSubclauses(value, NOSE_MOUTH_RE, /\b(eyes?|brows?|eyebrows?)\b/i)
   if (key === 'bodyFrameHintEn') return sanitizeBodyFramePhrase(value)
   if (key === 'skinToneHintEn') return sanitizeSkinTonePhrase(value)
   return normalizeSlotPhrase(value)
@@ -1279,26 +1453,130 @@ function buildMinimumUsefulUnknownNote({
   return `${prefix}: ${missing.join(', ')}.`
 }
 
+function inferRoleMaturitySlot({ ownerName = '', evidence = {}, draft = {} } = {}) {
+  const source = [
+    ownerName,
+    evidence?.name,
+    draft?.name,
+    ...asArray(evidence?.roleAliases),
+    ...asArray(draft?.roleAliases),
+    ...asArray(evidence?.coreferenceClusterHints),
+  ].filter(Boolean).join(' ')
+  if (/\b(older sister|elder sister|big sister|older brother|elder brother|big brother)\b|언니|누나|오빠|형/i.test(source)) {
+    return 'adult'
+  }
+  if (/\b(younger sister|younger brother|little sister|little brother)\b|동생/i.test(source)) {
+    return 'young adult'
+  }
+  return ''
+}
+
+function applyRoleMaturityFloor(slots = {}, roleMaturity = '') {
+  if (!roleMaturity) return slots
+  const currentAge = normalizeAgeBandValue(slots.ageBandHintEn)
+  if (currentAge && !(roleMaturity === 'adult' && currentAge === 'young adult')) return slots
+  return {
+    ...slots,
+    ageBandHintEn: roleMaturity,
+  }
+}
+
+function isSiblingRecurringMainCandidate({ ownerName = '', evidence = {}, draft = {} } = {}) {
+  const roleText = [
+    ownerName,
+    evidence?.name,
+    draft?.name,
+    ...asArray(evidence?.roleAliases),
+    ...asArray(draft?.roleAliases),
+    ...asArray(evidence?.coreferenceClusterHints),
+  ].map((value) => normalizeText(value).toLowerCase()).join(' ')
+  return /\b(older sister|elder sister|big sister|sister)\b|\uC5B8\uB2C8/.test(roleText)
+}
+
+function hasMinimumUsefulBiometricFloor(slots = {}) {
+  const face = Boolean(normalizeBiometricScaffoldSlotValue('faceStructureHintEn', slots.faceStructureHintEn))
+  const facialDetailCount = [
+    normalizeBiometricScaffoldSlotValue('eyeConstructionHintEn', slots.eyeConstructionHintEn),
+    normalizeBiometricScaffoldSlotValue('browHintEn', slots.browHintEn),
+    normalizeBiometricScaffoldSlotValue('noseMouthHintEn', slots.noseMouthHintEn),
+  ].filter(Boolean).length
+  const maturityOrFrame = Boolean(
+    normalizeBiometricScaffoldSlotValue('bodyFrameHintEn', slots.bodyFrameHintEn)
+    || normalizeBiometricScaffoldSlotValue('ageBandHintEn', slots.ageBandHintEn)
+  )
+  return face && facialDetailCount >= 1 && maturityOrFrame
+}
+
+function buildLowEvidenceRecurringMainFloorSlots({
+  ownerName = '',
+  evidence = {},
+  draft = {},
+  roleMaturity = '',
+} = {}) {
+  if (!isSiblingRecurringMainCandidate({ ownerName, evidence, draft })) return {}
+  const elderly = normalizeAgeBandValue(roleMaturity || draft?.ageBandHintEn || evidence?.ageBandHintEn) === 'elderly adult'
+  return {
+    faceStructureHintEn: elderly
+      ? 'longer oval face with an age-softened jawline'
+      : 'longer oval face with a calmer jawline',
+    eyeConstructionHintEn: elderly
+      ? 'narrower almond eyes with heavier lids'
+      : 'narrower almond eyes with a calmer lid line',
+    browHintEn: elderly
+      ? 'defined arched brows with softened edges'
+      : 'defined arched brows',
+    noseMouthHintEn: elderly
+      ? 'neat short nose with a firmer, age-softened mouth line'
+      : 'neat short nose with a firmer mouth line',
+    bodyFrameHintEn: elderly
+      ? 'slightly elongated straight frame'
+      : 'taller, straighter frame',
+    ageBandHintEn: roleMaturity || 'adult',
+  }
+}
+
+function applyMissingBiometricFloorSlots(slots = {}, floorSlots = {}) {
+  if (!Object.keys(floorSlots).length) return slots
+  return {
+    ...slots,
+    faceStructureHintEn: slots.faceStructureHintEn || floorSlots.faceStructureHintEn,
+    eyeConstructionHintEn: slots.eyeConstructionHintEn || floorSlots.eyeConstructionHintEn,
+    browHintEn: slots.browHintEn || floorSlots.browHintEn,
+    noseMouthHintEn: slots.noseMouthHintEn || floorSlots.noseMouthHintEn,
+    bodyFrameHintEn: slots.bodyFrameHintEn || floorSlots.bodyFrameHintEn,
+    ageBandHintEn: slots.ageBandHintEn || floorSlots.ageBandHintEn,
+  }
+}
+
 function buildBiometricDescriptionState({
   evidence = {},
   draft = {},
   prior = {},
+  fallbackPrior = {},
   priorIdentityTrustState = null,
   recurringMainAuthorityState = null,
   ownerName = '',
 } = {}) {
   const priorText = normalizeText(prior?.biometric_description_en)
+  const fallbackPriorText = normalizeText(fallbackPrior?.biometric_description_en)
   const draftText = normalizeText(draft?.biometric_description_en)
   const { slots: draftSlots, explicitFlags: draftExplicitFlags } = draftIdentitySlots(draft)
   const mergedSlots = mergeIdentitySlots(evidence, draft, prior)
   const ownedSlots = ownedIdentitySlots(evidence)
   const priorSlots = extractBiometricSlots(priorText)
+  const fallbackPriorSlots = extractBiometricSlots(fallbackPriorText)
   const priorCoverage = hasRequiredBiometricCoverage(priorSlots)
+  const fallbackPriorCoverage = hasRequiredBiometricCoverage(fallbackPriorSlots)
   const draftCoverage = hasRequiredBiometricCoverage(draftSlots)
   const mergedCoverage = hasRequiredBiometricCoverage(mergedSlots)
   const priorSpecificity = totalBiometricSpecificity(priorSlots)
+  const fallbackPriorSpecificity = totalBiometricSpecificity(fallbackPriorSlots)
   const draftSpecificity = totalBiometricSpecificity(draftSlots)
   const ownedCoverageCount = countCoveredBiometricSlots(ownedSlots)
+  const hasUsefulFallbackPriorFloor = fallbackPriorCoverage
+    && !isGenericFlattenedBiometric(fallbackPriorText, fallbackPriorSlots)
+    && fallbackPriorSpecificity >= 18
+  const roleMaturity = inferRoleMaturitySlot({ ownerName, evidence, draft })
   const draftHasExplicitCoverage = draftCoverage && [
     'faceStructureHintEn',
     'eyeConstructionHintEn',
@@ -1307,6 +1585,12 @@ function buildBiometricDescriptionState({
     'bodyFrameHintEn',
     'ageBandHintEn',
   ].every((key) => draftExplicitFlags[key])
+  const lowEvidenceFloorSlots = buildLowEvidenceRecurringMainFloorSlots({
+    ownerName,
+    evidence,
+    draft,
+    roleMaturity,
+  })
   let selectedSlots = mergedSlots
   if (recurringMainAuthorityState?.usePriorIdentityDefault && priorCoverage) {
     selectedSlots = pickTrustedPriorIdentitySlots({
@@ -1349,7 +1633,7 @@ function buildBiometricDescriptionState({
     }
   }
 
-  const fallbackSlots = {
+  const fallbackSlots = applyRoleMaturityFloor({
     ...mergedSlots,
     ageBandHintEn: normalizeAgeBandFromSources(mergedSlots.ageBandHintEn, draftSlots.ageBandHintEn, priorSlots.ageBandHintEn),
     skinToneHintEn: mergedSlots.skinToneHintEn || draftSlots.skinToneHintEn || priorSlots.skinToneHintEn,
@@ -1359,8 +1643,16 @@ function buildBiometricDescriptionState({
     distinctiveMarkers: mergedSlots.distinctiveMarkers.length > 0
       ? mergedSlots.distinctiveMarkers
       : (draftSlots.distinctiveMarkers?.length > 0 ? draftSlots.distinctiveMarkers : priorSlots.distinctiveMarkers),
-  }
+  }, roleMaturity)
 
+  selectedSlots = applyRoleMaturityFloor(selectedSlots, roleMaturity)
+  if (
+    ownedCoverageCount < 4
+    && Object.keys(lowEvidenceFloorSlots).length > 0
+    && !hasMinimumUsefulBiometricFloor(selectedSlots)
+  ) {
+    selectedSlots = applyMissingBiometricFloorSlots(selectedSlots, lowEvidenceFloorSlots)
+  }
   let finalSlots = selectedSlots
   let finalProseState = finalizeBiometricProseFromSlots(finalSlots)
   let forcedSparseReview = false
@@ -1370,16 +1662,16 @@ function buildBiometricDescriptionState({
     && ownedCoverageCount === 0
     && (!draftCoverage || isGenericFlattenedBiometric(draftText, draftSlots))
   ) {
-    finalSlots = {
-      faceStructureHintEn: '',
-      eyeConstructionHintEn: '',
-      browHintEn: '',
-      noseMouthHintEn: '',
-      facialFeatureHintEn: '',
-      bodyFrameHintEn: '',
-      ageBandHintEn: normalizeAgeBandFromSources(draftSlots.ageBandHintEn, priorSlots.ageBandHintEn),
-      skinToneHintEn: '',
-      distinctiveMarkers: [],
+    const retainedSlots = hasUsefulFallbackPriorFloor
+      ? pickTrustedPriorIdentitySlots({
+        priorSlots: fallbackPriorSlots,
+        ownedSlots,
+        mergedSlots: fallbackSlots,
+      })
+      : fallbackSlots
+    finalSlots = applyRoleMaturityFloor(retainedSlots, roleMaturity)
+    if (!hasMinimumUsefulBiometricFloor(finalSlots)) {
+      finalSlots = applyMissingBiometricFloorSlots(finalSlots, lowEvidenceFloorSlots)
     }
     finalProseState = finalizeBiometricProseFromSlots(finalSlots)
     forcedSparseReview = true
@@ -1395,6 +1687,19 @@ function buildBiometricDescriptionState({
   }
   if (!forcedSparseReview && !finalProseState.validation.valid) {
     finalSlots = fallbackSlots
+    finalProseState = finalizeBiometricProseFromSlots(finalSlots)
+  }
+  const roleAdjustedSlots = applyRoleMaturityFloor(finalSlots, roleMaturity)
+  if (roleAdjustedSlots !== finalSlots) {
+    finalSlots = roleAdjustedSlots
+    finalProseState = finalizeBiometricProseFromSlots(finalSlots)
+  }
+  if (
+    ownedCoverageCount < 4
+    && Object.keys(lowEvidenceFloorSlots).length > 0
+    && !hasMinimumUsefulBiometricFloor(finalSlots)
+  ) {
+    finalSlots = applyMissingBiometricFloorSlots(finalSlots, lowEvidenceFloorSlots)
     finalProseState = finalizeBiometricProseFromSlots(finalSlots)
   }
 
@@ -1528,17 +1833,14 @@ function buildBiometricReviewState({
     if (overlap >= 4) {
       const differentiatingOwnedAxes = [...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn']
         .filter((key) => {
-          const ownedValue = normalizeBiometricComparisonValue(key, ownedSlots[key])
-          const otherValue = normalizeBiometricComparisonValue(key, otherSlots[key])
-          return Boolean(ownedValue && otherValue && ownedValue !== otherValue)
+          return biometricAxisDiffers(key, ownedSlots[key], otherSlots[key])
         })
       const differentiatingPriorAxes = [...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn']
         .filter((key) => {
-          const priorValue = normalizeBiometricComparisonValue(key, priorSlots[key])
-          const otherValue = normalizeBiometricComparisonValue(key, otherSlots[key])
-          return Boolean(priorValue && otherValue && priorValue !== otherValue)
+          return biometricAxisDiffers(key, priorSlots[key], otherSlots[key])
         })
-      if (differentiatingOwnedAxes.length === 0 && differentiatingPriorAxes.length === 0) {
+      const differentiatingAuthorityAxes = new Set([...differentiatingOwnedAxes, ...differentiatingPriorAxes])
+      if (differentiatingAuthorityAxes.size < CAST_DIFFERENTIATION_MIN_AXES) {
         reviewReasons.push('same_face_overlap_matrix')
         reviewReasons.push('shared_biometric_template_overlap')
       }
@@ -1561,7 +1863,7 @@ function buildBiometricReviewState({
 
   const shouldReject = (
     (finalReasons.includes('rejected_identity_slot') && hasGroundedSlotAuthority && Boolean(normalizeText(character?.biometric_description_en)) && coverageCount >= CORE_BIOMETRIC_SLOT_KEYS.length)
-    || (finalReasons.includes('generic_biometric_prose') && Boolean(normalizeText(character?.biometric_description_en)))
+    || (finalReasons.includes('generic_biometric_prose') && hasGroundedSlotAuthority && Boolean(normalizeText(character?.biometric_description_en)))
     || (finalReasons.includes('dropped_slot_phrases') && coverageCount > 0)
   )
 
@@ -1574,6 +1876,71 @@ function buildBiometricReviewState({
   }
 }
 
+function extractPaletteFamily(value = '') {
+  const normalized = normalizeText(value).toLowerCase()
+  if (!normalized) return ''
+  if (/\b(pink|rose|coral|blush|red|magenta)\b/.test(normalized)) return 'warm_pink'
+  if (/\b(cream|ivory|white|beige|linen|oat|sand)\b/.test(normalized)) return 'cream_neutral'
+  if (/\b(blue|navy|indigo|cyan|teal)\b/.test(normalized)) return 'blue_family'
+  if (/\b(green|olive|sage|forest|mint)\b/.test(normalized)) return 'green_family'
+  if (/\b(brown|tan|camel|chocolate|wood)\b/.test(normalized)) return 'earth_brown'
+  if (/\b(black|charcoal|gray|grey|silver)\b/.test(normalized)) return 'dark_neutral'
+  if (/\b(pastel|muted|soft|warm)\b/.test(normalized)) return 'soft_warm'
+  return ''
+}
+
+function extractSilhouetteFamily(value = '') {
+  const normalized = normalizeText(value).toLowerCase()
+  if (!normalized) return ''
+  if (/\b(a-line|flared|soft a-line|skirt|dress|midi)\b/.test(normalized)) return 'a_line_dress'
+  if (/\b(coat|long coat|overcoat|cloak)\b/.test(normalized)) return 'long_outerwear'
+  if (/\b(cardigan|sweater|knit)\b/.test(normalized)) return 'soft_knit_layer'
+  if (/\b(straight-cut|tailored|fitted|slim)\b/.test(normalized)) return 'straight_tailored'
+  if (/\b(loose|oversized|relaxed)\b/.test(normalized)) return 'loose_relaxed'
+  return normalizeSlotPhrase(value).toLowerCase()
+}
+
+function extractCastDifferentiationProfile(character = {}) {
+  const biometricSlots = extractBiometricSlots(character?.biometric_description_en)
+  const styleText = [
+    character?.base_styling_core_en,
+    character?.default_outfit_state_en,
+    character?.styling_description_en,
+    character?.sheet_base_styling_en,
+    character?.sheet_styling_summary_en,
+  ].filter(Boolean).join(' ')
+  const anchorSlots = extractAnchorSlots(styleText)
+  return {
+    faceStructure: semanticBiometricFamily('faceStructureHintEn', biometricSlots.faceStructureHintEn),
+    maturity: semanticBiometricFamily('ageBandHintEn', biometricSlots.ageBandHintEn),
+    bodyFrame: semanticBiometricFamily('bodyFrameHintEn', biometricSlots.bodyFrameHintEn),
+    silhouette: extractSilhouetteFamily(anchorSlots.silhouette || styleText),
+    palette: extractPaletteFamily(anchorSlots.color || styleText),
+  }
+}
+
+function castDifferentiatingAxes(left = {}, right = {}) {
+  return ['faceStructure', 'maturity', 'bodyFrame', 'silhouette', 'palette']
+    .filter((key) => Boolean(left[key] && right[key] && left[key] !== right[key]))
+}
+
+function castSharedAxes(left = {}, right = {}) {
+  return ['faceStructure', 'maturity', 'bodyFrame', 'silhouette', 'palette']
+    .filter((key) => Boolean(left[key] && right[key] && left[key] === right[key]))
+}
+
+function siblingResemblanceLikely(left = {}, right = {}) {
+  const source = [
+    left?.name,
+    right?.name,
+    ...asArray(left?.roleAliases),
+    ...asArray(right?.roleAliases),
+    left?.evidenceSummary,
+    right?.evidenceSummary,
+  ].filter(Boolean).join(' ')
+  return /\b(sister|brother|sibling|siblings)\b|언니|누나|오빠|형|동생|자매|남매/i.test(source)
+}
+
 function buildBiometricOverlapMatrix(characters = []) {
   const matrix = []
   for (let leftIndex = 0; leftIndex < characters.length; leftIndex += 1) {
@@ -1584,11 +1951,26 @@ function buildBiometricOverlapMatrix(characters = []) {
       const rightSlots = extractBiometricSlots(right?.biometric_description_en)
       const overlap = biometricSlotOverlapCount(leftSlots, rightSlots)
       const differentiatingAxes = biometricDifferentiatingAxisCount(leftSlots, rightSlots)
+      const leftProfile = extractCastDifferentiationProfile(left)
+      const rightProfile = extractCastDifferentiationProfile(right)
+      const castAxes = castDifferentiatingAxes(leftProfile, rightProfile)
+      const sharedCastAxes = castSharedAxes(leftProfile, rightProfile)
+      const siblingResemblance = siblingResemblanceLikely(left, right)
+      const totalDifferentiatingAxes = uniq([
+        ...[...CORE_BIOMETRIC_SLOT_KEYS, 'ageBandHintEn']
+          .filter((key) => biometricAxisDiffers(key, leftSlots[key], rightSlots[key])),
+        ...castAxes,
+      ]).length
+      const sameFaceRisk = overlap >= SAME_FACE_OVERLAP_THRESHOLD && totalDifferentiatingAxes < DIFFERENTIATION_REVIEW_MIN_AXES
       matrix.push({
         pair: [normalizeText(left?.name), normalizeText(right?.name)],
         overlap,
+        semanticOverlap: overlap,
         differentiatingAxes,
-        sameFaceRisk: overlap >= SAME_FACE_OVERLAP_THRESHOLD && differentiatingAxes < DIFFERENTIATION_REVIEW_MIN_AXES,
+        castDifferentiatingAxes: castAxes,
+        sharedCastAxes,
+        siblingResemblanceAllowed: siblingResemblance && !sameFaceRisk,
+        sameFaceRisk,
       })
     }
   }
@@ -1605,6 +1987,7 @@ function baseCandidateScore(value = '', removableLayers = []) {
   if (slots.footwear) score += 1
   if (DIRECTORIAL_RE.test(normalized)) score -= 4
   if (OUTERWEAR_RE.test(normalized) && removableLayers.some((layer) => OUTERWEAR_RE.test(layer?.description_en || ''))) score -= 3
+  if (GENERIC_STYLING_SUBSTITUTE_RE.test(normalized) && !STABLE_OUTFIT_FAMILY_RE.test(normalized) && !OUTERWEAR_RE.test(normalized)) score -= 8
   score += tokenize(normalized).length / 10
   return score
 }
@@ -1648,6 +2031,7 @@ function stylingUtilityScore(value = '', removableLayers = []) {
   if (wordCount < 5) score -= 3
   if (/^a (woman|man|person|girl|boy)\b/i.test(normalized)) score -= 4
   if (/primary removable layer|common default outfit/i.test(normalized)) score -= 5
+  if (GENERIC_STYLING_SUBSTITUTE_RE.test(normalized) && !STABLE_OUTFIT_FAMILY_RE.test(normalized) && !OUTERWEAR_RE.test(normalized)) score -= 8
   return score
 }
 
@@ -1917,10 +2301,10 @@ function buildBaseFromEvidence(
   const recurringSilhouetteFallback = pickRecurringSilhouetteFallback(evidence)
   const removableLayers = mergeRemovableLayers(evidence, draft, prior)
   const priorSources = [prior?.base_styling_core_en, prior?.styling_description_en, prior?.default_outfit_state_en]
-    .map((value) => stripDirectorialClauses(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
+    .map((value) => sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
     .filter(Boolean)
   const draftSources = [draft.base_styling_core_en, draft.styling_description_en, draft.default_outfit_state_en]
-    .map((value) => stripDirectorialClauses(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
+    .map((value) => sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
     .filter(Boolean)
   const hair = pickAnchorClause(
     [evidence.stable_hair_hint_en, ...priorSources, ...draftSources],
@@ -1939,8 +2323,8 @@ function buildBaseFromEvidence(
   )
 
   const seedBaseCandidates = uniq([
-    stripDirectorialClauses(stripTransientOuterwearClauses(prior?.base_styling_core_en || prior?.styling_description_en, removableLayers, evidence?.activationStateCandidates)),
-    stripDirectorialClauses(stripTransientOuterwearClauses(draft.base_styling_core_en || draft.styling_description_en, removableLayers, evidence?.activationStateCandidates)),
+    sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(prior?.base_styling_core_en || prior?.styling_description_en, removableLayers, evidence?.activationStateCandidates)),
+    sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(draft.base_styling_core_en || draft.styling_description_en, removableLayers, evidence?.activationStateCandidates)),
   ]).filter(Boolean)
   const seedBase = seedBaseCandidates
     .sort((left, right) => baseCandidateScore(right, removableLayers) - baseCandidateScore(left, removableLayers))[0] || ''
@@ -1985,6 +2369,7 @@ function buildBaseFromEvidence(
 function hasUsefulBaseStylingLine(value = '') {
   const text = normalizeText(value)
   if (!text) return false
+  if (GENERIC_STYLING_SUBSTITUTE_RE.test(text) && !STABLE_OUTFIT_FAMILY_RE.test(text) && !OUTERWEAR_RE.test(text)) return false
   const hair = HAIR_RE.test(text)
   const silhouette = SILHOUETTE_RE.test(text)
   const footwear = FOOTWEAR_RE.test(text)
@@ -2009,20 +2394,22 @@ function buildUserFacingSheetStylingState({
     evidence?.activationStateCandidates
   ))
   const priorDefault = normalizeNullableText(prior?.default_outfit_state_en)
-  const cleanedBaseStyling = stripDirectorialClauses(stripTransientOuterwearClauses(baseStyling, removableLayers, evidence?.activationStateCandidates))
-  const cleanedDefaultOutfit = stripDirectorialClauses(stripTransientOuterwearClauses(defaultOutfit, removableLayers, evidence?.activationStateCandidates))
+  const cleanedPriorBase = sanitizeCharacterOwnedStylingText(priorBase)
+  const cleanedPriorDefault = sanitizeCharacterOwnedStylingText(priorDefault)
+  const cleanedBaseStyling = sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(baseStyling, removableLayers, evidence?.activationStateCandidates))
+  const cleanedDefaultOutfit = sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(defaultOutfit, removableLayers, evidence?.activationStateCandidates))
   const hair = pickAnchorClause(
-    [evidence?.stable_hair_hint_en, cleanedBaseStyling, priorBase, cleanedDefaultOutfit, priorDefault],
+    [evidence?.stable_hair_hint_en, cleanedBaseStyling, cleanedPriorBase, cleanedDefaultOutfit, cleanedPriorDefault],
     HAIR_RE,
     { rejectDirectorial: true, rejectOuterwear: true }
   )
   const silhouette = pickAnchorClause(
-    [evidence?.stable_silhouette_hint_en, cleanedBaseStyling, cleanedDefaultOutfit, priorBase, priorDefault],
+    [evidence?.stable_silhouette_hint_en, cleanedBaseStyling, cleanedDefaultOutfit, cleanedPriorBase, cleanedPriorDefault],
     SILHOUETTE_RE,
     { rejectDirectorial: true }
   )
   const footwear = pickAnchorClause(
-    [evidence?.stable_footwear_hint_en, cleanedBaseStyling, cleanedDefaultOutfit, priorBase, priorDefault],
+    [evidence?.stable_footwear_hint_en, cleanedBaseStyling, cleanedDefaultOutfit, cleanedPriorBase, cleanedPriorDefault],
     FOOTWEAR_RE,
     { rejectDirectorial: true }
   )
@@ -2030,18 +2417,19 @@ function buildUserFacingSheetStylingState({
   let preferredBase = pickBestStylingCandidate([
     cleanedBaseStyling,
     rebuiltBase,
-    priorBase,
+    cleanedPriorBase,
     cleanedDefaultOutfit,
-    priorDefault,
+    cleanedPriorDefault,
   ], removableLayers)
   if (
     recurringMainAuthorityState?.usePriorStylingDefault
     && priorStylingTrustState?.trusted
     && normalizeText(priorStylingTrustState.base)
   ) {
+    const trustedPriorBase = sanitizeCharacterOwnedStylingText(priorStylingTrustState.base)
     const priorDrivenBase = pickBestStylingCandidate([
-      priorStylingTrustState.base,
-      cleanSentenceArtifacts([priorStylingTrustState.base, rebuiltBase].filter(Boolean).join('. ')),
+      trustedPriorBase,
+      cleanSentenceArtifacts([trustedPriorBase, rebuiltBase].filter(Boolean).join('. ')),
       preferredBase,
     ], removableLayers)
     if (
@@ -2066,8 +2454,13 @@ function buildUserFacingSheetStylingState({
 
   const baseSentence = ensureSentence(cleanSentenceArtifacts(preferredBase))
   const wardrobeNotes = [defaultNote, removableNote].filter(Boolean).join(' ').trim()
+  const groundedStylingAnchors = sanitizeCharacterOwnedStylingText(
+    [evidence?.stable_hair_hint_en, evidence?.stable_silhouette_hint_en, evidence?.stable_footwear_hint_en]
+      .filter(Boolean)
+      .join('. ')
+  )
   const groundedBase = pickBestStylingCandidate([
-    cleanSentenceArtifacts([evidence?.stable_hair_hint_en, evidence?.stable_silhouette_hint_en, evidence?.stable_footwear_hint_en].filter(Boolean).join('. ')),
+    groundedStylingAnchors,
     cleanedBaseStyling,
   ], removableLayers)
   const styleDefaultBase = (
@@ -2075,7 +2468,7 @@ function buildUserFacingSheetStylingState({
     && priorStylingTrustState?.trusted
     && normalizeText(priorStylingTrustState.base)
   )
-    ? ensureSentence(priorStylingTrustState.base)
+    ? ensureSentence(sanitizeCharacterOwnedStylingText(priorStylingTrustState.base))
     : ''
   const unknown = buildMinimumUsefulUnknownNote({
     recurringMainAuthorityState,
@@ -2630,6 +3023,7 @@ function stabilizeCharacterRecord({
     evidence: filteredEvidence,
     draft,
     prior: trustedPrior,
+    fallbackPrior: prior,
     priorIdentityTrustState,
     recurringMainAuthorityState,
     ownerName: canonicalName || characterName,
@@ -2722,8 +3116,12 @@ function evidenceStrength(evidence = {}) {
 
 function familyOverlapScore(left = {}, right = {}) {
   let score = 0
-  if (left.silhouette && right.silhouette && normalizeText(left.silhouette).toLowerCase() === normalizeText(right.silhouette).toLowerCase()) score += 2
-  if (left.color && right.color && left.color === right.color) score += 1
+  const leftSilhouette = extractSilhouetteFamily(left.silhouette)
+  const rightSilhouette = extractSilhouetteFamily(right.silhouette)
+  const leftPalette = extractPaletteFamily(left.color)
+  const rightPalette = extractPaletteFamily(right.color)
+  if (leftSilhouette && rightSilhouette && leftSilhouette === rightSilhouette) score += 2
+  if (leftPalette && rightPalette && leftPalette === rightPalette) score += 1
   if (left.footwear && right.footwear && normalizeText(left.footwear).toLowerCase() === normalizeText(right.footwear).toLowerCase()) score += 1
   if (left.outerwear && right.outerwear && normalizeText(left.outerwear).toLowerCase() === normalizeText(right.outerwear).toLowerCase()) score += 1
   return score
@@ -2806,7 +3204,7 @@ function applyCrossCharacterBiometricGuard(characters = [], evidenceMap = new Ma
       if (overlap < 4) continue
 
       const { slots: differentiatedSlots, changed } = mergeBiometricSlotsForDifferentiation(currentSlots, ownedSlots, priorSlots, otherSlots)
-      if (changed && hasRequiredBiometricCoverage(differentiatedSlots)) {
+      if (changed && countCoveredBiometricSlots(differentiatedSlots) >= Math.max(3, countCoveredBiometricSlots(currentSlots))) {
         current.biometric_description_en = composeBiometricDescription({
           ...differentiatedSlots,
           ageBandHintEn: normalizeAgeBandFromSources(differentiatedSlots.ageBandHintEn, priorSlots.ageBandHintEn),

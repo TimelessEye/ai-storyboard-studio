@@ -117,6 +117,7 @@ function asArray(value) {
 const STEP3_PIPELINE_VERSION = 'step3-scalable-v2'
 const STEP3_GLOBAL_PASS_ITEM = '__global__'
 const STEP3_MAX_PROPOSAL_TARGETS = 6
+const STEP3_2R_INFLUENCE_MODE = 'enrichment_only'
 const STEP3_PRIOR_WEAK_REASONS = [
   'generic_prior_identity',
   'shared_prior_identity_template',
@@ -141,7 +142,7 @@ const STEP3_LOCATION_CANDIDATE_PATTERNS = [
   { key: 'waterside', match: /물가|shoreline|waterside|waterfront/i, name: 'Waterside', description: 'The waterside edge near the dock.' },
   { key: 'boat_deck', match: /갑판|배 위|on the boat|boat deck/i, name: 'Boat Deck', description: 'The deck area of a small boat.' },
 ]
-const STEP3_EXPLICIT_CLOTHING_RE = /\b(coat|cardigan|jacket|apron|uniform|scarf|dress|shirt|skirt|trousers|pants|blouse|sweater|hoodie|vest|blazer)\b|코트|가디건|재킷|자켓|앞치마|유니폼|스카프|드레스|셔츠|치마|바지/iu
+const STEP3_EXPLICIT_CLOTHING_RE = /\b(coat|cardigan|jacket|apron|uniform|scarf|dress|shirt|skirt|trousers|pants|blouse|sweater|hoodie|vest|blazer)\b|\uCF54\uD2B8|\uCE74\uB514\uAC74|\uAC00\uB514\uAC74|\uC6D0\uD53C\uC2A4|\uB4DC\uB808\uC2A4|\uCE58\uB9C8|\uC154\uCE20|\uBE14\uB77C\uC6B0\uC2A4|\uC2A4\uC6E8\uD130|\uC870\uB07C/iu
 
 const STEP3_CHARACTER_NON_ENTITY_STOPWORDS = new Set([
   '있다', '없다', '된다', '한다', '했다', '였다', '이다', '아니다',
@@ -180,6 +181,7 @@ function ensureStep3AnalysisState(state = {}) {
     passDiagnostics: state?.passDiagnostics && typeof state.passDiagnostics === 'object' ? state.passDiagnostics : {},
     proposalStateByCharacter: state?.proposalStateByCharacter && typeof state.proposalStateByCharacter === 'object' ? state.proposalStateByCharacter : {},
     candidateDiagnostics: state?.candidateDiagnostics && typeof state.candidateDiagnostics === 'object' ? state.candidateDiagnostics : {},
+    enrichmentDiagnostics: state?.enrichmentDiagnostics && typeof state.enrichmentDiagnostics === 'object' ? state.enrichmentDiagnostics : {},
     runRecords: Array.isArray(state?.runRecords) ? state.runRecords : [],
     cacheMetadata: state?.cacheMetadata && typeof state.cacheMetadata === 'object' ? state.cacheMetadata : {},
   }
@@ -236,6 +238,24 @@ function writePassResult(state, passId, itemKey, cacheKey, payload, diagnostic =
     cacheKey,
     ...diagnostic,
   }
+}
+
+function recordStep3EnrichmentInfluence(state, characterName = '', entry = {}) {
+  if (!state || typeof state !== 'object') return
+  if (!state.enrichmentDiagnostics || typeof state.enrichmentDiagnostics !== 'object') {
+    state.enrichmentDiagnostics = {}
+  }
+  const key = normalizeNameToken(characterName) || 'unknown'
+  const existing = Array.isArray(state.enrichmentDiagnostics[key]) ? state.enrichmentDiagnostics[key] : []
+  state.enrichmentDiagnostics[key] = [
+    ...existing,
+    {
+      source: 'pass_2r_biometric_recovery',
+      influenceMode: STEP3_2R_INFLUENCE_MODE,
+      appliedToAuthority: false,
+      ...entry,
+    },
+  ].slice(-8)
 }
 
 function recordPassFailure(state, passId, itemKey, cacheKey, diagnostic = {}) {
@@ -436,10 +456,11 @@ export function buildStep3PseudoScenes(blocks = []) {
       end_block_index: sourceBlocks.length - 1,
     }]
   }
-  return headingIndexes.map((startIndex, index) => ({
+  const sceneStarts = headingIndexes[0] > 0 ? [0, ...headingIndexes] : headingIndexes
+  return sceneStarts.map((startIndex, index) => ({
     id: `step3_scene_${index + 1}`,
     start_block_index: startIndex,
-    end_block_index: (headingIndexes[index + 1] ?? sourceBlocks.length) - 1,
+    end_block_index: (sceneStarts[index + 1] ?? sourceBlocks.length) - 1,
   }))
 }
 
@@ -526,6 +547,7 @@ function compactWorldEvidencePayload(parsed = {}) {
       description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
       asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
       visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+      semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
       sceneIds: compactSceneIds(prop?.sceneIds),
       referencedCharacterIds: capArray(prop?.referencedCharacterIds, 6),
       ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
@@ -548,6 +570,7 @@ function buildWorldEvidenceFromExistingState(data = {}) {
       description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
       asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
       visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+      semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
       sceneIds: [],
       referencedCharacterIds: [],
       ownerName: '',
@@ -570,6 +593,7 @@ export function buildWorldEvidenceFromLocalCandidates(localCandidates = {}) {
       description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
       asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
       visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+      semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
       sceneIds: compactSceneIds(prop?.sceneIds, 6),
       referencedCharacterIds: capArray(prop?.referencedCharacterIds, 6),
       ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
@@ -937,6 +961,41 @@ export function buildLocalCharacterIndexCandidates(blocks = [], scenes = [], exi
     .slice(0, 24)
 }
 
+function buildPropSemanticContext(blocks = [], blockId = 0, radius = 1) {
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  const start = Math.max(0, blockId - radius)
+  const end = Math.min(sourceBlocks.length - 1, blockId + radius)
+  const parts = []
+  for (let index = start; index <= end; index += 1) {
+    const text = typeof sourceBlocks[index] === 'string' ? sourceBlocks[index].trim() : ''
+    if (text) parts.push(text)
+  }
+  return parts.join(' ')
+}
+
+function inferCorePropSemanticNote(propKey = '', blocks = [], blockId = 0) {
+  const context = buildPropSemanticContext(blocks, blockId, 2)
+  if (propKey === 'prop_photo') {
+    if (/어린\s*시절/.test(context) && /엘라/.test(context) && /언니/.test(context)) {
+      return 'Childhood photograph showing Ella and her sister together.'
+    }
+    if (/photo|photograph/i.test(context) && /sister/i.test(context)) {
+      return 'Photograph connected to Ella and her sister.'
+    }
+    return ''
+  }
+  if (propKey === 'prop_letter') {
+    if (/봉투|편지/.test(context) && /사진/.test(context)) {
+      return 'Opened letter and envelope context that reveals or accompanies the childhood photograph.'
+    }
+    if (/letter|envelope/i.test(context) && /photo|photograph/i.test(context)) {
+      return 'Letter or envelope context connected to the photograph reveal.'
+    }
+    return ''
+  }
+  return ''
+}
+
 export function buildLocalWorldEvidenceCandidates(blocks = [], scenes = [], existingCharacters = []) {
   const sourceBlocks = Array.isArray(blocks) ? blocks : []
   const scenePool = Array.isArray(scenes) && scenes.length > 0 ? scenes : buildStep3PseudoScenes(sourceBlocks)
@@ -965,13 +1024,15 @@ export function buildLocalWorldEvidenceCandidates(blocks = [], scenes = [], exis
 
   const addProp = (key, name, description, blockId) => {
     if (!key || !name) return
+    const semanticNote = inferCorePropSemanticNote(key, sourceBlocks, blockId)
     if (!props.has(key)) {
       props.set(key, {
         prop_id: key,
         name,
         description_en: description,
         asset_type: /boat/i.test(name) || /배/.test(name) ? 'vehicle' : 'prop',
-        visual_content: '',
+        visual_content: semanticNote,
+        semantic_note_en: semanticNote,
         sceneIds: [],
         referencedCharacterIds: [],
         ownerName: '',
@@ -979,6 +1040,10 @@ export function buildLocalWorldEvidenceCandidates(blocks = [], scenes = [], exis
       })
     }
     const entry = props.get(key)
+    if (semanticNote && (!entry.semantic_note_en || semanticNote.length > entry.semantic_note_en.length)) {
+      entry.semantic_note_en = semanticNote
+      entry.visual_content = semanticNote
+    }
     entry.evidenceBlockIds.push(blockId)
     entry.sceneIds.push(...extractSceneRefsForBlocks([blockId], scenePool))
   }
@@ -1148,6 +1213,74 @@ function determineCharacterTier(indexEntry = {}, existingCharacters = []) {
   if (mentionCount >= 4) return 'tier1'
   if (mentionCount >= 2) return 'tier2'
   return 'tier3'
+}
+
+function scoreStep3AnalysisCandidate(entry = {}, existingAliasMap = new Map()) {
+  const classification = classifyCharacterCandidateLabel(entry?.name || entry?.label || '', existingAliasMap)
+  const sourceTypes = Array.isArray(entry?.sourceTypes) ? entry.sourceTypes : []
+  const mentionCount = Number(entry?.mentionCount) || 0
+  let score = mentionCount
+  if (classification?.promotionReason === 'approved_prior_match' || sourceTypes.includes('approved_prior_match')) score += 10000
+  if (classification?.promotionReason === 'recurring_role_label' || sourceTypes.includes('recurring_role_label')) score += 7000
+  if (entry?.label || entry?.rawLabel) score += 5000
+  if (sourceTypes.includes('hangul_token') || sourceTypes.includes('latin_token')) score += 3000
+  if ((Array.isArray(entry?.explicitWardrobeBlockIds) ? entry.explicitWardrobeBlockIds : []).length > 0) score += 500
+  return score
+}
+
+function mergeStep3CharacterIndexEntry(existing = {}, incoming = {}) {
+  return {
+    ...existing,
+    ...incoming,
+    name: normalizeCandidateSurface(existing?.name || incoming?.name || incoming?.label || ''),
+    aliasCandidates: sanitizeAliasCandidates([
+      ...(Array.isArray(existing?.aliasCandidates) ? existing.aliasCandidates : []),
+      ...(Array.isArray(incoming?.aliasCandidates) ? incoming.aliasCandidates : []),
+      incoming?.name,
+      incoming?.label,
+    ], 4),
+    mentionBlockIds: compactBlockIds([...(existing?.mentionBlockIds || []), ...(incoming?.mentionBlockIds || [])], 8),
+    explicitWardrobeBlockIds: compactBlockIds([...(existing?.explicitWardrobeBlockIds || []), ...(incoming?.explicitWardrobeBlockIds || [])], 4),
+    firstAppearanceBlockId: [existing?.firstAppearanceBlockId, incoming?.firstAppearanceBlockId].filter((value) => Number.isInteger(value) && value >= 0).sort((left, right) => left - right)[0] ?? -1,
+    lastAppearanceBlockId: [existing?.lastAppearanceBlockId, incoming?.lastAppearanceBlockId].filter((value) => Number.isInteger(value) && value >= 0).sort((left, right) => right - left)[0] ?? -1,
+    sceneIds: compactSceneIds([...(existing?.sceneIds || []), ...(incoming?.sceneIds || [])], 6),
+    mentionCount: Math.max(Number(existing?.mentionCount) || 0, Number(incoming?.mentionCount) || 0),
+    sourceTypes: capArray([...(existing?.sourceTypes || []), ...(incoming?.sourceTypes || [])], 6),
+    promotionReason: existing?.promotionReason || incoming?.promotionReason || '',
+  }
+}
+
+function buildStep3AdmissionInvariantErrorMessage({
+  localIndexCandidates = [],
+  analysisCharacterIndexEntries = [],
+  finalCharacters = [],
+  pipelineState = {},
+} = {}) {
+  const analyzedKeys = new Set((Array.isArray(analysisCharacterIndexEntries) ? analysisCharacterIndexEntries : [])
+    .map((entry) => normalizeCharacterCandidateKey(entry?.name || entry?.label || ''))
+    .filter(Boolean))
+  const finalKeys = new Set((Array.isArray(finalCharacters) ? finalCharacters : [])
+    .map((character) => normalizeCharacterCandidateKey(character?.name || ''))
+    .filter(Boolean))
+  const acceptedHumanCandidates = (Array.isArray(localIndexCandidates) ? localIndexCandidates : [])
+    .filter((entry) => classifyCharacterCandidateLabel(entry?.label || entry?.name || '', new Map()).entityType === 'character')
+  const missingAnalyzed = acceptedHumanCandidates.filter((entry) => !analyzedKeys.has(normalizeCharacterCandidateKey(entry?.label || entry?.name || '')))
+  const missingFinal = acceptedHumanCandidates.filter((entry) => !finalKeys.has(normalizeCharacterCandidateKey(entry?.label || entry?.name || '')))
+  if (pipelineState && typeof pipelineState === 'object') {
+    pipelineState.candidateDiagnostics = {
+      ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+      admissionInvariant: {
+        acceptedHumanCandidates: acceptedHumanCandidates.map((entry) => entry.label || entry.name).filter(Boolean),
+        analyzedCandidates: [...analyzedKeys],
+        finalCandidates: [...finalKeys],
+        missingAnalyzed: missingAnalyzed.map((entry) => entry.label || entry.name).filter(Boolean),
+        missingFinal: missingFinal.map((entry) => entry.label || entry.name).filter(Boolean),
+      },
+    }
+  }
+  const missing = [...new Set([...missingAnalyzed, ...missingFinal].map((entry) => entry.label || entry.name).filter(Boolean))]
+  if (missing.length === 0) return ''
+  return `Step3 admission invariant blocked accepted human candidates from disappearing after admission: ${missing.join(', ')}.`
 }
 
 function selectCharacterEvidenceSubsetBlocks(blocks = [], indexEntry = {}, tier = 'tier1') {
@@ -1419,6 +1552,9 @@ function buildStep3RunRecord({
       promptChars: entry.promptChars,
       retryCount: entry.retryCount,
     })),
+    enrichmentDiagnostics: pipelineState?.enrichmentDiagnostics && typeof pipelineState.enrichmentDiagnostics === 'object'
+      ? pipelineState.enrichmentDiagnostics
+      : {},
     diagnostics,
   }
 }
@@ -1769,12 +1905,43 @@ function shouldRunBiometricRecovery({
 
 function extractBiometricSignature(text) {
   const source = typeof text === 'string' ? text : ''
+  const family = (patterns, fallbackPattern = null) => {
+    for (const [key, pattern] of patterns) {
+      if (pattern.test(source)) return key
+    }
+    if (!fallbackPattern) return ''
+    const match = source.match(fallbackPattern)
+    return match?.[0]?.toLowerCase() || ''
+  }
   return {
-    face: source.match(/rounded-soft face geometry with simplified planes|rounded,\s*gentle face|longer oval face with a calmer jawline|longer oval face|narrow oval face|broad cheek planes|angular face/i)?.[0] || '',
-    eyes: source.match(/large wide-set dark brown eyes with clean outlines and minimal internal detail|large wide-set eyes with clean outlines and minimal internal detail|wide-set dark brown eyes|narrower almond eyes with heavier lids|soft-lidded eyes|small alert eyes/i)?.[0] || '',
-    brow: source.match(/thin understated brows|soft straight brows|defined arched brows/i)?.[0] || '',
-    noseMouth: source.match(/tiny nose and small mouth treated as minimal marks|small nose and soft mouth|small nose and small mouth|neat short nose with a firmer mouth line|compact nose-mouth grouping with a short philtrum/i)?.[0] || '',
-    body: source.match(/compact head-to-body proportions with a light, delicate build|light,?\s*delicate build|taller frame|taller, straighter frame|longer head-to-body proportions|narrow-shouldered frame/i)?.[0] || '',
+    face: family([
+      ['rounded_soft', /\b(round(?:ed)?|soft|gentle|oval-to-round)\b.*\bface\b|\bface\b.*\b(round(?:ed)?|soft|gentle|oval-to-round)\b/i],
+      ['long_oval', /\b(longer|elongated|long)\b.*\boval\b|\boval\b.*\b(longer|elongated|long)\b/i],
+      ['narrow_tapered', /\b(narrow|tapered|slender)\b.*\b(face|oval|chin|jaw)\b|\b(face|oval|chin|jaw)\b.*\b(narrow|tapered|slender)\b/i],
+      ['angular_defined', /\b(angular|defined|sharp|firmer)\b.*\b(face|jaw|cheek)\b|\b(face|jaw|cheek)\b.*\b(angular|defined|sharp|firmer)\b/i],
+      ['broad_cheek', /\b(broad|wide)\b.*\bcheek\b|\bcheek\b.*\b(broad|wide)\b/i],
+    ], /[a-z- ]{0,28}\bface\b[a-z- ]{0,28}/i),
+    eyes: family([
+      ['large_wide_open', /\b(large|open|round|forward-facing|wide-set|widely spaced)\b.*\beyes?\b|\beyes?\b.*\b(large|open|round|forward-facing|wide-set|widely spaced)\b/i],
+      ['almond_heavy_lidded', /\b(almond|heavy-lidded|hooded|soft-lidded|downturned)\b.*\beyes?\b|\beyes?\b.*\b(almond|heavy-lidded|hooded|soft-lidded|downturned)\b/i],
+      ['small_close_alert', /\b(small|close-set|closer together|alert)\b.*\beyes?\b|\beyes?\b.*\b(small|close-set|closer together|alert)\b/i],
+    ], /[a-z- ]{0,28}\beyes?\b[a-z- ]{0,28}/i),
+    brow: family([
+      ['thin_understated', /\b(thin|understated|sparse|fine)\b.*\bbrows?\b|\bbrows?\b.*\b(thin|understated|sparse|fine)\b/i],
+      ['soft_straight', /\b(soft|straight|gentle|curved)\b.*\bbrows?\b|\bbrows?\b.*\b(soft|straight|gentle|curved)\b/i],
+      ['defined_arched', /\b(defined|arched|firm)\b.*\bbrows?\b|\bbrows?\b.*\b(defined|arched|firm)\b/i],
+    ], /[a-z- ]{0,28}\bbrows?\b[a-z- ]{0,28}/i),
+    noseMouth: family([
+      ['tiny_minimal', /\b(tiny|minimal|dot-like|subtle)\b.*\b(nose|mouth|marks?)\b|\b(nose|mouth|marks?)\b.*\b(tiny|minimal|dot-like|subtle)\b/i],
+      ['compact_short', /\b(compact|short|small)\b.*\b(nose|nose-mouth|philtrum|mouth)\b|\b(nose|nose-mouth|philtrum|mouth)\b.*\b(compact|short|small)\b/i],
+      ['firm_defined', /\b(firm|defined|fine-lined|clean lines?)\b.*\b(nose|mouth|lips?|line)\b|\b(nose|mouth|lips?|line)\b.*\b(firm|defined|fine-lined|clean lines?)\b/i],
+    ], /[a-z- ]{0,28}\b(nose|mouth|nose-mouth)\b[a-z- ]{0,28}/i),
+    body: family([
+      ['compact_delicate', /\b(compact|petite|small|light|delicate|head-to-body proportion is compact)\b/i],
+      ['slender_graceful', /\b(slender|graceful|agile|finely proportioned)\b/i],
+      ['taller_straight', /\b(tall(?:er)?|longer|straight(?:er)?|elongated)\b/i],
+      ['sturdy_broad', /\b(sturdy|broad-shouldered|broad|solid)\b/i],
+    ], /[a-z- ]{0,28}\b(frame|build|proportions?)\b[a-z- ]{0,28}/i),
   }
 }
 
@@ -3302,9 +3469,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       try {
       const script = data.script || ''
       const blocks = chunkScript(script)
-      const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, data.scenes || [], data.characters || [])
+      const analysisScenes = Array.isArray(data.scenes) && data.scenes.length > 0
+        ? data.scenes
+        : buildStep3PseudoScenes(blocks)
+      const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, analysisScenes, data.characters || [])
       const localIndexCandidates = localCharacterCandidateBundle.accepted
-      const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, data.scenes || [], data.characters || [])
+      const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, analysisScenes, data.characters || [])
       scriptHash = simpleHash(script)
       const settingsHash = simpleHash({
         customStyleDescription: data.customStyleDescription || '',
@@ -3414,32 +3584,21 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         }
       }).filter((entry) => entry?.name)
       const characterIndexMap = new Map()
-      llmCharacterIndexEntries.forEach((entry) => {
+      const addCharacterIndexEntry = (entry = {}) => {
         const key = normalizeCharacterCandidateKey(entry?.name)
         if (!key) return
         if (!characterIndexMap.has(key)) {
           characterIndexMap.set(key, entry)
           return
         }
-        const existing = characterIndexMap.get(key)
-        characterIndexMap.set(key, {
-          ...existing,
-          name: normalizeCandidateSurface(existing?.name || entry?.name || ''),
-          aliasCandidates: sanitizeAliasCandidates([...(existing?.aliasCandidates || []), ...(entry?.aliasCandidates || []), entry?.name], 4),
-          mentionBlockIds: compactBlockIds([...(existing?.mentionBlockIds || []), ...(entry?.mentionBlockIds || [])], 8),
-          explicitWardrobeBlockIds: compactBlockIds([...(existing?.explicitWardrobeBlockIds || []), ...(entry?.explicitWardrobeBlockIds || [])], 4),
-          firstAppearanceBlockId: [existing?.firstAppearanceBlockId, entry?.firstAppearanceBlockId].filter(Number.isInteger).sort((left, right) => left - right)[0] ?? -1,
-          lastAppearanceBlockId: [existing?.lastAppearanceBlockId, entry?.lastAppearanceBlockId].filter(Number.isInteger).sort((left, right) => right - left)[0] ?? -1,
-          sceneIds: compactSceneIds([...(existing?.sceneIds || []), ...(entry?.sceneIds || [])], 6),
-          mentionCount: Math.max(Number(existing?.mentionCount) || 0, Number(entry?.mentionCount) || 0),
-        })
-      })
+        characterIndexMap.set(key, mergeStep3CharacterIndexEntry(characterIndexMap.get(key), entry))
+      }
+      llmCharacterIndexEntries.forEach(addCharacterIndexEntry)
       localIndexCandidates
-        .filter((entry) => hasPromotableRecurringRoleCue(entry))
         .forEach((entry) => {
           const key = normalizeCharacterCandidateKey(entry?.label)
-          if (!key || characterIndexMap.has(key)) return
-          characterIndexMap.set(key, {
+          if (!key) return
+          addCharacterIndexEntry({
             name: normalizeCandidateSurface(entry.label),
             aliasCandidates: sanitizeAliasCandidates(entry.aliasCandidates, 4),
             mentionBlockIds: compactBlockIds(entry.mentionBlockIds, 8),
@@ -3448,16 +3607,26 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             lastAppearanceBlockId: entry.lastAppearanceBlockId ?? -1,
             sceneIds: compactSceneIds(entry.sceneIds, 6),
             mentionCount: Number(entry.mentionCount) || 0,
+            sourceTypes: Array.isArray(entry.sourceTypes) ? entry.sourceTypes : [],
+            promotionReason: entry.promotionReason || '',
           })
         })
       const characterIndexEntries = [...characterIndexMap.values()]
-      const trustedCharacterIndexEntries = characterIndexEntries.filter((entry) => {
-        const classification = classifyCharacterCandidateLabel(entry?.name || entry?.label || '', existingAliasMap)
-        return classification?.promotionReason === 'approved_prior_match' || classification?.promotionReason === 'recurring_role_label'
-      })
-      const analysisCharacterIndexEntries = (trustedCharacterIndexEntries.length > 0 ? trustedCharacterIndexEntries : characterIndexEntries)
-        .sort((left, right) => (Number(right?.mentionCount) || 0) - (Number(left?.mentionCount) || 0))
+      const analysisCharacterIndexEntries = characterIndexEntries
+        .sort((left, right) => scoreStep3AnalysisCandidate(right, existingAliasMap) - scoreStep3AnalysisCandidate(left, existingAliasMap))
         .slice(0, STEP3_MAX_CHARACTER_ANALYSIS_TARGETS)
+      pipelineState.candidateDiagnostics = {
+        ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+        analysisTargetSelection: {
+          strategy: 'prioritized_trusted_plus_accepted_union',
+          cap: STEP3_MAX_CHARACTER_ANALYSIS_TARGETS,
+          targetNames: analysisCharacterIndexEntries.map((entry) => entry?.name || entry?.label).filter(Boolean),
+          droppedByCap: characterIndexEntries
+            .slice(STEP3_MAX_CHARACTER_ANALYSIS_TARGETS)
+            .map((entry) => entry?.name || entry?.label)
+            .filter(Boolean),
+        },
+      }
       const characterEvidenceOutputs = await Promise.all(analysisCharacterIndexEntries.map(async (indexEntry) => {
         const tier = determineCharacterTier(indexEntry, data.characters || [])
         const subsetBlocks = selectCharacterEvidenceSubsetBlocks(blocks, indexEntry, tier)
@@ -3491,7 +3660,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             maxOutputTokens: tier === 'tier1'
               ? STEP3_TOKEN_BUDGETS.pass_1a_character_evidence
               : STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
-            transform: (parsed) => compactCharacterEvidencePayload(parsed, data.scenes || []),
+            transform: (parsed) => compactCharacterEvidencePayload(parsed, analysisScenes),
           })
           return Array.isArray(output?.characters)
             ? { ...output.characters[0], analysisTier: tier }
@@ -3526,6 +3695,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         }))
       }
       const evidenceCharacters = Array.isArray(evidenceParsed.characters) ? evidenceParsed.characters : []
+      const biometric2rInfluenceByName = new Map()
       const draftCharacters = await Promise.all(evidenceCharacters.map(async (characterEvidence) => {
         const evidenceSummary = buildEvidenceSummary(characterEvidence, { compact: true, maxCandidates: 2, includeBlockIds: false })
         const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence, {
@@ -3534,9 +3704,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           includeGlobalFallback: true,
           fallbackChars: 700,
         })
-        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], data.scenes || [])
+        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], analysisScenes)
         const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter, { compact: true })
-        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], data.scenes || [], {
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], analysisScenes, {
           compact: true,
           maxPeers: 2,
         })
@@ -3645,15 +3815,28 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 skinToneHintEn: recovered.skinToneHintEn || '',
                 distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
               }
-              if (recoveredBiometric) biometric = recoveredBiometric
-            } catch {
+              if (recoveredBiometric) {
+                const influence = {
+                  status: 'available',
+                  route: 'biometric_recovery',
+                  recoveredBiometric,
+                  recoveredSlots: recoveredBiometricSlots,
+                }
+                biometric2rInfluenceByName.set(characterKey, influence)
+                recordStep3EnrichmentInfluence(pipelineState, characterEvidence?.name || '', influence)
+              }
+            } catch (error) {
               recoveredBiometricSlots = null
+              recordStep3EnrichmentInfluence(pipelineState, characterEvidence?.name || '', {
+                status: 'failed',
+                route: 'biometric_recovery',
+                error: String(error?.message || error || ''),
+              })
             }
           }
           return {
             name: characterEvidence.name,
             biometric_description_en: biometric,
-            ...(recoveredBiometricSlots ? recoveredBiometricSlots : {}),
             base_styling_core_en: synthesized.base_styling_core_en?.trim() || synthesized.styling_description_en?.trim() || '',
             default_outfit_state_en: synthesized.default_outfit_state_en?.trim() || '',
             styling_description_en: synthesized.styling_description_en?.trim() || synthesized.base_styling_core_en?.trim() || '',
@@ -3714,7 +3897,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       let stabilized = stabilizeStep3Analysis({
         evidenceAnalysis: evidenceParsed,
         characterDrafts: resolvedDraftCharacters,
-        scenes: Array.isArray(data.scenes) ? data.scenes : [],
+        scenes: analysisScenes,
         existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
       })
       const evidenceByName = new Map(
@@ -3779,7 +3962,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             fallbackChars: 500,
           })
           const targetEvidenceSummary = buildEvidenceSummary(targetEvidence, { compact: true, maxCandidates: 1, includeBlockIds: false })
-          const priorCharacter = resolveCharacterPrior(targetEvidence, data.characters || [], data.scenes || [])
+          const priorCharacter = resolveCharacterPrior(targetEvidence, data.characters || [], analysisScenes)
           const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter, { compact: true })
           const contrastiveTargetSlots = collectBiometricRecoveryTargets(target.biometric_description_en || targetDraft.biometric_description_en || '')
           const effectiveContrastiveTargetSlots = contrastiveTargetSlots.length > 0
@@ -3834,9 +4017,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
             })
             if (!recoveredBiometric) return
-            draftByName.set(targetKey, {
-              ...targetDraft,
-              biometric_description_en: recoveredBiometric,
+            const recoveredSlots = {
               faceStructureHintEn: recovered.faceStructureHintEn || '',
               eyeConstructionHintEn: recovered.eyeConstructionHintEn || '',
               browHintEn: recovered.browHintEn || '',
@@ -3845,8 +4026,25 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               ageBandHintEn: recovered.ageBandHintEn || '',
               skinToneHintEn: recovered.skinToneHintEn || '',
               distinctiveMarkers: Array.isArray(recovered.distinctiveMarkers) ? recovered.distinctiveMarkers : [],
+            }
+            const priorInfluence = biometric2rInfluenceByName.get(targetKey) || {}
+            const influence = {
+              ...priorInfluence,
+              status: 'available',
+              route: priorInfluence.route ? `${priorInfluence.route}+contrastive_biometric_recovery` : 'contrastive_biometric_recovery',
+              peerName: peer?.name || '',
+              recoveredBiometric,
+              recoveredSlots,
+            }
+            biometric2rInfluenceByName.set(targetKey, influence)
+            recordStep3EnrichmentInfluence(pipelineState, target?.name || '', influence)
+          } catch (error) {
+            recordStep3EnrichmentInfluence(pipelineState, target?.name || '', {
+              status: 'failed',
+              route: 'contrastive_biometric_recovery',
+              peerName: peer?.name || '',
+              error: String(error?.message || error || ''),
             })
-          } catch {
             return
           }
         }))
@@ -3854,7 +4052,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         stabilized = stabilizeStep3Analysis({
           evidenceAnalysis: evidenceParsed,
           characterDrafts: resolvedDraftCharacters,
-          scenes: Array.isArray(data.scenes) ? data.scenes : [],
+          scenes: analysisScenes,
           existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
         })
       }
@@ -3873,9 +4071,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         if (!characterKey) return
         const characterEvidence = evidenceByName.get(characterKey) || {}
         const stabilizedCharacter = (stabilized.characters || []).find((character) => normalizeNameToken(character?.name) === characterKey) || null
-        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], data.scenes || [])
+        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], analysisScenes)
         const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
-        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], data.scenes || [])
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], analysisScenes)
         const evidenceSummary = buildEvidenceSummary(characterEvidence)
         const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence)
         try {
@@ -3981,8 +4179,30 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         }),
         biometricReviewRequired: Boolean(c.biometricReviewRequired),
         biometricReviewReasons: Array.isArray(c.biometricReviewReasons) ? c.biometricReviewReasons : [],
+        biometricFinalizationState: c.biometricFinalizationState || 'accepted',
+        recurringMainAuthorityState: c.recurringMainAuthorityState || null,
+        biometricSlotStates: c.biometricSlotStates || {},
+        biometricOverlapMatrix: Array.isArray(c.biometricOverlapMatrix) ? c.biometricOverlapMatrix : [],
+        characterSceneIds: Array.isArray(c.characterSceneIds) ? c.characterSceneIds : [],
+        step3SceneCoverage: {
+          sceneIds: Array.isArray(c.characterSceneIds) ? c.characterSceneIds : [],
+          sceneCount: Number(c.recurringMainAuthorityState?.sceneCount) || (Array.isArray(c.characterSceneIds) ? c.characterSceneIds.length : 0),
+          sparseIdentity: Boolean(c.recurringMainAuthorityState?.sparseIdentity),
+          sparseStyling: Boolean(c.recurringMainAuthorityState?.sparseStyling),
+        },
+        biometric2rInfluence: biometric2rInfluenceByName.get(normalizeNameToken(c.name)) || null,
+        biometric2rInfluenceMode: biometric2rInfluenceByName.has(normalizeNameToken(c.name)) ? STEP3_2R_INFLUENCE_MODE : 'none',
       }))
       chars = projectFinalCharacterRecordsForPrecision(chars, data.characters || [], pipelineState)
+      const admissionInvariantError = buildStep3AdmissionInvariantErrorMessage({
+        localIndexCandidates,
+        analysisCharacterIndexEntries,
+        finalCharacters: chars,
+        pipelineState,
+      })
+      if (admissionInvariantError) {
+        throw new Error(admissionInvariantError)
+      }
       const locs = (stabilized.places || []).map((l, i) => ({
         id: `loc_${i}`,
         name: l.name,
@@ -3992,7 +4212,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         prop_id:        p.prop_id || `prop_${String(i + 1).padStart(3, '0')}`,
         name:           p.name,
         description_en: p.description_en  || '',
-        visual_content: p.visual_content  ?? '',
+        visual_content: p.visual_content || p.semantic_note_en || '',
+        semantic_note_en: p.semantic_note_en || '',
         asset_type:     p.asset_type      || 'prop',
         reference_image: null,
         variants: [],

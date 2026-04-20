@@ -463,19 +463,19 @@ export const STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA = {
 
 export const STEP3_TOKEN_BUDGETS = {
   pass_0_character_index: 1536,
-  pass_1a_character_evidence: 4096,
+  pass_1a_character_evidence: 6144,
   pass_1a_character_evidence_compact: 1024,
   pass_1b_world_evidence: 2048,
-  pass_2_character_synthesis: 2048,
+  pass_2_character_synthesis: 4096,
   pass_2r_biometric_recovery: 1024,
   pass_3_recurring_main_proposal: 2048,
 }
 
 export const STEP3_PASS_VERSIONS = {
   pass_0_character_index: 'v2',
-  pass_1a_character_evidence: 'v4',
+  pass_1a_character_evidence: 'v5',
   pass_1b_world_evidence: 'v4',
-  pass_2_character_synthesis: 'v3',
+  pass_2_character_synthesis: 'v4',
   pass_2r_biometric_recovery: 'v3',
   pass_3_recurring_main_proposal: 'v1',
 }
@@ -863,6 +863,7 @@ Character evidence rules:
 - biometric_hint_en: one short English summary of immutable biological traits only.
 - Identity slots must be character-owned and slot-specific. If ownership is unresolved, the evidence must not populate identity slots and may only appear in review diagnostics.
 - faceStructureHintEn: stable face geometry only, such as rounded-soft face, angular jawline, narrow oval face, or broad cheek planes.
+- For principal cast, faceStructureHintEn must be semantically differentiating, not a paraphrase of another principal character's face. Siblings may resemble each other, but at least two of face structure, maturity, body frame, silhouette, or palette family must remain distinct.
 - faceStructureEvidenceBlockIds: include only owned blocks that directly support the face structure hint. If ownership is unresolved, return [] and leave the hint empty.
 - eyeConstructionHintEn: stable eye construction only, such as large wide-set eyes, clean outlined eyes with minimal internal detail, almond-shaped eyes, or heavy-lidded eyes.
 - eyeConstructionEvidenceBlockIds: include only owned blocks that directly support the eye construction hint. If ownership is unresolved, return [] and leave the hint empty.
@@ -873,6 +874,7 @@ Character evidence rules:
 - facialFeatureHintEn: stable facial feature geometry only, such as large wide-set eyes, thin understated brows, and compact nose and mouth.
 - facialFeatureEvidenceBlockIds: include only owned blocks that directly support the facial feature hint. If ownership is unresolved, return [] and leave the hint empty.
 - bodyFrameHintEn: stable body/frame proportions only, such as compact build, delicate frame, broad-shouldered frame, or lanky proportions.
+- bodyFrameHintEn should preserve maturity/body-frame separation for sibling or principal pairs; do not give both characters the same delicate/compact template unless owned evidence explicitly says so.
 - bodyFrameEvidenceBlockIds: include only owned blocks that directly support the body/frame hint. If ownership is unresolved, return [] and leave the hint empty.
 - ageBandHintEn: stable apparent age band only, such as child, teen, young adult, middle-aged adult, or elderly adult.
 - ageBandEvidenceBlockIds: include only owned blocks that directly support the age-band hint. If ownership is unresolved, return [] and leave the hint empty.
@@ -886,6 +888,7 @@ Character evidence rules:
 - stableHairEvidenceBlockIds: include only owned blocks that directly support the stable hair hint. If ownership is unclear, return [] and leave the hint empty.
 - stable_silhouette_hint_en: stable cut, length, or shape cues that help anchor cross-scene identity. Keep removable outerwear out unless it is clearly story-wide default.
 - stable_silhouette_hint_en should describe persistent garment structure, not camera mood or action. Good: "a sleeveless midi dress with a soft A-line silhouette". Bad: "dress fluttering in motion", "dramatic silhouette in backlight".
+- Use stable_silhouette_hint_en and recurring default candidates to maintain a cast-level silhouette/palette family difference when biometric evidence is sparse.
 - stableSilhouetteEvidenceBlockIds: include only owned blocks that directly support the stable silhouette hint. If ownership is unclear, return [] and leave the hint empty.
 - stable_footwear_hint_en: fill this only when footwear behaves like a stable visible default across multiple beats. Otherwise return an empty string.
 - stableFootwearEvidenceBlockIds: include only owned blocks that directly support the stable footwear hint. If ownership is unclear, return [] and leave the hint empty.
@@ -1193,6 +1196,9 @@ Rules for all fields:
 - Invalid biometric outputs include generic-only descriptions with missing structure slots or contradictory age strings such as "young adult young adult; child".
 - Do not collapse different principal characters into the same beauty template. If another character already reads as rounded-soft face + wide-set eyes + thin brows + tiny nose-mouth + delicate build, that exact stack must not be reused here without owned evidence.
 - When another principal character already occupies one biometric signature, choose a different owned or prior-supported slot configuration for at least two core slots rather than lightly paraphrasing the same template.
+- Exact string changes are not enough: "soft rounded", "gentle round", and "rounded-soft" count as the same face family; "compact", "petite", and "light delicate build" count as the same body family unless another axis truly differs.
+- For siblings, preserve family resemblance only as a shared hint. The final principal-cast design must still differ on at least two axes among face structure, maturity, body frame, silhouette, and palette family.
+- For low-evidence recurring-main characters, keep a minimally useful differentiating floor from approved prior, owned evidence, or explicit role/maturity context instead of collapsing everything to Unknown.
 - Do NOT invent unsupported differences just to force contrast. If owned evidence and approved prior do not justify a distinguishing slot, keep the slot sparse for review instead of hallucinating a new trait.
 - final prose is derived output only. Do not let a generic summary sentence replace or redefine the slot-level identity authority.
 - Write slot-faithful phrases that can survive a later scaffold-and-validation pass. Do not compress multiple slots into one vague beauty sentence.
@@ -1242,6 +1248,9 @@ Rules:
 - Preserve richer prior identity detail unless current owned evidence clearly contradicts it.
 - If owned evidence is weak, do not fill the gap with a shared beauty-template default. Preserve this character's own approved authority or leave the slot empty for review.
 - Rich but same is invalid. Two principal characters should not resolve to the same face/eye/brow/nose-mouth/body signature unless owned evidence explicitly supports that similarity.
+- Semantic sameness is invalid too. Changing "rounded-soft" to "soft rounded" or "delicate compact" to "petite light build" does not count as differentiation.
+- Sibling resemblance is allowed as one shared family trait, but do not reuse the whole face/maturity/body/silhouette/palette stack.
+- If the character is low-evidence recurring-main, preserve any safe maturity, body-frame, silhouette, or palette-family floor that helps separate the cast; label unsupported slots by returning empty values rather than inventing.
 - If the current prior is generic shorthand, expand it into slot-specific detail instead of repeating generic beauty wording.
 - Do NOT fabricate slot differences merely to avoid overlap. If a differentiating slot is unsupported, leave it empty for review.
 - The final prose description will be derived from these slots downstream. Do not optimize for a generic polished sentence; optimize for slot-specific identity authority.
@@ -1348,6 +1357,8 @@ Rules:
 - Rich but same is invalid. The current character must not resolve to the same face/eye/brow/nose-mouth/body template as the peer character.
 - Do not copy or lightly paraphrase the peer biometric.
 - Keep delicate specificity if it fits the current character, but differentiate the slot values themselves.
+- Treat semantic paraphrases as overlap: rounded-soft/soft round/gentle round are one family; petite/light delicate/compact are one family; wide-set/open/large round eyes are one family unless the construction truly differs.
+- For sibling pairs, keep only partial resemblance. At least two of face structure, maturity, body frame, silhouette, and palette family should remain meaningfully distinct.
 - Generic-only wording is invalid. Phrases like "delicate features", "soft, rounded face", or "light and compact build" cannot stand alone without slot-specific detail.
 - Use owned evidence and prior approved authority first. If they are weak, refine within the current character's own base/style context rather than collapsing into a shared beauty template.
 - If the peer already uses a rounded-soft / wide-set / thin-brow / tiny-nose / delicate-build stack, do not reuse that exact stack here without strong owned evidence.

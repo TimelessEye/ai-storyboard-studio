@@ -6064,8 +6064,8 @@ test('step3 analysis source keeps biometric recovery non-blocking and surfaces d
   assert.match(source, /pass_2r_biometric_recovery/)
   assert.match(source, /const warningMessage = buildStep3NonBlockingWarningMessage\(pipelineState\) \|\| null/)
   assert.match(source, /setAnalysisWarning\(warningMessage\)/)
-  assert.match(source, /catch\s*\{\s*recoveredBiometricSlots = null\s*\}/s)
-  assert.match(source, /contrastive_biometric_recovery[\s\S]*?catch\s*\{\s*return\s*\}/)
+  assert.match(source, /catch\s*(?:\(\w+\))?\s*\{\s*recoveredBiometricSlots = null/s)
+  assert.match(source, /contrastive_biometric_recovery[\s\S]*?catch\s*(?:\(\w+\))?\s*\{[\s\S]*?return\s*\}/)
 })
 
 test('step3 analysis source records structured actual app-path run diagnostics', () => {
