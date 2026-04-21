@@ -34,6 +34,34 @@ updated5에서 추가로 반영한 것:
 - Variant UI Pipeline Notes
 - Authority Gate and Legacy Derivation Notes
 - Character Sheet principle / semantic payload 관련 문서
+- character_design_qa.html
+
+### character_design_qa.html 의무 적용 지점
+이 문서는 선택 참고가 아니라, V2 decision/materialization 품질 기준을 구현할 때 반드시 대조해야 하는 보강 원칙 문서이다. 다만 새 authority 계약을 추가로 만드는 문서가 아니라, 본 계획안의 `lifecycle` x `selectedSource` 계약을 아래 지점에서 구체화하는 근거로 사용한다.
+
+구현자는 아래 매핑을 보고서에 명시해야 한다.
+
+1. `decideBiometricAuthority` 구현 시
+   - `character_design_qa.html`의 정체성 앵커, Biometric Specs, 동일 안면 증후군 방지 원칙을 대조한다.
+   - 주관적 형용사, age-only, relation/role/name 기반 maturity 표현은 biometric approved 근거가 될 수 없다.
+   - 얼굴 가로세로 비율, 코/입/눈/눈썹의 배치, 턱/광대/두개골 구조, 체형/비율 같은 구조 축을 최소 기준으로 삼는다.
+
+2. `decideStylingAuthority` 구현 시
+   - `character_design_qa.html`의 MVCS, 기본 팔레트, 대표 의상군, design invariant 원칙을 대조한다.
+   - `Hair`, `sleeveless dress`, 단일 의복명, palette 없는 약한 스타일 문구는 approved로 승격하지 않는다.
+   - 대본에 없는 시각 결정은 factual authority가 아니라 `style-default` 또는 design intent 성격으로 분리한다.
+
+3. variant/state boundary 구현 시
+   - `character_design_qa.html`의 Layered Design, Base Appearance, Removable Layer, Activation-ready Variant 구분을 대조한다.
+   - 베이스 외형은 정체성 앵커와 기본 실루엣이고, 탈착 가능한 겉옷/소품/오염/일시 상태는 base styling authority로 합쳐서는 안 된다.
+
+4. materialization 구현 시
+   - 승인된 구조화 데이터만 최종 user-facing legacy field로 직렬화한다는 승인 파이프라인 원칙을 대조한다.
+   - draft/needs_review 상태의 문구, style-default 후보, design intent 후보는 diagnostics 또는 review 채널에만 남기고 approved prose처럼 저장하지 않는다.
+
+5. 테스트 작성 시
+   - 주관적 형용사만 있는 biometric, age-only biometric, 같은 얼굴 템플릿으로 수렴하는 biometric, 단일 의상명 styling, removable-only styling, factual authority와 design intent가 섞이는 케이스를 회귀 테스트로 막는다.
+
 
 ## 핵심 구현 계획
 
