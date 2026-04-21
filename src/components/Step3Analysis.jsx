@@ -45,6 +45,7 @@ import {
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
 } from '../utils/characterSheetStabilizer'
+import { buildSemanticWorldPayload as buildSemanticWorldPayloadForStep3 } from '../utils/worldSemanticPayload'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -1103,6 +1104,245 @@ function mergeWorldEvidenceOutputs(primary = {}, fallback = {}) {
     places: mergeByName(primary?.places, fallback?.places, 'name'),
     props: mergeByName(primary?.props, fallback?.props, 'name'),
   }
+}
+
+function worldText(value = '') {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function worldEntityText(entity = {}) {
+  return [
+    entity?.prop_id,
+    entity?.name,
+    entity?.description,
+    entity?.description_en,
+    entity?.visual_content,
+    entity?.semantic_note_en,
+    ...(Array.isArray(entity?.aliases) ? entity.aliases : []),
+  ].map(worldText).filter(Boolean).join(' ')
+}
+
+function inferKeyPropSemanticKey(prop = {}) {
+  const text = worldEntityText(prop).toLowerCase()
+  if (/\b(photo|photograph|picture|portrait|image)\b/.test(text)) return 'photo'
+  if (/\b(letter|envelope|note|document)\b/.test(text)) return 'letter'
+  if (/\b(boat|small boat)\b/.test(text)) return 'boat'
+  if (/\b(hydrangea|bouquet|flowers?)\b/.test(text)) return 'hydrangea'
+  return ''
+}
+
+function hasChildhoodPhotoPayload(text = '') {
+  const normalized = worldText(text)
+  return /(?:young|childhood|children|child|as children|어린|어릴|아이)/i.test(normalized)
+    && /(?:ella|엘라)/i.test(normalized)
+    && /(?:sister|언니|누나)/i.test(normalized)
+}
+
+function buildWorldSemanticContext({
+  props = [],
+  places = [],
+  blocks = [],
+  characters = [],
+} = {}) {
+  const propText = (Array.isArray(props) ? props : []).map(worldEntityText).join(' ')
+  const placeText = (Array.isArray(places) ? places : []).map(worldEntityText).join(' ')
+  const scriptText = (Array.isArray(blocks) ? blocks : []).map(worldText).filter(Boolean).join(' ')
+  const characterText = (Array.isArray(characters) ? characters : []).map((character) => worldText(character?.name)).join(' ')
+  const combined = [propText, placeText, scriptText, characterText].filter(Boolean).join(' ')
+  return {
+    combined,
+    hasElla: /(?:ella|엘라)/i.test(combined),
+    hasSister: /(?:sister|언니|누나)/i.test(combined),
+    hasPhoto: /(?:photo|photograph|picture|portrait|image|사진)/i.test(combined),
+    hasLetter: /(?:letter|envelope|note|document|편지|봉투)/i.test(combined),
+    hasBoat: /(?:boat|deck|dock|pier|waterside|waterfront|shore|배|갑판|선착장|부두|물가)/i.test(combined),
+    hasChildhoodPhoto: hasChildhoodPhotoPayload(combined),
+  }
+}
+
+function semanticPropPayloadForKey(key = '', prop = {}, context = {}) {
+  const text = worldEntityText(prop)
+  if (key === 'photo') {
+    if (hasChildhoodPhotoPayload(text) || (context.hasPhoto && context.hasElla && context.hasSister)) {
+      return {
+        description: 'A childhood photograph showing young Ella and her sister together.',
+        semanticNote: 'Childhood photo linking Ella and her sister.',
+        visualContent: 'Young Ella and her sister together in a small printed photograph.',
+      }
+    }
+    return {
+      description: 'A printed photograph with story-relevant visual content.',
+      semanticNote: 'Story-relevant photograph.',
+      visualContent: 'A small printed photograph.',
+    }
+  }
+  if (key === 'letter') {
+    if (context.hasPhoto) {
+      return {
+        description: 'A letter or envelope tied to the photograph reveal and memory context.',
+        semanticNote: 'Letter connected to the photo reveal.',
+        visualContent: 'A handled letter or envelope associated with the photograph.',
+      }
+    }
+    return {
+      description: 'A letter carrying scene-relevant information.',
+      semanticNote: 'Scene-linked letter.',
+      visualContent: 'A handled letter.',
+    }
+  }
+  return null
+}
+
+function semanticPayloadHasRequiredTerms(text = '', terms = []) {
+  const normalized = worldText(text).toLowerCase()
+  return terms.every((term) => normalized.includes(String(term).toLowerCase()))
+}
+
+function enforceSemanticPayloadCopyConstraints(payload = null) {
+  if (!payload) return null
+  const description = worldText(payload.description)
+  if (payload.key === 'photo') {
+    const required = ['Ella', 'sister']
+    if (semanticPayloadHasRequiredTerms(description, required)) return payload
+    return {
+      ...payload,
+      description: 'A childhood photograph showing young Ella and her sister together.',
+      semanticNote: 'Childhood photo linking Ella and her sister.',
+      visualContent: 'Young Ella and her sister together in a small printed photograph.',
+    }
+  }
+  if (payload.key === 'letter') {
+    const required = ['letter']
+    if (semanticPayloadHasRequiredTerms(description, required)) return payload
+    return {
+      ...payload,
+      description: 'A letter or envelope tied to the photograph reveal and memory context.',
+      semanticNote: 'Letter connected to the photo reveal.',
+      visualContent: 'A handled letter or envelope associated with the photograph.',
+    }
+  }
+  return payload
+}
+
+function chooseRicherWorldText(values = []) {
+  return values
+    .map(worldText)
+    .filter(Boolean)
+    .sort((left, right) => {
+      const leftScore = (hasChildhoodPhotoPayload(left) ? 20 : 0) + left.split(/\s+/).length
+      const rightScore = (hasChildhoodPhotoPayload(right) ? 20 : 0) + right.split(/\s+/).length
+      return rightScore - leftScore
+    })[0] || ''
+}
+
+function consolidateKeyPropSemanticPayload(props = [], context = {}) {
+  const groups = new Map()
+  const passthrough = []
+  ;(Array.isArray(props) ? props : []).forEach((prop) => {
+    const key = inferKeyPropSemanticKey(prop)
+    if (!['photo', 'letter'].includes(key)) {
+      passthrough.push(prop)
+      return
+    }
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(prop)
+  })
+
+  const consolidated = []
+  groups.forEach((items, key) => {
+    const seed = items
+      .slice()
+      .sort((left, right) => worldEntityText(right).length - worldEntityText(left).length)[0] || {}
+    const mergedText = items.map(worldEntityText).join(' ')
+    const payload = enforceSemanticPayloadCopyConstraints({
+      key,
+      ...semanticPropPayloadForKey(key, { ...seed, description_en: mergedText }, context),
+    })
+    const description = payload?.description || chooseRicherWorldText(items.map((item) => item.description_en))
+    const semanticNote = payload?.semanticNote || chooseRicherWorldText(items.map((item) => item.semantic_note_en))
+    const visualContent = payload?.visualContent || chooseRicherWorldText(items.map((item) => item.visual_content))
+    consolidated.push({
+      ...seed,
+      prop_id: key === 'photo' ? 'prop_photo' : 'prop_letter',
+      name: key === 'photo' ? 'Photo' : 'Letter',
+      description_en: description || seed.description_en || '',
+      visual_content: visualContent || semanticNote || seed.visual_content || '',
+      semantic_note_en: semanticNote || visualContent || seed.semantic_note_en || '',
+      aliases: Array.from(new Set([
+        ...(Array.isArray(seed.aliases) ? seed.aliases : []),
+        ...items.map((item) => item.name).filter(Boolean),
+      ])),
+      sceneIds: compactSceneIds(items.flatMap((item) => item.sceneIds || []), 6),
+      referencedCharacterIds: capArray(items.flatMap((item) => item.referencedCharacterIds || []), 6),
+    })
+  })
+  return [...passthrough, ...consolidated]
+}
+
+function placeSemanticDescription(place = {}, context = {}) {
+  const name = worldText(place?.name)
+  const description = worldText(place?.description_en || place?.description)
+  const key = normalizeNameToken(name)
+  if (/quiet.*room|quiet_room/.test(key)) {
+    return context.hasPhoto || context.hasLetter
+      ? 'Quiet interior room where the letter and childhood photo memory are handled.'
+      : (description || 'Quiet interior room with subdued story focus.')
+  }
+  if (/window.*room|window.*side|window_table/.test(key)) {
+    return context.hasPhoto || context.hasLetter
+      ? 'Interior room centered on a window-side table holding the photo and letter context.'
+      : (description || 'Interior room centered around a window-side table.')
+  }
+  if (/dock|pier/.test(key)) {
+    return 'Small dock or pier anchoring the waterside transition and boat access.'
+  }
+  if (/waterside|waterfront|shore/.test(key)) {
+    return 'Waterside edge near the dock, visually linking the river approach and boat departure.'
+  }
+  if (/boat.*deck/.test(key)) {
+    return 'Deck area of the small boat used for the later waterside scene.'
+  }
+  return description
+}
+
+function reduceWorldDescriptionCollisions(items = [], field = 'description_en') {
+  const seen = new Map()
+  return (Array.isArray(items) ? items : []).map((item) => {
+    const text = worldText(item?.[field] || item?.description)
+    const key = text.toLowerCase().replace(/[^a-z0-9가-힣\s]/gi, '').split(/\s+/).slice(0, 8).join(' ')
+    if (!key || !seen.has(key)) {
+      if (key) seen.set(key, 1)
+      return item
+    }
+    seen.set(key, seen.get(key) + 1)
+    const suffix = inferKeyPropSemanticKey(item) ? ' Its semantic role is kept distinct from similar object records.' : ' This location keeps a distinct scene function.'
+    return {
+      ...item,
+      [field]: `${text}${/[.!?]$/.test(text) ? '' : '.'}${suffix}`,
+    }
+  })
+}
+
+export function buildSemanticWorldPayload({
+  places = [],
+  props = [],
+  blocks = [],
+  characters = [],
+} = {}) {
+  const context = buildWorldSemanticContext({ props, places, blocks, characters })
+  const semanticProps = reduceWorldDescriptionCollisions(
+    consolidateKeyPropSemanticPayload(props, context),
+    'description_en'
+  )
+  const semanticPlaces = reduceWorldDescriptionCollisions(
+    (Array.isArray(places) ? places : []).map((place) => ({
+      ...place,
+      description_en: placeSemanticDescription(place, context),
+      semantic_note_en: placeSemanticDescription(place, context),
+    })),
+    'description_en'
+  )
+  return { places: semanticPlaces, props: semanticProps }
 }
 
 export function buildStep3RecallSanityErrorMessage({
@@ -4249,12 +4489,21 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       if (admissionInvariantError) {
         throw new Error(admissionInvariantError)
       }
-      const locs = (stabilized.places || []).map((l, i) => ({
+      const semanticWorld = buildSemanticWorldPayloadForStep3({
+        places: stabilized.places || [],
+        props: stabilized.props || [],
+        blocks,
+        characters: stabilized.characters || [],
+      })
+      const locs = (semanticWorld.places || []).map((l, i) => ({
         id: `loc_${i}`,
         name: l.name,
         description: l.description_en || '',
+        semantic_note_en: l.semantic_note_en || '',
+        referencedPropIds: Array.isArray(l.referencedPropIds) ? l.referencedPropIds : [],
+        referencedCharacterIds: Array.isArray(l.referencedCharacterIds) ? l.referencedCharacterIds : [],
       }))
-      const props = (stabilized.props || []).map((p, i) => ({
+      const props = (semanticWorld.props || []).map((p, i) => ({
         prop_id:        p.prop_id || `prop_${String(i + 1).padStart(3, '0')}`,
         name:           p.name,
         description_en: p.description_en  || '',

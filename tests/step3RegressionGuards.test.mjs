@@ -3,6 +3,7 @@ import {
   composeBiometricDescriptionFromSlots,
   stabilizeStep3Analysis,
 } from '../src/utils/characterSheetStabilizer.js'
+import { buildSemanticWorldPayload } from '../src/utils/worldSemanticPayload.js'
 import { buildSheetPrompt } from '../src/utils/gemini.js'
 
 const scenes = [
@@ -405,6 +406,44 @@ function findCharacter(result, name) {
   assert.match(sister.base_styling_core_en, /hair/i)
   assert.match(sister.base_styling_core_en, /coat-layered silhouette|tailored silhouette/i)
   assert.match(sister.base_styling_core_en, /blue-family palette/i)
+}
+
+{
+  const semanticWorld = buildSemanticWorldPayload({
+    places: [
+      { name: 'Quiet Room', description_en: 'A quiet interior room.' },
+      { name: 'Window-side Room', description_en: 'An interior room centered around a window-side table.' },
+      { name: 'Dock', description_en: 'A small dock or pier at the water.' },
+      { name: 'Waterside', description_en: 'The waterside edge near the dock.' },
+      { name: 'Boat Deck', description_en: 'The deck area of a small boat.' },
+    ],
+    props: [
+      { prop_id: 'prop_letter', name: 'Letter', description_en: 'A letter that appears in the scene.' },
+      { prop_id: 'small_photo', name: 'Small Photo', description_en: 'A small photo found inside the letter, showing Ella and her sister as children.' },
+      { prop_id: 'prop_photo', name: 'Photo', description_en: 'A small printed photograph handled in the scene.' },
+    ],
+    blocks: [
+      'Ella opens a letter near the window-side table.',
+      'The small photo shows Ella and her sister as children.',
+      'Later they move toward the dock and boat deck.',
+    ],
+    characters: [{ name: 'Ella' }, { name: 'Sister' }],
+  })
+
+  const photo = semanticWorld.props.find((prop) => prop.prop_id === 'prop_photo')
+  const letter = semanticWorld.props.find((prop) => prop.prop_id === 'prop_letter')
+  const quietRoom = semanticWorld.places.find((place) => place.name === 'Quiet Room')
+  const windowRoom = semanticWorld.places.find((place) => place.name === 'Window-side Room')
+  const boatDeck = semanticWorld.places.find((place) => place.name === 'Boat Deck')
+  assert.equal(semanticWorld.props.filter((prop) => /photo/i.test(prop.name)).length, 1)
+  assert.match(photo.description_en, /Ella and her sister/i)
+  assert.match(photo.visual_content, /young Ella and her sister/i)
+  assert.doesNotMatch(photo.description_en, /^A small printed photograph handled in the scene\.?$/i)
+  assert.match(letter.description_en, /photograph reveal|memory context/i)
+  assert.doesNotMatch(letter.description_en, /^A letter that appears in the scene\.?$/i)
+  assert.match(quietRoom.description_en, /letter and childhood photo memory/i)
+  assert.match(windowRoom.description_en, /window-side table holding the photo and letter context/i)
+  assert.match(boatDeck.description_en, /small boat|waterside scene/i)
 }
 
 console.log('step3 regression guards passed')
