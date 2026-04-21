@@ -1668,6 +1668,29 @@ The reference image governs art style (line quality, shading, color treatment) o
   // Base 시트 생성 시: biometric + styling 결합 (완전한 캐릭터 묘사)
   const biometric = getCharacterSheetApprovedBiometricProse(character)
   const baseStyling = getCharacterSheetApprovedStylingProse(character)
+  const principleState = character?.characterSheetPrincipleState || {}
+  const lockProfile = principleState?.lockProfile || {}
+  const referenceInfluencePolicy = principleState?.referenceInfluencePolicy || {}
+  const castContrastProfile = principleState?.castContrastProfile || {}
+  const principleLines = [
+    lockProfile?.silhouetteBodyFrame?.silhouetteFamily || lockProfile?.silhouetteBodyFrame?.bodyFrame
+      ? `- Lock silhouette/body frame: ${[lockProfile?.silhouetteBodyFrame?.silhouetteFamily, lockProfile?.silhouetteBodyFrame?.bodyFrame].filter(Boolean).join('; ')}.`
+      : '',
+    lockProfile?.relativeScale ? `- Lock relative scale / maturity impression: ${lockProfile.relativeScale}.` : '',
+    lockProfile?.paletteFamily ? `- Lock palette family: ${lockProfile.paletteFamily}.` : '',
+    lockProfile?.restExpressionBaseline ? `- Lock rest expression baseline: ${lockProfile.restExpressionBaseline}.` : '',
+    referenceInfluencePolicy?.mode ? '- Treat any custom reference image as a style constraint, never as a face-copy source.' : '',
+    Array.isArray(referenceInfluencePolicy?.precedence) && referenceInfluencePolicy.precedence.length > 0
+      ? `- Precedence: ${referenceInfluencePolicy.precedence.join(' > ')}.`
+      : '',
+    Number.isInteger(castContrastProfile?.minimumDistinctAxes)
+      ? `- Preserve cast contrast. Do not collapse this character below ${castContrastProfile.minimumDistinctAxes} distinct cast-level axes when peers exist.`
+      : '',
+  ].filter(Boolean)
+  const principleBlock = principleLines.length > 0
+    ? `[CHARACTER SHEET PRINCIPLES]
+${principleLines.join('\n')}`
+    : ''
   const appearanceBlock = variantDescription
     ? `[BIOMETRIC IDENTITY]: ${biometric}
 [BASE STYLING]: ${baseStyling}
@@ -1688,7 +1711,7 @@ ${eraRule}
 Create a single full upper body portrait illustration of the following character.
 
 Character: ${character.name}
-${hairLock ? `${hairLock}\n` : ''}${appearanceBlock}
+${hairLock ? `${hairLock}\n` : ''}${principleBlock ? `${principleBlock}\n` : ''}${appearanceBlock}
 Expression: ${emotionDesc}
 
 Requirements:
@@ -1714,7 +1737,7 @@ ${eraRule}
 Create a single wide horizontal character reference sheet showing the same character in ${count} different emotional states arranged side by side in a ${count}:1 aspect ratio image.
 
 Character: ${character.name}
-${hairLock ? `${hairLock}\n` : ''}${appearanceBlock}
+${hairLock ? `${hairLock}\n` : ''}${principleBlock ? `${principleBlock}\n` : ''}${appearanceBlock}
 
 Panels (left to right): ${emotionDescs}
 

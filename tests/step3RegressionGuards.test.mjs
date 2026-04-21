@@ -3,6 +3,7 @@ import {
   composeBiometricDescriptionFromSlots,
   stabilizeStep3Analysis,
 } from '../src/utils/characterSheetStabilizer.js'
+import { buildSheetPrompt } from '../src/utils/gemini.js'
 
 const scenes = [
   { id: 'scene_1', start_block_index: 0, end_block_index: 0, characters: ['Ella', 'Sister'] },
@@ -118,6 +119,14 @@ function findCharacter(result, name) {
   assert.match(sister.biometric_description_en, /longer oval face|narrower almond eyes|taller, straighter frame/i)
   assert.match(sister.base_styling_core_en, /low bun hair|straight tailored silhouette|navy coat/i)
   assert.doesNotMatch(sister.biometric_description_en, /^She reads as an adult\.?$/i)
+  assert.equal(sister.characterSheetPrincipleState?.detailTier, 'A')
+  assert.equal(sister.characterSheetPrincipleState?.mvcsState?.meetsFloor, true)
+  assert.equal(sister.characterSheetPrincipleState?.lockProfile?.paletteFamily, 'blue_family')
+  assert.ok(sister.characterSheetPrincipleState?.lockProfile?.coreFeatureRatios?.featureOverlapSlots)
+  assert.match(sister.characterSheetPrincipleState?.restExpressionBaseline || '', /resting affect/i)
+  assert.equal(sister.characterSheetPrincipleState?.referenceInfluencePolicy?.mode, 'strong_constraint_not_copy_source')
+  assert.doesNotMatch(sister.sheet_biometric_summary_en || '', /^Unknown:/i)
+  assert.doesNotMatch(sister.sheet_styling_summary_en || '', /^Unknown:/i)
 }
 
 {
@@ -216,6 +225,12 @@ function findCharacter(result, name) {
     sister.sheet_styling_summary_en,
   ].join(' ')
   assert.doesNotMatch(stylingText, /\b(shoulder-length dark hair|simple top|trousers)\b|a woman with [a-z- ]*hair/i)
+  assert.doesNotMatch(stylingText, /\bsimple,\s*knee-length dress\b|\bknee-length dress with a relaxed silhouette\b/i)
+  assert.doesNotMatch(stylingText, /Unknown:\s*stable hair anchor|current-script support remains limited for stable hair anchor/i)
+  assert.ok(sister.characterSheetPrincipleState?.factLayer)
+  assert.ok(sister.characterSheetPrincipleState?.designLayer)
+  assert.ok(sister.characterSheetPrincipleState?.lockProfile)
+  assert.ok(sister.characterSheetPrincipleState?.flexProfile)
 }
 
 {
@@ -228,10 +243,168 @@ function findCharacter(result, name) {
     ageBandHintEn: 'elderly adult',
   })
   assert.doesNotMatch(prose, /,,/)
+  assert.doesNotMatch(prose, /,\./)
   assert.doesNotMatch(prose, /brows[^.]*brows/i)
   assert.doesNotMatch(prose, /nose[^.]*nose/i)
   assert.match(prose, /thin, understated brows, slightly faded/i)
   assert.match(prose, /tiny nose, small mouth with age-related thinning/i)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Ella',
+          roleAliases: ['younger sister'],
+          firstAppearanceBlockId: 0,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: 'Ella',
+        biometric_description_en: 'Her supporting biometric anchors include adult and adult proportions with adult facial balance.',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+
+  const ella = findCharacter(result, 'Ella')
+  assert.equal(ella.characterSheetPrincipleState?.residualIssues?.proseCompositionCarryOver, false)
+  assert.doesNotMatch(ella.sheet_biometric_description_en || '', /\badult(?:\s+and|\s*,)?\s+adult\b/i)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Ella',
+          roleAliases: ['younger sister'],
+          firstAppearanceBlockId: 0,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: 'Ella',
+        roleAliases: ['younger sister'],
+        biometric_description_en: 'Her facial construction reads as face that looks like she just woken from sleep.',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+
+  const ella = findCharacter(result, 'Ella')
+  const headline = [
+    ella.biometric_description_en,
+    ella.sheet_biometric_description_en,
+    ella.sheet_biometric_summary_en,
+  ].join(' ')
+  assert.doesNotMatch(headline, /\b(face that looks like she|just\s+wok(?:e|en)(?:\s+up|\s+from\s+sleep)?|woken\s+(?:up|from\s+sleep)|sleepy|tired)\b/i)
+  assert.match(ella.sheet_biometric_description_en, /rounded-soft face geometry|large wide-set eyes|thin understated brows|tiny nose/i)
+  assert.match(ella.sheet_biometric_description_en, /compact head-to-body proportions|young adult/i)
+  assert.equal(ella.characterSheetPrincipleState?.detailTier, 'A')
+  assert.equal(ella.characterSheetPrincipleState?.mvcsState?.required?.faceStructureAxes, true)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Sister',
+          roleAliases: ['older sister'],
+          firstAppearanceBlockId: 1,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: 'Sister',
+        biometric_description_en: 'She reads as an adult.',
+        base_styling_core_en: 'Shoulder-length dark hair, a simple top, and trousers.',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [sisterPrior],
+  })
+
+  const sister = findCharacter(result, 'Sister')
+  const prompt = buildSheetPrompt(sister, ['neutral'], 'custom', 'painterly style', ['navy', 'cream'])
+  assert.match(prompt, /\[CHARACTER SHEET PRINCIPLES\]/)
+  assert.match(prompt, /style constraint, never as a face-copy source/i)
+  assert.match(prompt, /Lock palette family: blue_family/i)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: '\uC5B8\uB2C8',
+          firstAppearanceBlockId: 1,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: '\uC5B8\uB2C8',
+        biometric_description_en: 'She reads as an adult.',
+        base_styling_core_en: 'A woman with medium-length hair',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+
+  const sister = findCharacter(result, '\uC5B8\uB2C8')
+  assert.equal(sister.characterSheetPrincipleState?.detailTier, 'A')
+  assert.doesNotMatch(sister.base_styling_core_en, /^A woman with medium-length hair\.?$/i)
+  assert.match(sister.base_styling_core_en, /hair/i)
+  assert.match(sister.base_styling_core_en, /tailored silhouette|blue-family palette/i)
+  assert.doesNotMatch(sister.base_styling_core_en, /Unknown:/i)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: '\uC5B8\uB2C8',
+          firstAppearanceBlockId: 1,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: '\uC5B8\uB2C8',
+        biometric_description_en: 'She reads as an adult.',
+        base_styling_core_en: 'a stable coat-layered silhouette',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+
+  const sister = findCharacter(result, '\uC5B8\uB2C8')
+  assert.doesNotMatch(sister.base_styling_core_en, /^a stable coat-layered silhouette\.?$/i)
+  assert.match(sister.base_styling_core_en, /hair/i)
+  assert.match(sister.base_styling_core_en, /coat-layered silhouette|tailored silhouette/i)
+  assert.match(sister.base_styling_core_en, /blue-family palette/i)
 }
 
 console.log('step3 regression guards passed')

@@ -27,11 +27,16 @@ import {
   sanitizeCastHintValues,
   sceneHasText,
 } from './utils/sceneWorkflow'
+import {
+  getCharacterSheetApprovedBiometricProse,
+  getCharacterSheetApprovedStylingProse,
+} from './utils/characterSheetStabilizer'
 
 const STEP_NAMES = ['스타일 선택', '대본 입력', '인물장소 분석', '대본 편집', '스튜디오']
 const VALID_STEP_NUMBERS = new Set([1, 2, 3, 4, 5])
 const GEMINI_PROVIDER_ROUTE = 'Gemini Developer API (generativelanguage.googleapis.com)'
 const ENV_GEMINI_API_KEY = (import.meta.env.VITE_GEMINI_API_KEY || '').trim()
+const LOW_INFORMATION_STYLING_UNKNOWN_RE = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor\b/i
 
 const initialProjectData = {
   schema_version: '1.9.0',
@@ -57,6 +62,29 @@ function normalizeAliases(value) {
       .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
       .filter(Boolean)
   ))
+}
+
+function cleanMigratedCharacterSheet(character = {}) {
+  const approvedBiometric = getCharacterSheetApprovedBiometricProse(character)
+  const approvedStyling = getCharacterSheetApprovedStylingProse(character)
+  const lowInfoStylingUnknown = LOW_INFORMATION_STYLING_UNKNOWN_RE.test(character.sheet_unknown_styling_en || '')
+    || LOW_INFORMATION_STYLING_UNKNOWN_RE.test(character.sheet_styling_summary_en || '')
+  const baseKey = (character.base_styling_core_en || '').trim().toLowerCase()
+  const stylingDescriptionKey = (character.styling_description_en || '').trim().toLowerCase()
+  const sheetBaseKey = (character.sheet_base_styling_en || '').trim().toLowerCase()
+  const stylingSummaryKey = (character.sheet_styling_summary_en || '').trim().toLowerCase()
+  return {
+    ...character,
+    biometric_description_en: approvedBiometric || character.biometric_description_en || '',
+    sheet_biometric_description_en: approvedBiometric || character.sheet_biometric_description_en || character.biometric_description_en || '',
+    sheet_biometric_summary_en: approvedBiometric || character.sheet_biometric_summary_en || character.sheet_identity_summary_en || '',
+    sheet_identity_summary_en: approvedBiometric || character.sheet_identity_summary_en || character.sheet_biometric_summary_en || '',
+    base_styling_core_en: approvedStyling || character.base_styling_core_en || '',
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : (character.sheet_unknown_styling_en || ''),
+    sheet_styling_summary_en: '',
+  }
 }
 
 function inferPropKind(prop = {}) {
@@ -355,7 +383,7 @@ export function migrateProjectData(data) {
         ).values()
       )
 
-      return {
+      return cleanMigratedCharacterSheet({
         ...c,
         biometric_description_en: c.biometric_description_en ?? (c.description || ''),
         base_styling_core_en: canonicalBase,
@@ -367,7 +395,7 @@ export function migrateProjectData(data) {
         aliases: normalizeAliases(c.aliases),
         variants: authoritativeVariants,
         variantSuggestions: dedupedSuggestions,
-      }
+      })
     })(),
   }))
 

@@ -1664,7 +1664,28 @@ function projectFinalCharacterRecordsForPrecision(characters = [], existingChara
     }
   }
 
-  return [...acceptedMap.values()]
+  return [...acceptedMap.values()].map((character) => {
+    const approvedBiometric = getCharacterSheetApprovedBiometricProse(character)
+    const approvedStyling = getCharacterSheetApprovedStylingProse(character)
+    const baseKey = (character.base_styling_core_en || '').trim().toLowerCase()
+    const stylingDescriptionKey = (character.styling_description_en || '').trim().toLowerCase()
+    const sheetBaseKey = (character.sheet_base_styling_en || '').trim().toLowerCase()
+    const stylingSummaryKey = (character.sheet_styling_summary_en || '').trim().toLowerCase()
+    const lowInfoStylingUnknown = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(character.sheet_unknown_styling_en || '')
+      || /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(character.sheet_styling_summary_en || '')
+    return {
+      ...character,
+      biometric_description_en: approvedBiometric || character.biometric_description_en || '',
+      sheet_biometric_description_en: approvedBiometric || character.sheet_biometric_description_en || character.biometric_description_en || '',
+      sheet_biometric_summary_en: approvedBiometric || character.sheet_biometric_summary_en || character.sheet_identity_summary_en || '',
+      sheet_identity_summary_en: approvedBiometric || character.sheet_identity_summary_en || character.sheet_biometric_summary_en || '',
+      base_styling_core_en: approvedStyling || character.base_styling_core_en || '',
+      styling_description_en: '',
+      sheet_base_styling_en: '',
+      sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : (character.sheet_unknown_styling_en || ''),
+      sheet_styling_summary_en: '',
+    }
+  })
 }
 
 function collectEvidenceBlockIds(characterEvidence) {
@@ -2273,7 +2294,7 @@ function buildCharacterRecord({
     detected: emotions_detected,
     detectedSource: 'step3_character_record',
   })
-  return {
+  const record = {
     id,
     name,
     biometric_description_en: biometric_description_en || '',
@@ -2291,7 +2312,9 @@ function buildCharacterRecord({
     sheet_style_default_styling_en: (sheet_style_default_styling_en || '').trim(),
     sheet_unknown_styling_en: (sheet_unknown_styling_en || '').trim(),
     sheet_wardrobe_notes_en: (sheet_wardrobe_notes_en || '').trim(),
-    sheet_styling_summary_en: (sheet_styling_summary_en || sheet_base_styling_en || canonicalBase || '').trim(),
+    sheet_styling_summary_en: typeof sheet_styling_summary_en === 'string'
+      ? sheet_styling_summary_en.trim()
+      : '',
     sheetSerializationState: sheetSerializationState || '',
     sheetSerializationSource: sheetSerializationSource || '',
     removable_layers: Array.isArray(removable_layers) ? removable_layers.filter(Boolean) : [],
@@ -2303,6 +2326,26 @@ function buildCharacterRecord({
     variantSuggestions: filterVariantSuggestions(canonicalBase, generated_variants || [], {
       defaultOutfitState: (default_outfit_state_en || '').trim(),
     }),
+  }
+  const approvedBiometric = getCharacterSheetApprovedBiometricProse(record)
+  const approvedStyling = getCharacterSheetApprovedStylingProse(record)
+  const lowInfoStylingUnknown = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(record.sheet_unknown_styling_en)
+    || /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(record.sheet_styling_summary_en)
+  const baseKey = (record.base_styling_core_en || '').trim().toLowerCase()
+  const stylingDescriptionKey = (record.styling_description_en || '').trim().toLowerCase()
+  const sheetBaseKey = (record.sheet_base_styling_en || '').trim().toLowerCase()
+  const stylingSummaryKey = (record.sheet_styling_summary_en || '').trim().toLowerCase()
+  return {
+    ...record,
+    biometric_description_en: approvedBiometric || record.biometric_description_en,
+    sheet_biometric_description_en: approvedBiometric || record.sheet_biometric_description_en,
+    sheet_biometric_summary_en: approvedBiometric || record.sheet_biometric_summary_en,
+    sheet_identity_summary_en: approvedBiometric || record.sheet_identity_summary_en,
+    base_styling_core_en: approvedStyling || record.base_styling_core_en,
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : record.sheet_unknown_styling_en,
+    sheet_styling_summary_en: '',
   }
 }
 
@@ -4168,7 +4211,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           sheet_style_default_styling_en: c.sheet_style_default_styling_en || '',
           sheet_unknown_styling_en: c.sheet_unknown_styling_en || '',
           sheet_wardrobe_notes_en: c.sheet_wardrobe_notes_en || '',
-          sheet_styling_summary_en: c.sheet_styling_summary_en || c.sheet_base_styling_en || c.base_styling_core_en || c.styling_description_en || '',
+          sheet_styling_summary_en: typeof c.sheet_styling_summary_en === 'string'
+            ? c.sheet_styling_summary_en
+            : '',
           sheetSerializationState: c.sheetSerializationState || '',
           sheetSerializationSource: c.sheetSerializationSource || '',
           removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
@@ -4183,6 +4228,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         recurringMainAuthorityState: c.recurringMainAuthorityState || null,
         biometricSlotStates: c.biometricSlotStates || {},
         biometricOverlapMatrix: Array.isArray(c.biometricOverlapMatrix) ? c.biometricOverlapMatrix : [],
+        characterSheetPrincipleState: c.characterSheetPrincipleState || null,
         characterSceneIds: Array.isArray(c.characterSceneIds) ? c.characterSceneIds : [],
         step3SceneCoverage: {
           sceneIds: Array.isArray(c.characterSceneIds) ? c.characterSceneIds : [],
