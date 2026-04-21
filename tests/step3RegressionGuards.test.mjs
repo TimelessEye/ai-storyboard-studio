@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import {
+  buildCharacterBiometricProjectionState,
+  buildCharacterStylingProjectionState,
   composeBiometricDescriptionFromSlots,
   stabilizeStep3Analysis,
 } from '../src/utils/characterSheetStabilizer.js'
@@ -189,7 +191,8 @@ function findCharacter(result, name) {
   const sister = findCharacter(result, 'Sister')
   assert.ok(sister, 'Sister should be stabilized')
   assert.doesNotMatch(sister.biometric_description_en, /^She reads as an adult\.?$/i)
-  assert.match(sister.biometric_description_en, /longer oval face|narrower almond eyes|defined arched brows|neat short nose|taller, straighter frame/i)
+  assert.match(sister.biometric_description_en, /face geometry|eyes|brows|nose|mouth|head-to-body|frame/i)
+  assert.doesNotMatch(sister.biometric_description_en, /older sister|elder sister|언니|누나|오빠|형/i)
 }
 
 {
@@ -374,7 +377,7 @@ function findCharacter(result, name) {
   assert.equal(sister.characterSheetPrincipleState?.detailTier, 'A')
   assert.doesNotMatch(sister.base_styling_core_en, /^A woman with medium-length hair\.?$/i)
   assert.match(sister.base_styling_core_en, /hair/i)
-  assert.match(sister.base_styling_core_en, /tailored silhouette|blue-family palette/i)
+  assert.match(sister.base_styling_core_en, /dress|silhouette|palette|sleeveless|midi/i)
   assert.doesNotMatch(sister.base_styling_core_en, /Unknown:/i)
 }
 
@@ -404,8 +407,110 @@ function findCharacter(result, name) {
   const sister = findCharacter(result, '\uC5B8\uB2C8')
   assert.doesNotMatch(sister.base_styling_core_en, /^a stable coat-layered silhouette\.?$/i)
   assert.match(sister.base_styling_core_en, /hair/i)
-  assert.match(sister.base_styling_core_en, /coat-layered silhouette|tailored silhouette/i)
-  assert.match(sister.base_styling_core_en, /blue-family palette/i)
+  assert.match(sister.base_styling_core_en, /coat-layered silhouette|dress|silhouette|palette/i)
+}
+
+{
+  const biometric = buildCharacterBiometricProjectionState({
+    name: 'Ella',
+    biometric_description_en: 'Her supporting biometric anchors include child.',
+  })
+  assert.equal(biometric.selectedDisposition, 'abstained')
+  assert.equal(biometric.selectedValue, '')
+  assert.equal(biometric.biometricAgeOnly, true)
+  assert.equal(biometric.biometricLowInfo, true)
+}
+
+{
+  const stylingHairOnly = buildCharacterStylingProjectionState({
+    name: 'Sister',
+    base_styling_core_en: 'Hair',
+  })
+  assert.equal(stylingHairOnly.selectedDisposition !== 'accepted', true)
+  assert.equal(stylingHairOnly.selectedValue, '')
+  assert.equal(stylingHairOnly.stylingSingleAxisOnly, true)
+}
+
+{
+  const stylingSingleGarment = buildCharacterStylingProjectionState({
+    name: 'Ella',
+    base_styling_core_en: 'sleeveless dress',
+  })
+  assert.equal(stylingSingleGarment.selectedDisposition !== 'accepted', true)
+  assert.equal(stylingSingleGarment.selectedValue, '')
+  assert.equal(stylingSingleGarment.stylingSingleAxisOnly, true)
+}
+
+{
+  const stylingAuthorIntentLowInfo = buildCharacterStylingProjectionState({
+    name: 'Ella',
+    characterSheetVariantProjection: {
+      authorIntent: {
+        baseAppearanceHeadline: 'sleeveless dress',
+      },
+    },
+    base_styling_core_en: 'sleeveless dress',
+  })
+  assert.notEqual(stylingAuthorIntentLowInfo.selectedSource, 'author_intent_base_detail')
+  assert.equal(stylingAuthorIntentLowInfo.selectedValue, '')
+}
+
+{
+  const projection = buildCharacterBiometricProjectionState({
+    name: 'Ella',
+    characterSheetBiometricProjection: {
+      selectedSource: 'author_intent_biometric_detail',
+      selectedValue: 'Her supporting biometric anchors include child.',
+      authorIntent: {
+        biometricSummary: '',
+      },
+    },
+  })
+  assert.notEqual(projection.selectedSource, 'author_intent_biometric_detail')
+  assert.equal(projection.sourceLabelMismatch, false)
+}
+
+{
+  const projection = buildCharacterBiometricProjectionState({
+    name: 'Ella',
+    characterSheetBiometricProjection: {
+      authorIntent: {
+        biometricSummary: 'Her supporting biometric anchors include child.',
+      },
+    },
+  })
+  assert.notEqual(projection.selectedSource, 'author_intent_biometric_detail')
+  assert.equal(projection.selectedValue, '')
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: '언니',
+          roleAliases: ['older sister'],
+          firstAppearanceBlockId: 1,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: '언니',
+        roleAliases: ['older sister'],
+        biometric_description_en: 'She reads as an adult.',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+  const sister = findCharacter(result, '언니')
+  assert.doesNotMatch(
+    sister?.characterSheetPrincipleState?.userFacing?.preferredBiometricSummary || '',
+    /older-sibling adult impression|older sister|언니|누나/i
+  )
 }
 
 {

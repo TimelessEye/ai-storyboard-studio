@@ -54,12 +54,14 @@ import {
 } from '../src/utils/gemini.js'
 import {
   buildCharacterEmotionState,
+  buildCharacterStylingProjectionState,
   buildEvidenceSummary,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
   getCharacterSheetDisplayBiometric,
   getCharacterSheetDisplayStyling,
   getActiveEmotionSelection,
+  STYLING_PROJECTION_MODES,
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
 } from '../src/utils/characterSheetStabilizer.js'
@@ -6062,7 +6064,8 @@ test('step3 analysis source keeps biometric recovery non-blocking and surfaces d
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /buildStep3NonBlockingWarningMessage/)
   assert.match(source, /pass_2r_biometric_recovery/)
-  assert.match(source, /const warningMessage = buildStep3NonBlockingWarningMessage\(pipelineState\) \|\| null/)
+  assert.match(source, /const baseWarningMessage = buildStep3NonBlockingWarningMessage\(pipelineState\) \|\| ''/)
+  assert.match(source, /const warningMessage = \[baseWarningMessage, authorityWarning, authoritySummaryWarning\]\.filter\(Boolean\)\.join\(' \| '\) \|\| null/)
   assert.match(source, /setAnalysisWarning\(warningMessage\)/)
   assert.match(source, /catch\s*(?:\(\w+\))?\s*\{\s*recoveredBiometricSlots = null/s)
   assert.match(source, /contrastive_biometric_recovery[\s\S]*?catch\s*(?:\(\w+\))?\s*\{[\s\S]*?return\s*\}/)
@@ -6092,8 +6095,31 @@ test('step3 analysis source excludes proposal-only max tokens from the close gat
 test('step3 analysis source canonicalizes final characters before precision gating', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /function projectFinalCharacterRecordsForPrecision/)
-  assert.match(source, /chars = projectFinalCharacterRecordsForPrecision\(chars, data\.characters \|\| \[\], pipelineState\)/)
+  assert.match(source, /chars = projectFinalCharacterRecordsForPrecision\(chars, authorityInputCharacters, pipelineState\)/)
   assert.match(source, /finalCharacterProjection:/)
+})
+
+test('step3 analysis source sanitizes rerun authority input characters before prior resolution', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /function sanitizeAuthorityInputCharacter/)
+  assert.match(source, /function buildAuthorityInputCharacters/)
+  assert.match(source, /const authorityInputCharacters = buildAuthorityInputCharacters\(data\.characters \|\| \[\]\)/)
+  assert.match(source, /resolveCharacterPrior\(characterEvidence, authorityInputCharacters, analysisScenes\)/)
+  assert.match(source, /existingCharacterPriors:\s*authorityInputCharacters/)
+})
+
+test('step3 run diagnostics separate raw state, getter display, selected authority, and rerun prior input', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /characterAuthorityDiagnostics/)
+  assert.match(source, /rawState:\s*\{/)
+  assert.match(source, /getterDisplay:\s*\{/)
+  assert.match(source, /selectedAuthority:\s*\{/)
+  assert.match(source, /rerunPriorInput:/)
+  assert.match(source, /biometricQualityScore:/)
+  assert.match(source, /stylingQualityScore:/)
+  assert.match(source, /selectedAuthorityRejected,/)
+  assert.match(source, /requiresReview,/)
+  assert.match(source, /finalAuthorityDisposition:/)
 })
 
 test('step3 analysis source blocks generic scene tokens from human candidate admission', () => {
@@ -6287,12 +6313,315 @@ test('approved sheet display sanitizes stale null summary artifacts while keepin
 
   assert.equal(
     getCharacterSheetApprovedStylingProse(character),
-    'A woman with medium-length hair',
+    '',
   )
   assert.equal(
     getCharacterSheetDisplayStyling(character),
-    'A woman with medium-length hair',
+    '',
   )
+})
+
+test('styling projection isolates grounded and removable notes from the primary base headline without an active pointer', () => {
+  const character = {
+    name: 'Ella',
+    base_styling_core_en: 'A sleeveless dress A sleeveless dress A sleeveless dress.',
+    sheet_styling_summary_en: 'A sleeveless dress A sleeveless dress. Grounded: A sleeveless dress. Primary removable layer: light pink cardigan.',
+    sheet_wardrobe_notes_en: 'Primary removable layer: light pink cardigan.',
+    removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'light pink cardigan' }],
+    generated_variants: [{
+      variant_id: 'ella_cardigan_on',
+      variant_name: 'Ella with Light Pink Cardigan',
+      description_en: 'Ella wears a light pink cardigan over the sleeveless dress.',
+    }],
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+
+  assert.equal(projection.projectionMode, STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES)
+  assert.equal(projection.headlineSource, 'base_appearance')
+  assert.equal(projection.selectedSource, 'abstained')
+  assert.equal(projection.selectedValue, '')
+  assert.equal(projection.userFacingDetailView, '')
+  assert.equal(projection.primaryHeadline, 'A sleeveless dress')
+  assert.equal(getCharacterSheetApprovedStylingProse(character), '')
+  assert.doesNotMatch(projection.primaryHeadline, /grounded|primary removable layer|cardigan/i)
+  assert.equal(projection.authorIntent.baseAppearanceClauses[0]?.detailText, 'A sleeveless dress')
+  assert.equal(projection.authorIntent.baseAppearanceClauses[0]?.canonicalLabel, 'a stable dress silhouette')
+  assert.equal(projection.canonicalState.baseAppearance[0]?.canonicalLabel, 'a stable dress silhouette')
+  assert.match((projection.canonicalState.baseAppearance[0]?.canonicalLabels || []).join(' | '), /stable dress silhouette/i)
+  assert.deepEqual(projection.detectedState.removableLayerNotes, ['light pink cardigan'])
+  assert.match(projection.detectedState.generatedVariantNotes[0], /light pink cardigan/i)
+})
+
+test('approved biometric prose does not promote a state phrase when a safer slot-derived or principle candidate exists', () => {
+  const character = {
+    sheet_biometric_description_en: 'soft, just-woken-up face',
+    biometric_description_en: 'soft, just-woken-up face',
+    characterSheetPrincipleState: {
+      userFacing: {
+        preferredBiometricSummary: 'rounded-soft face geometry, large wide-set eyes. young adult, compact head-to-body proportions',
+      },
+    },
+  }
+
+  assert.equal(
+    getCharacterSheetApprovedBiometricProse(character),
+    'rounded-soft face geometry, large wide-set eyes. young adult, compact head-to-body proportions'
+  )
+})
+
+test('older sister role text does not normalize to elderly adult age band', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Sister',
+        roleAliases: ['older sister'],
+        ownedIdentityBlockIds: [],
+        ambiguousIdentityBlockIds: [],
+        coreferenceClusterHints: ['older sister'],
+        faceStructureHintEn: 'longer oval face',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'narrower almond eyes',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'defined arched brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'neat short nose with a firmer mouth line',
+        noseMouthEvidenceBlockIds: [0],
+      }],
+      props: [],
+      locations: [],
+    },
+    characters: [{
+      name: 'Sister',
+      roleAliases: ['older sister'],
+      biometric_description_en: 'She reads as an older sister.',
+      base_styling_core_en: 'A woman with medium-length hair.',
+    }],
+    scenes: [],
+    existingCharacterPriors: [],
+  })
+
+  const sister = result.characters[0]
+  assert.doesNotMatch(sister.sheet_biometric_description_en || '', /elderly adult/i)
+  assert.match(sister.sheet_biometric_description_en || '', /\badult\b/i)
+})
+
+test('principle styling selection prefers author-intent base over a weaker current canonicalized base', () => {
+  const character = {
+    name: 'Ella',
+    base_styling_core_en: 'hair gathered into a contained bun, sleeveless dress, a blue-family palette',
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    characterSheetPrincipleState: {
+      userFacing: {
+        preferredStylingBase: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+      },
+    },
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+  assert.equal(projection.selectedSource, 'slot_derived_styling_detail')
+  assert.match(projection.selectedValue, /sleeveless cream midi dress/i)
+  assert.doesNotMatch(projection.selectedValue, /contained bun|blue-family palette/i)
+})
+
+test('projection-derived saved draft styling and biometric text are ignored as fresh rerun seed input', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Ella',
+        roleAliases: [],
+        ownedIdentityBlockIds: [0],
+        faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'tiny nose and small mouth treated as minimal marks',
+        noseMouthEvidenceBlockIds: [0],
+        bodyFrameHintEn: 'compact head-to-body proportions',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young adult',
+        ageBandEvidenceBlockIds: [0],
+        stable_hair_hint_en: 'shoulder-length dark hair',
+        stableHairEvidenceBlockIds: [0],
+        stable_silhouette_hint_en: 'sleeveless cream midi dress with a soft A-line silhouette',
+        stableSilhouetteEvidenceBlockIds: [0],
+      }],
+      props: [],
+      locations: [],
+    },
+    characters: [{
+      name: 'Ella',
+      biometric_description_en: 'Her facial construction reads as soft, just-woken-up face. Her supporting biometric anchors include young adult.',
+      sheet_biometric_description_en: 'Her facial construction reads as soft, just-woken-up face. Her supporting biometric anchors include young adult.',
+      base_styling_core_en: 'hair gathered into a contained bun, sleeveless dress, a blue-family palette',
+      styling_description_en: '',
+      sheetSerializationState: 'approved_projection',
+      sheetSerializationSource: 'grounded_slots',
+    }],
+    scenes: [],
+    existingCharacterPriors: [],
+  })
+
+  const ella = result.characters[0]
+  assert.doesNotMatch(ella.sheet_biometric_description_en || '', /just-woken-up/i)
+  assert.match(ella.sheet_biometric_description_en || '', /rounded-soft face geometry/i)
+  assert.doesNotMatch(ella.base_styling_core_en || '', /contained bun|blue-family palette/i)
+  assert.match(ella.base_styling_core_en || '', /shoulder-length/i)
+  assert.match(ella.base_styling_core_en || '', /sleeveless cream midi dress/i)
+})
+
+test('removable layers and generated variants cannot become the primary styling headline without an active pointer', () => {
+  const character = {
+    name: 'Ella',
+    sheet_base_styling_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+    sheet_styling_summary_en: 'Grounded: shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette. Primary removable layer: light pink cardigan.',
+    removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'light pink cardigan' }],
+    generated_variants: [{
+      variant_id: 'ella_cardigan_on',
+      variant_name: 'Ella with Light Pink Cardigan',
+      description_en: 'Ella wears a light pink cardigan over the sleeveless cream midi dress.',
+    }],
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+
+  assert.equal(projection.projectionMode, STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES)
+  assert.equal(projection.primaryHeadline, 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette')
+  assert.doesNotMatch(projection.primaryHeadline, /cardigan/i)
+  assert.equal(getCharacterSheetApprovedStylingProse(character), projection.primaryHeadline)
+})
+
+test('an explicit active variant pointer is required before an activation-ready variant becomes the primary styling headline', () => {
+  const character = {
+    name: 'Ella',
+    sheet_base_styling_en: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+    activeVariantId: 'ella_cardigan_on',
+    removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'light pink cardigan' }],
+    generated_variants: [{
+      variant_id: 'ella_cardigan_on',
+      variant_name: 'Ella with Light Pink Cardigan',
+      description_en: 'Ella wears a light pink cardigan over the sleeveless cream midi dress.',
+    }],
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+
+  assert.equal(projection.projectionMode, STYLING_PROJECTION_MODES.ACTIVE_VARIANT_PRIMARY)
+  assert.equal(projection.headlineSource, 'active_variant')
+  assert.equal(projection.selectedSource, 'active_variant_detail')
+  assert.equal(projection.activeVariantId, 'ella_cardigan_on')
+  assert.match(projection.primaryHeadline, /light pink cardigan/i)
+  assert.equal(getCharacterSheetApprovedStylingProse(character), projection.selectedValue)
+  assert.equal(getCharacterSheetApprovedStylingProse(character), projection.primaryHeadline)
+})
+
+test('styling projection structurally dedupes repeated typed base clauses without dropping MVCS axes', () => {
+  const character = {
+    name: 'Sister',
+    roleAliases: ['older sister'],
+    sheet_base_styling_en: 'hair gathered into a contained bun, hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette, a blue-family palette.',
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+
+  assert.equal(
+    projection.primaryHeadline,
+    'hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette'
+  )
+  assert.match(projection.primaryHeadline, /contained bun/i)
+  assert.match(projection.primaryHeadline, /tailored silhouette/i)
+  assert.match(projection.primaryHeadline, /blue-family palette/i)
+})
+
+test('styling projection keeps garment detail in the detail channel while storing canonical grouping labels separately', () => {
+  const character = {
+    name: 'Ella',
+    sheet_base_styling_en: 'A sleeveless cream midi dress with a soft A-line silhouette, cream-neutral palette.',
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+
+  assert.equal(
+    projection.primaryHeadline,
+    'A sleeveless cream midi dress with a soft A-line silhouette, cream-neutral palette'
+  )
+  assert.equal(projection.authorIntent.baseAppearanceClauses[0]?.detailText, 'A sleeveless cream midi dress with a soft A-line silhouette')
+  assert.equal(projection.authorIntent.baseAppearanceClauses[0]?.detailSlots?.stylingFamily, 'dress_silhouette_family')
+  assert.match(projection.canonicalState.baseAppearance[0]?.canonicalLabels?.join(' | ') || '', /a stable dress silhouette/i)
+  assert.equal(projection.authorIntent.baseAppearanceClauses[1]?.detailText, 'cream-neutral palette')
+  assert.equal(projection.authorIntent.baseAppearanceClauses[1]?.canonicalLabel, 'a cream-neutral palette')
+})
+
+test('stabilizer consolidates selected styling value into a single legacy user-facing field', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Sister',
+        roleAliases: ['older sister'],
+        ownedIdentityBlockIds: [0],
+        faceStructureHintEn: 'longer oval face',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'narrower almond eyes',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'defined arched brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'neat short nose with a firmer mouth line',
+        noseMouthEvidenceBlockIds: [0],
+        bodyFrameHintEn: 'taller, straighter frame',
+        bodyFrameEvidenceBlockIds: [0],
+      }],
+      props: [],
+      locations: [],
+    },
+    characters: [{
+      name: 'Sister',
+      roleAliases: ['older sister'],
+      biometric_description_en: 'She reads as an adult.',
+      base_styling_core_en: 'hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette',
+      styling_description_en: 'hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette',
+      sheet_base_styling_en: 'hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette',
+      sheet_styling_summary_en: 'Grounded: hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette.',
+    }],
+    scenes: [],
+    existingCharacterPriors: [],
+  })
+
+  const sister = result.characters.find((character) => character.name === 'Sister')
+  assert.ok(sister)
+  const userFacingLegacyConcat = [
+    sister.base_styling_core_en,
+    sister.styling_description_en,
+    sister.sheet_base_styling_en,
+    sister.sheet_styling_summary_en,
+  ].filter(Boolean).join(' ')
+  assert.equal(userFacingLegacyConcat, sister.base_styling_core_en)
+  assert.equal(sister.styling_description_en, '')
+  assert.equal(sister.sheet_base_styling_en, '')
+  assert.equal(sister.sheet_styling_summary_en, '')
+  assert.equal(sister.base_styling_core_en, 'hair kept in a cohesive shape, a stable dress silhouette')
+  assert.equal(sister.characterSheetVariantProjection?.selectedValue, sister.base_styling_core_en)
+  assert.equal(sister.characterSheetVariantProjection?.selectedDisposition, 'accepted')
+  assert.equal(getCharacterSheetApprovedStylingProse(sister), sister.base_styling_core_en)
+})
+
+test('styling projection collapses normalized duplicate clauses to a single typed cue per axis', () => {
+  const character = {
+    name: 'Sister',
+    roleAliases: ['older sister'],
+    sheet_base_styling_en: 'low bun hair, hair gathered into a contained bun, straight tailored silhouette, a stable tailored silhouette, navy palette, a blue-family palette.',
+  }
+
+  const projection = buildCharacterStylingProjectionState(character)
+
+  assert.equal(
+    projection.primaryHeadline,
+    'hair gathered into a contained bun, a stable tailored silhouette, a blue-family palette'
+  )
+  assert.doesNotMatch(projection.primaryHeadline, /low bun hair, hair gathered/i)
+  assert.doesNotMatch(projection.primaryHeadline, /navy palette, a blue-family palette/i)
 })
 
 test('stabilizer cleans sparse styling artifacts and keeps user-facing sheet above useless sparse output when grounded anchors exist', () => {
@@ -6368,10 +6697,12 @@ test('stabilizer cleans sparse styling artifacts and keeps user-facing sheet abo
   })
 
   const ella = result.characters[0]
-  assert.equal(ella.sheet_base_styling_en, 'Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette.')
-  assert.doesNotMatch(ella.sheet_styling_summary_en, /\bnull\b/i)
-  assert.doesNotMatch(ella.sheet_styling_summary_en, /\.\./)
-  assert.match(ella.sheet_styling_summary_en, /primary removable layer: light pink cardigan/i)
+  assert.match(ella.base_styling_core_en, /medium-length hair/i)
+  assert.match(ella.base_styling_core_en, /dress silhouette|sleeveless midi dress|a-line silhouette/i)
+  assert.doesNotMatch(ella.base_styling_core_en, /cardigan|pink|warm pink|soft warm/i)
+  assert.doesNotMatch(getCharacterSheetApprovedStylingProse(ella), /cardigan|pink|warm pink|soft warm/i)
+  assert.equal(ella.sheet_base_styling_en, '')
+  assert.equal(ella.sheet_styling_summary_en, '')
 })
 
 test('activation-ready variants inherit scene-derived evidence when owned support exists without scene block indexing', () => {
@@ -6476,7 +6807,10 @@ test('activation-ready variants inherit scene-derived evidence when owned suppor
   })
 
   const ella = result.characters[0]
-  assert.match(ella.base_styling_core_en, /^Ella has medium-length hair and wears a sleeveless midi dress with a soft A-line silhouette\.?$/)
+  assert.match(ella.base_styling_core_en, /medium-length hair/i)
+  assert.match(ella.base_styling_core_en, /dress silhouette|sleeveless midi dress|a-line silhouette/i)
+  assert.doesNotMatch(ella.base_styling_core_en, /cardigan|pink|warm pink|soft warm/i)
+  assert.doesNotMatch(getCharacterSheetApprovedStylingProse(ella), /cardigan|pink|warm pink|soft warm/i)
   assert.equal(ella.generated_variants.length, 1)
   assert.deepEqual(ella.generated_variants[0].activationEvidence.locationIds, ['quiet_room'])
   assert.deepEqual(ella.generated_variants[0].activationEvidence.timeOfDay, ['dawn'])
@@ -6935,8 +7269,9 @@ test('recurring main sparse script falls back to trusted approved prior for mini
   const sister = result.characters[0]
   assert.match(sister.base_styling_core_en, /green midi dress/i)
   assert.match(sister.sheet_biometric_description_en, /angular oval face/i)
-  assert.match(sister.sheet_biometric_summary_en, /Style-default:/i)
-  assert.match(sister.sheet_styling_summary_en, /Style-default:/i)
+  assert.match(sister.sheet_biometric_summary_en, /angular oval face/i)
+  assert.doesNotMatch(sister.sheet_biometric_summary_en, /Style-default:/i)
+  assert.doesNotMatch(getCharacterSheetApprovedStylingProse(sister), /Style-default:|Grounded:|Primary removable layer:/i)
   assert.doesNotMatch(sister.sheet_styling_summary_en, /^a woman with medium-length hair\.?(?:\s+primary removable layer:.*)?$/i)
   assert.equal(sister.sheetSerializationState, 'approved_projection_from_prior')
 })
@@ -7031,7 +7366,8 @@ test('recurring main prior default does not absorb removable activation-ready ou
 
   const ella = result.characters[0]
   assert.doesNotMatch(ella.base_styling_core_en, /cardigan/i)
-  assert.match(ella.sheet_base_styling_en, /sleeveless cream midi dress/i)
+  assert.match(ella.base_styling_core_en, /sleeveless cream midi dress/i)
+  assert.equal(ella.sheet_base_styling_en, '')
   assert.equal(ella.removable_layers.length, 1)
   assert.match(ella.removable_layers[0].description_en, /light pink cardigan/i)
   assert.equal(ella.generated_variants.length, 1)

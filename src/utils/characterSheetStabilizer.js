@@ -28,13 +28,20 @@ const DISTINCTIVE_MARKER_RE = /\b(freckles?|mole|scar|dimples?|eyelids?)\b/i
 const GENERIC_BIOMETRIC_RE = /\b(delicate features|soft features|soft,\s*rounded face|rounded,?\s*gentle face|gentle face|light and compact build|light,?\s*compact build|light,?\s*delicate build)\b/i
 const GENERIC_AGE_RE = /\b(young adult|adult|child|teen(?:ager)?|middle-aged|elderly|older)\b(?:[\s;:,]+(?:young adult|adult|child|teen(?:ager)?|middle-aged|elderly|older)\b)+/i
 const UNSPECIFIED_BIOMETRIC_RE = /\bunspecified facial features(?: and body proportions)?|unspecified body proportions\b/i
-const EPHEMERAL_BIOMETRIC_STATE_RE = /\b(just\s+wok(?:e|en)(?:\s+up|\s+from\s+sleep)?|woken\s+(?:up|from\s+sleep)|sleepy|tired|drowsy|exhausted|weary|crying|tearful|teary|startled|frightened|anxious|angry|sad|happy|worried|surprised)\b/i
+const EPHEMERAL_BIOMETRIC_STATE_RE = /\b(just(?:[\s-]+)wok(?:e|en)(?:(?:[\s-]+)up|(?:[\s-]+)from(?:[\s-]+)sleep)?|woken(?:[\s-]+)(?:up|from(?:[\s-]+)sleep)|sleepy|tired|drowsy|exhausted|weary|crying|tearful|teary|startled|frightened|anxious|angry|sad|happy|worried|surprised)\b/i
 const NON_STRUCTURAL_FACE_PHRASE_RE = /\bface\s+(?:(?:that\s+)?(?:looks?|seems?|appears?)\s+(?:like\s+)?(?:she|he|they|someone|a\s+person)|of\s+someone\s+who)\b/i
 const BARE_FACE_STRUCTURE_RE = /^(?:a\s+|an\s+|the\s+)?(?:face|facial expression|expression|look|affect)$/i
 const GENERIC_STYLING_SUBSTITUTE_RE = /\b(?:simple|plain|basic|generic|ordinary)\s+(?:top|shirt|blouse)\b|\b(?:top|shirt|blouse)\s+and\s+(?:trousers|pants)\b|\bshoulder-length\s+dark\s+hair\b|\ba\s+(?:woman|man|person|girl|boy)\s+with\s+(?:[a-z-]+\s+){0,3}hair\b/i
 const GENERIC_DRESS_STYLING_RE = /\b(?:simple|plain|basic|generic|ordinary)\s+(?:,\s*)?(?:knee-length|midi|long)?\s*dress\b|\b(?:knee-length|midi)\s+dress\b(?:\s+with\s+a\s+(?:relaxed|simple|plain)\s+silhouette)?/i
 const STABLE_OUTFIT_FAMILY_RE = /\b(?:dress|coat|cardigan|jacket|blazer|sweater|skirt|vest)\b/i
 const VALID_EMOTION_IDS = ['neutral', 'happy', 'sad', 'surprised', 'angry', 'serene', 'worried', 'tense']
+export const STYLING_PROJECTION_MODES = Object.freeze({
+  BASE_ONLY: 'base_only',
+  BASE_PLUS_SECONDARY_NOTES: 'base_plus_secondary_notes',
+  ACTIVE_VARIANT_PRIMARY: 'active_variant_primary',
+})
+const STYLING_SECONDARY_LABEL_RE = /^(?:grounded|style-default|unknown|common default outfit state|primary removable layers?)\s*:/i
+const STYLING_SECONDARY_LABEL_BOUNDARY_RE = /\s+\b(Grounded|Style-default|Unknown|Common default outfit state|Primary removable layers?)\s*:/g
 
 const IDENTITY_SLOT_CONFIG = [
   { key: 'faceStructureHintEn', blockKey: 'faceStructureEvidenceBlockIds', label: 'Face structure hint' },
@@ -251,50 +258,547 @@ export function getCharacterSheetDisplayBiometric(character = {}) {
   return getCharacterSheetApprovedBiometricProse(character)
 }
 
-export function getCharacterSheetApprovedBiometricProse(character = {}) {
-  const principlePreferred = character?.characterSheetPrincipleState?.userFacing?.preferredBiometricSummary || ''
-  const primary = character?.sheet_biometric_description_en || character?.sheet_grounded_biometric_en || ''
-  if (primary && principlePreferred && hasBiometricHeadlineStatePhrase(primary)) {
-    return sanitizeApprovedSheetText(principlePreferred)
+function isProjectionDerivedLegacyAuthority(character = {}) {
+  return isProjectionDerivedDraftRecord(character)
+}
+
+const RELATION_ROLE_TEXT_RE = /\b(older sister|elder sister|older sibling|younger sister|younger sibling|sister|brother|mother|mom|father|dad|aunt|uncle)\b|\uC5B8\uB2C8|\uB204\uB098|\uC624\uBE60|\uD615|\uC5C4\uB9C8|\uC544\uBE60/i
+
+function evaluateBiometricAuthorityQuality(value = '') {
+  const text = sanitizeApprovedSheetText(value || '')
+  const slots = extractBiometricSlots(text)
+  const hasFaceStructure = Boolean(normalizeText(slots?.faceStructureHintEn))
+  const hasEye = Boolean(normalizeText(slots?.eyeConstructionHintEn))
+  const hasBrow = Boolean(normalizeText(slots?.browHintEn))
+  const hasNoseMouth = Boolean(normalizeText(slots?.noseMouthHintEn))
+  const hasBodyFrame = Boolean(normalizeText(slots?.bodyFrameHintEn))
+  const hasAge = Boolean(normalizeAgeBandValue(slots?.ageBandHintEn || text))
+  const axisCount = [hasFaceStructure, hasEye, hasBrow, hasNoseMouth, hasBodyFrame].filter(Boolean).length
+  const biometricAgeOnly = Boolean(text) && hasAge && axisCount === 0
+  const biometricAgeDominant = Boolean(text) && hasAge && axisCount < 3
+  const labelledSecondary = /\b(grounded|style-default|unknown|common default outfit state|primary removable layers?)\s*:/i.test(text)
+  const genericAnchorOnly = /\b(?:Her supporting biometric anchors include|supporting biometric anchors include)\s+(child|adult|young adult)\b/i.test(text)
+  const ageTokenOnly = /^(?:her\s+supporting\s+biometric\s+anchors\s+include\s+)?(?:child|adult|young adult|teen|middle-aged(?: adult)?|elderly(?: adult)?)\.?$/i.test(text)
+  const biometricLowInfo = !text
+    || biometricAgeOnly
+    || biometricAgeDominant
+    || labelledSecondary
+    || axisCount < 3
+    || genericAnchorOnly
+    || ageTokenOnly
+    || /\b(child|adult|young adult)\s+(?:and|with)\s+\1\b/i.test(text)
+  const roleTextInBiometric = RELATION_ROLE_TEXT_RE.test(text)
+  const statePhraseInBiometric = hasBiometricHeadlineStatePhrase(text)
+  const repeatedLowInfo = /\b(child|adult|young adult)\s*(?:and|with|,)\s*(child|adult|young adult)\b/i.test(text)
+  const unresolvedRequiredFields = [
+    hasFaceStructure ? '' : 'face_structure',
+    hasEye ? '' : 'eye_construction',
+    hasBrow ? '' : 'brow_shape',
+    hasNoseMouth ? '' : 'nose_mouth',
+    hasBodyFrame ? '' : 'body_frame',
+  ].filter(Boolean)
+
+  let score = 0
+  if (hasFaceStructure) score += 1
+  if (hasEye) score += 1
+  if (hasBrow) score += 1
+  if (hasNoseMouth) score += 1
+  if (hasBodyFrame) score += 1
+  if (hasAge && axisCount > 0) score += 1
+  if (biometricAgeOnly) score -= 4
+  if (biometricAgeDominant) score -= 3
+  if (labelledSecondary) score -= 3
+  if (genericAnchorOnly) score -= 4
+  if (ageTokenOnly) score -= 4
+  if (roleTextInBiometric) score -= 4
+  if (statePhraseInBiometric) score -= 4
+  if (repeatedLowInfo) score -= 2
+
+  const accepted = Boolean(
+    text
+    && !biometricLowInfo
+    && !roleTextInBiometric
+    && !statePhraseInBiometric
+    && !repeatedLowInfo
+    && !labelledSecondary
+    && axisCount >= 3
+    && score >= 3
+  )
+  const disposition = accepted
+    ? 'accepted'
+    : (text
+      ? ((roleTextInBiometric || statePhraseInBiometric || biometricAgeOnly) ? 'abstained' : 'needs_review')
+      : 'abstained')
+
+  return {
+    score,
+    biometricLowInfo: !accepted,
+    biometricAgeOnly,
+    biometricAgeDominant,
+    roleTextInBiometric,
+    statePhraseInBiometric,
+    repeatedLowInfo,
+    labelledSecondary,
+    axisCount,
+    unresolvedRequiredFields,
+    disposition,
+    accepted,
   }
-  if (primary && hasBiometricHeadlineStatePhrase(primary)) {
-    const slotRewrite = finalizeBiometricProseFromSlots(extractBiometricSlots(primary)).prose
-    if (slotRewrite && !hasBiometricHeadlineStatePhrase(slotRewrite)) {
-      return sanitizeApprovedSheetText(slotRewrite)
+}
+
+function evaluateStylingAuthorityQuality(value = '', { allowRemovablePrimary = false } = {}) {
+  const text = sanitizeApprovedSheetText(value || '')
+  const axis = stylingHeadlineAxisState(text)
+  const hasGarmentOrSilhouette = Boolean(axis?.stylingFamily || axis?.silhouetteBodyCue)
+  const stylingSingleAxisOnly = Boolean(text) && [axis?.hair, hasGarmentOrSilhouette, axis?.paletteFamily].filter(Boolean).length <= 1
+  const hairBareOnly = /^hair\.?$/i.test(text)
+  const hairOnly = Boolean(text) && axis?.hair && !hasGarmentOrSilhouette && !axis?.paletteFamily
+  const sleevelessOnly = /\b(?:a\s+|an\s+)?sleeveless dress\b\.?$/i.test(text)
+  const singleGarmentOnly = Boolean(text)
+    && !axis?.hair
+    && !axis?.paletteFamily
+    && /\b(?:dress|skirt|shirt|blouse|trousers|pants|coat|cardigan|jacket|blazer|sweater)\b/i.test(text)
+    && tokenize(text).length <= 3
+  const canonicalOnly = Boolean(text)
+    && !hasGarmentDetailCue(text)
+    && (/\b[a-z-]+-family palette\b/i.test(text) || /\bcontained bun\b/i.test(text))
+  const removableOnly = Boolean(text)
+    && OUTERWEAR_RE.test(text)
+    && !axis?.hair
+    && !axis?.paletteFamily
+    && !hasGarmentDetailCue(text)
+    && !allowRemovablePrimary
+  const unresolvedRequiredFields = [
+    axis?.hair ? '' : 'hair_axis',
+    hasGarmentOrSilhouette ? '' : 'garment_or_silhouette_axis',
+    axis?.paletteFamily ? '' : 'palette_axis',
+  ].filter(Boolean)
+
+  let score = 0
+  if (axis?.hair) score += 1
+  if (hasGarmentOrSilhouette) score += 1
+  if (axis?.paletteFamily) score += 1
+  if (hasGarmentDetailCue(text)) score += 1
+  if (hairBareOnly) score -= 4
+  if (hairOnly) score -= 3
+  if (sleevelessOnly) score -= 3
+  if (singleGarmentOnly) score -= 3
+  if (canonicalOnly) score -= 2
+  if (removableOnly) score -= 3
+  if (stylingSingleAxisOnly) score -= 2
+
+  const accepted = Boolean(
+    text
+    && score >= 2
+    && !stylingSingleAxisOnly
+    && !hairBareOnly
+    && !hairOnly
+    && !sleevelessOnly
+    && !singleGarmentOnly
+    && !canonicalOnly
+    && !removableOnly
+  )
+  const disposition = accepted
+    ? 'accepted'
+    : (text
+      ? ((hairBareOnly || hairOnly || sleevelessOnly || singleGarmentOnly || removableOnly) ? 'abstained' : 'needs_review')
+      : 'abstained')
+  return {
+    score,
+    stylingLowInfo: !accepted,
+    stylingSingleAxisOnly,
+    hairBareOnly,
+    hairOnly,
+    sleevelessOnly,
+    singleGarmentOnly,
+    canonicalOnly,
+    removableOnly,
+    unresolvedRequiredFields,
+    disposition,
+    accepted,
+  }
+}
+
+function chooseAcceptedAuthorityCandidate(candidates = [], evaluator = () => ({ accepted: false, disposition: 'abstained' })) {
+  const evaluated = asArray(candidates).map((candidate = {}) => {
+    const value = sanitizeApprovedSheetText(candidate?.value || '')
+    const quality = evaluator(value)
+    return {
+      source: candidate?.source || '',
+      value,
+      quality,
+    }
+  })
+  const accepted = evaluated.find((entry) => entry?.quality?.accepted && entry?.value)
+  if (accepted) {
+    return {
+      selectedSource: accepted.source,
+      selectedValue: accepted.value,
+      disposition: 'accepted',
+      quality: accepted.quality,
+      sourceLabelMismatch: false,
+      evaluated,
     }
   }
-  return sanitizeApprovedSheetText(
-    character?.sheet_biometric_description_en
-    || character?.sheet_grounded_biometric_en
-    || principlePreferred
-    || character?.sheet_biometric_summary_en
-    || character?.sheet_identity_summary_en
-    || character?.biometric_description_en
-    || character?.description
+  const review = evaluated.find((entry) => entry?.value && entry?.quality?.disposition === 'needs_review')
+  if (review) {
+    return {
+      selectedSource: 'needs_review',
+      selectedValue: '',
+      disposition: 'needs_review',
+      quality: review.quality,
+      sourceLabelMismatch: false,
+      evaluated,
+    }
+  }
+  const abstained = evaluated.find((entry) => entry?.value)
+  return {
+    selectedSource: 'abstained',
+    selectedValue: '',
+    disposition: 'abstained',
+    quality: abstained?.quality || evaluator(''),
+    sourceLabelMismatch: false,
+    evaluated,
+  }
+}
+
+export function buildCharacterBiometricProjectionState(character = {}) {
+  const biometricSlotCoverageCount = (value = '') => {
+    const slots = extractBiometricSlots(value)
+    return [
+      slots.faceStructureHintEn,
+      slots.eyeConstructionHintEn,
+      slots.browHintEn,
+      slots.noseMouthHintEn,
+      slots.bodyFrameHintEn,
+      slots.ageBandHintEn,
+    ].filter((entry) => normalizeText(entry)).length
+  }
+  const projectionDerived = isProjectionDerivedLegacyAuthority(character)
+  const projectionSource = normalizeText(character?.characterSheetBiometricProjection?.selectedSource).toLowerCase()
+  const allowedProjectionSources = new Set([
+    'author_intent_biometric_detail',
+    'slot_derived_biometric_detail',
+    'manual_override',
+  ])
+  const projectionCandidateRaw = sanitizeApprovedSheetText(
+    character?.characterSheetBiometricProjection?.selectedValue
+    || character?.characterSheetBiometricProjection?.userFacingDetailView
     || ''
   )
+  const projectionCoverage = biometricSlotCoverageCount(projectionCandidateRaw)
+  const principlePreferred = sanitizeApprovedSheetText(
+    character?.characterSheetPrincipleState?.userFacing?.preferredBiometricSummary || ''
+  )
+  const selectedFromProjection = (
+    allowedProjectionSources.has(projectionSource)
+    && projectionCoverage >= 2
+    && !isGenericFlattenedBiometric(projectionCandidateRaw, extractBiometricSlots(projectionCandidateRaw))
+  )
+    ? projectionCandidateRaw
+    : ''
+  const selectedFromSlots = sanitizeApprovedSheetText(
+    finalizeBiometricProseFromSlots(extractBiometricSlots(character?.biometric_description_en || '')).prose
+  )
+  const selectedFromBase = sanitizeApprovedSheetText(character?.biometric_description_en || '')
+  const selectedFromSheetPrimary = projectionDerived
+    ? ''
+    : sanitizeApprovedSheetText(character?.sheet_biometric_description_en || character?.sheet_grounded_biometric_en || '')
+  const pickSafeBiometricCandidate = (...values) => {
+    for (const value of values) {
+      const normalized = sanitizeApprovedSheetText(value)
+      if (normalized && !hasBiometricHeadlineStatePhrase(normalized)) return normalized
+    }
+    return ''
+  }
+  const authorIntentBiometric = sanitizeApprovedSheetText(
+    character?.characterSheetBiometricProjection?.authorIntent?.biometricSummary
+    || (projectionSource === 'author_intent_biometric_detail' ? selectedFromProjection : '')
+  )
+  const authorIntentBiometricQuality = evaluateBiometricAuthorityQuality(authorIntentBiometric)
+  const acceptedAuthorIntentBiometric = authorIntentBiometricQuality.accepted ? authorIntentBiometric : ''
+  const conservativeFloor = pickSafeBiometricCandidate(
+    selectedFromSlots,
+    selectedFromBase,
+    principlePreferred
+  )
+  const selection = chooseAcceptedAuthorityCandidate([
+    {
+      source: projectionSource === 'manual_override' ? 'manual_override' : '',
+      value: projectionSource === 'manual_override' ? selectedFromProjection : '',
+    },
+    {
+      source: 'author_intent_biometric_detail',
+      value: acceptedAuthorIntentBiometric,
+    },
+    {
+      source: 'slot_derived_biometric_detail',
+      value: selectedFromSlots,
+    },
+    {
+      source: 'trusted_prior_biometric_detail',
+      value: selectedFromSheetPrimary,
+    },
+    {
+      source: 'fallback_mvcs_detail',
+      value: conservativeFloor,
+    },
+  ], evaluateBiometricAuthorityQuality)
+  const selectedValue = sanitizeApprovedSheetText(selection?.selectedValue || '')
+  const selectedSource = selection?.selectedSource || 'abstained'
+  const selectedFromAuthorIntent = selectedSource === 'author_intent_biometric_detail' && Boolean(acceptedAuthorIntentBiometric)
+  const sourceLabelMismatch = /^author_intent_/.test(selectedSource) && !acceptedAuthorIntentBiometric
+  const selectedAuthorityRejected = !selectedValue || selection?.disposition !== 'accepted'
+  return {
+    selectedSource,
+    selectedValue,
+    userFacingDetailView: selectedValue,
+    selectedDisposition: selection?.disposition || 'abstained',
+    selectedAuthorityRejected,
+    sourceLabelMismatch,
+    qualityScore: selection?.quality?.score ?? 0,
+    biometricLowInfo: Boolean(selection?.quality?.biometricLowInfo),
+    biometricAgeOnly: Boolean(selection?.quality?.biometricAgeOnly),
+    roleTextInBiometric: Boolean(selection?.quality?.roleTextInBiometric),
+    unresolvedRequiredFields: asArray(selection?.quality?.unresolvedRequiredFields),
+    requiresReview: selection?.disposition === 'needs_review',
+    authorIntent: {
+      biometricSummary: selectedFromAuthorIntent
+        ? sanitizeApprovedSheetText(acceptedAuthorIntentBiometric || '')
+        : '',
+      source: selectedFromAuthorIntent ? 'author_intent_biometric_detail' : '',
+    },
+    detectedState: {
+      slotDerivedSummary: sanitizeApprovedSheetText(selectedFromSlots || ''),
+      baseBiometricSummary: sanitizeApprovedSheetText(selectedFromBase || ''),
+      legacySheetBiometricSummary: sanitizeApprovedSheetText(selectedFromSheetPrimary || ''),
+    },
+    projectedState: {
+      projectionSource,
+      projectionCandidate: sanitizeApprovedSheetText(projectionCandidateRaw || ''),
+      principlePreferred: sanitizeApprovedSheetText(principlePreferred || ''),
+    },
+  }
+}
+
+export function getCharacterSheetApprovedBiometricProse(character = {}) {
+  const projection = buildCharacterBiometricProjectionState(character)
+  return projection?.selectedDisposition === 'accepted'
+    ? sanitizeApprovedSheetText(projection?.selectedValue || '')
+    : ''
 }
 
 export function getCharacterSheetDisplayStyling(character = {}) {
   return getCharacterSheetApprovedStylingProse(character)
 }
 
+function buildCanonicalInternalStylingSummary(clauses = []) {
+  const labels = uniq(
+    asArray(clauses)
+      .flatMap((entry) => asArray(entry?.canonicalLabels))
+      .map((value) => normalizeText(value))
+      .filter(Boolean)
+  )
+  return cleanSentenceArtifacts(labels.join(', '))
+}
+
+function stylingProjectionDetailScore(projection = {}) {
+  const clauses = asArray(projection?.clauses)
+  if (!projection?.headline) return 0
+  return clauses.reduce((score, entry = {}) => {
+    const detail = normalizeText(entry?.detailText || entry?.rawText || '')
+    const canonical = normalizeText(entry?.canonicalLabel || '')
+    if (!detail) return score
+    const filledDetailSlotCount = Object.values(entry?.detailSlots || {}).filter(Boolean).length
+    const hasGarment = /\b(dress|skirt|coat|cardigan|jacket|blazer|shirt|blouse|trousers|pants|jeans|midi|maxi|sleeveless|long-sleeved|a-line)\b/i.test(detail)
+    const hasHair = /\b(hair|bun|ponytail|braid|bob|bangs|fringe|waves?)\b/i.test(detail)
+    let next = score + 2
+    if (detail.length > canonical.length) next += 1
+    if (hasGarment) next += 4
+    if (entry?.type === 'generic') next += 2 + filledDetailSlotCount
+    if (hasGarment && hasHair) next += 2
+    if (/\b(cream|ivory|white|beige|linen|oat|sand|pink|rose|coral|blush|red|magenta|blue|navy|indigo|teal|green|olive|forest)\b/i.test(detail)) next += 1
+    if (/\b(?:stable|tailored)\b.*\bsilhouette\b/i.test(detail)) next -= 1
+    if (/\b[a-z-]+-family palette\b/i.test(detail)) next -= 3
+    return next
+  }, 0)
+}
+
+function chooseAuthoritativeBaseProjection(explicitProjection = {}, principleProjection = {}) {
+  if (!principleProjection?.headline) return explicitProjection
+  if (!explicitProjection?.headline) return principleProjection
+  const explicitScore = stylingProjectionDetailScore(explicitProjection)
+  const principleScore = stylingProjectionDetailScore(principleProjection)
+  return principleScore >= explicitScore ? principleProjection : explicitProjection
+}
+
 export function getCharacterSheetApprovedStylingProse(character = {}) {
-  const candidates = [
-    character?.characterSheetPrincipleState?.userFacing?.preferredStylingBase,
-    character?.sheet_base_styling_en,
-    character?.sheet_grounded_styling_en,
-    character?.characterSheetPrincipleState?.userFacing?.preferredStylingSummary,
-    character?.sheet_styling_summary_en,
-    character?.base_styling_core_en,
-    character?.styling_description_en,
+  const projection = buildCharacterStylingProjectionState(character)
+  return projection?.selectedDisposition === 'accepted'
+    ? sanitizeApprovedSheetText(projection?.selectedValue || projection?.userFacingDetailView || '')
+    : ''
+}
+
+export function buildCharacterStylingProjectionState(character = {}) {
+  const removableLayers = asArray(character?.removable_layers)
+  const hasPersistedStylingProjection = Boolean(
+    normalizeText(character?.characterSheetVariantProjection?.selectedValue)
+    || normalizeText(character?.characterSheetVariantProjection?.userFacingDetailView)
+    || normalizeText(character?.characterSheetVariantProjection?.baseAppearanceHeadline)
+  )
+  const projectionDerived = isProjectionDerivedLegacyAuthority(character) && hasPersistedStylingProjection
+  const trustedSelection = resolveTrustedStylingSelection(character, removableLayers)
+  const activeVariantId = resolveActiveStylingVariantId(character)
+  const activeVariant = activeVariantId ? resolveActiveStylingVariant(character, activeVariantId) : null
+  const activeVariantProjection = activeVariant
+    ? buildTypedStylingClauseProjection(activeVariant.description_en || activeVariant.variant_name || '', { removableLayers, allowRemovableLayer: true })
+    : { headline: '', clauses: [] }
+  const explicitBaseProjectionCandidates = [
+    buildTypedStylingClauseProjection(trustedSelection.selectedValue, { removableLayers }),
+    ...(
+      projectionDerived
+        ? []
+        : [
+          buildTypedStylingClauseProjection(character?.sheet_base_styling_en, { removableLayers }),
+          buildTypedStylingClauseProjection(character?.base_styling_core_en, { removableLayers }),
+          buildTypedStylingClauseProjection(character?.styling_description_en, { removableLayers }),
+          buildTypedStylingClauseProjection(extractLegacyBaseAppearanceFromStylingSummary(character?.sheet_styling_summary_en, removableLayers), { removableLayers }),
+        ]
+    ),
   ]
-  for (const candidate of candidates) {
-    const cleaned = sanitizeApprovedSheetText(candidate || '')
-    if (!cleaned || isLowInformationUnknownNote(cleaned)) continue
-    return cleaned
+  const explicitBaseAppearanceHeadline = pickBestStylingCandidate(explicitBaseProjectionCandidates.map((candidate) => candidate.headline), removableLayers)
+  const explicitBaseProjection = explicitBaseProjectionCandidates.find((candidate) => candidate.headline === explicitBaseAppearanceHeadline)
+    || { headline: '', clauses: [] }
+  const principleBaseProjectionCandidates = [
+    buildTypedStylingClauseProjection(character?.characterSheetPrincipleState?.userFacing?.preferredStylingBase, { removableLayers }),
+    buildTypedStylingClauseProjection(character?.characterSheetPrincipleState?.userFacing?.preferredStylingSummary, { removableLayers }),
+  ]
+  const principleBaseAppearanceHeadline = pickBestStylingCandidate(principleBaseProjectionCandidates.map((candidate) => candidate.headline), removableLayers)
+  const principleBaseProjection = principleBaseProjectionCandidates.find((candidate) => candidate.headline === principleBaseAppearanceHeadline)
+    || { headline: '', clauses: [] }
+  const baseAppearanceProjection = chooseAuthoritativeBaseProjection(explicitBaseProjection, principleBaseProjection)
+  const baseAppearanceHeadline = baseAppearanceProjection.headline || ''
+  const groundedStylingNote = sanitizeSecondaryStylingNote(character?.sheet_grounded_styling_en)
+    || extractLabelledStylingNote(character?.sheet_styling_summary_en, 'grounded')
+  const removableLayerNotes = removableLayers
+    .map((layer) => sanitizeSecondaryStylingNote(layer?.description_en))
+    .filter(Boolean)
+  const generatedVariantNotes = asArray(character?.generated_variants || character?.variantSuggestions)
+    .map((variant) => sanitizeSecondaryStylingNote(variant?.description_en || variant?.variant_name))
+    .filter(Boolean)
+  const hasSecondaryNotes = Boolean(
+    groundedStylingNote
+    || removableLayerNotes.length
+    || generatedVariantNotes.length
+    || sanitizeSecondaryStylingNote(character?.sheet_wardrobe_notes_en)
+  )
+  const projectionMode = activeVariantProjection.headline
+    ? STYLING_PROJECTION_MODES.ACTIVE_VARIANT_PRIMARY
+    : (hasSecondaryNotes ? STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES : STYLING_PROJECTION_MODES.BASE_ONLY)
+  const primaryHeadline = activeVariantProjection.headline || baseAppearanceHeadline || ''
+  const authorIntentBase = sanitizeApprovedSheetText(
+    character?.characterSheetVariantProjection?.authorIntent?.baseAppearanceHeadline || ''
+  )
+  const authorIntentBaseQuality = evaluateStylingAuthorityQuality(authorIntentBase, {
+    allowRemovablePrimary: Boolean(activeVariantProjection.headline),
+  })
+  const acceptedAuthorIntentBase = authorIntentBaseQuality.accepted ? authorIntentBase : ''
+  const selection = chooseAcceptedAuthorityCandidate([
+    {
+      source: activeVariantProjection.headline ? 'active_variant_detail' : '',
+      value: activeVariantProjection.headline || '',
+    },
+    {
+      source: trustedSelection.selectedSource === 'manual_override' ? 'manual_override' : '',
+      value: trustedSelection.selectedSource === 'manual_override' ? trustedSelection.selectedValue : '',
+    },
+    {
+      source: 'author_intent_base_detail',
+      value: acceptedAuthorIntentBase,
+    },
+    {
+      source: 'slot_derived_styling_detail',
+      value: baseAppearanceHeadline,
+    },
+    {
+      source: 'trusted_prior_styling_detail',
+      value: sanitizeApprovedSheetText(character?.sheet_base_styling_en || ''),
+    },
+    {
+      source: 'fallback_mvcs_detail',
+      value: sanitizeApprovedSheetText(character?.characterSheetPrincipleState?.userFacing?.preferredStylingBase || ''),
+    },
+  ], (value) => evaluateStylingAuthorityQuality(value, {
+    allowRemovablePrimary: Boolean(activeVariantProjection.headline),
+  }))
+  const selectedSource = selection?.selectedSource || 'abstained'
+  const selectedValue = sanitizeApprovedSheetText(selection?.selectedValue || '')
+  const sourceLabelMismatch = /^author_intent_/.test(selectedSource) && !acceptedAuthorIntentBase
+  const selectedAuthorityRejected = !selectedValue || selection?.disposition !== 'accepted'
+  const canonicalInternalView = {
+    baseAppearance: baseAppearanceProjection.clauses.map((entry) => ({
+      type: entry.type,
+      key: entry.key,
+      canonicalLabel: entry.canonicalLabel || entry.detailText,
+      canonicalLabels: buildCanonicalLabelsForStylingClause(entry),
+      detailSlots: entry.detailSlots || {},
+    })),
+    activeVariant: activeVariantProjection.clauses.map((entry) => ({
+      type: entry.type,
+      key: entry.key,
+      canonicalLabel: entry.canonicalLabel || entry.detailText,
+      canonicalLabels: buildCanonicalLabelsForStylingClause(entry),
+      detailSlots: entry.detailSlots || {},
+    })),
+    canonicalSummary: buildCanonicalInternalStylingSummary(
+      activeVariantProjection.headline ? activeVariantProjection.clauses : baseAppearanceProjection.clauses
+    ),
   }
-  return ''
+  return {
+    projectionMode,
+    headlineSource: activeVariantProjection.headline ? 'active_variant' : (baseAppearanceHeadline ? 'base_appearance' : 'none'),
+    primaryHeadline,
+    baseAppearanceHeadline,
+    baseAppearanceClauses: baseAppearanceProjection.clauses,
+    activeVariantHeadline: activeVariantProjection.headline,
+    activeVariantClauses: activeVariantProjection.clauses,
+    activeVariantId: activeVariantProjection.headline ? activeVariantId : '',
+    selectedSource,
+    selectedValue,
+    userFacingDetailView: selectedValue,
+    selectedDisposition: selection?.disposition || 'abstained',
+    selectedAuthorityRejected,
+    sourceLabelMismatch,
+    qualityScore: selection?.quality?.score ?? 0,
+    stylingLowInfo: Boolean(selection?.quality?.stylingLowInfo),
+    stylingSingleAxisOnly: Boolean(selection?.quality?.stylingSingleAxisOnly),
+    unresolvedRequiredFields: asArray(selection?.quality?.unresolvedRequiredFields),
+    requiresReview: selection?.disposition === 'needs_review',
+    canonicalInternalView,
+    authorIntent: {
+      baseAppearanceHeadline,
+      baseAppearanceClauses: baseAppearanceProjection.clauses,
+      activeVariantId: activeVariantProjection.headline ? activeVariantId : '',
+    },
+    detectedState: {
+      groundedStylingNote,
+      removableLayerNotes,
+      generatedVariantNotes,
+      removableClauses: removableLayers.map((layer) => ({
+        type: 'removable',
+        rawText: normalizeText(layer?.description_en),
+        detailText: sanitizeSecondaryStylingNote(layer?.description_en),
+        canonicalLabel: sanitizeSecondaryStylingNote(layer?.description_en),
+      })).filter((entry) => entry.detailText),
+    },
+    canonicalState: canonicalInternalView,
+    secondaryNotes: {
+      groundedStylingNote,
+      removableLayerNotes,
+      generatedVariantNotes,
+      wardrobeNotes: sanitizeSecondaryStylingNote(character?.sheet_wardrobe_notes_en),
+    },
+  }
 }
 
 function isOlderSisterRoleText(roleText = '') {
@@ -443,20 +947,27 @@ function ownedIdentitySlots(evidence = {}) {
   return slots
 }
 
+function isProjectionDerivedDraftRecord(draft = {}) {
+  const state = normalizeText(draft?.sheetSerializationState).toLowerCase()
+  const source = normalizeText(draft?.sheetSerializationSource).toLowerCase()
+  return /approved_projection/.test(state) || /grounded_slots|trusted_prior_plus_grounded/.test(source)
+}
+
 function draftIdentitySlots(draft = {}) {
-  const textSlots = extractBiometricSlots(draft?.biometric_description_en)
+  const safeDraft = isProjectionDerivedDraftRecord(draft) ? {} : draft
+  const textSlots = extractBiometricSlots(safeDraft?.biometric_description_en)
   const explicitDistinctiveMarkers = normalizeDistinctiveMarkers(
-    draft?.distinctiveMarkers || draft?.biometricDistinctiveMarkers || draft?.biometricSlots?.distinctiveMarkers
+    safeDraft?.distinctiveMarkers || safeDraft?.biometricDistinctiveMarkers || safeDraft?.biometricSlots?.distinctiveMarkers
   )
   const explicit = {
-    faceStructureHintEn: normalizeText(draft?.faceStructureHintEn || draft?.biometricSlots?.faceStructureHintEn),
-    eyeConstructionHintEn: normalizeText(draft?.eyeConstructionHintEn || draft?.biometricSlots?.eyeConstructionHintEn),
-    browHintEn: normalizeText(draft?.browHintEn || draft?.biometricSlots?.browHintEn),
-    noseMouthHintEn: normalizeText(draft?.noseMouthHintEn || draft?.biometricSlots?.noseMouthHintEn),
-    facialFeatureHintEn: normalizeText(draft?.facialFeatureHintEn || draft?.biometricSlots?.facialFeatureHintEn),
-    bodyFrameHintEn: normalizeText(draft?.bodyFrameHintEn || draft?.biometricSlots?.bodyFrameHintEn),
-    ageBandHintEn: normalizeText(draft?.ageBandHintEn || draft?.biometricSlots?.ageBandHintEn),
-    skinToneHintEn: normalizeText(draft?.skinToneHintEn || draft?.biometricSlots?.skinToneHintEn),
+    faceStructureHintEn: normalizeText(safeDraft?.faceStructureHintEn || safeDraft?.biometricSlots?.faceStructureHintEn),
+    eyeConstructionHintEn: normalizeText(safeDraft?.eyeConstructionHintEn || safeDraft?.biometricSlots?.eyeConstructionHintEn),
+    browHintEn: normalizeText(safeDraft?.browHintEn || safeDraft?.biometricSlots?.browHintEn),
+    noseMouthHintEn: normalizeText(safeDraft?.noseMouthHintEn || safeDraft?.biometricSlots?.noseMouthHintEn),
+    facialFeatureHintEn: normalizeText(safeDraft?.facialFeatureHintEn || safeDraft?.biometricSlots?.facialFeatureHintEn),
+    bodyFrameHintEn: normalizeText(safeDraft?.bodyFrameHintEn || safeDraft?.biometricSlots?.bodyFrameHintEn),
+    ageBandHintEn: normalizeText(safeDraft?.ageBandHintEn || safeDraft?.biometricSlots?.ageBandHintEn),
+    skinToneHintEn: normalizeText(safeDraft?.skinToneHintEn || safeDraft?.biometricSlots?.skinToneHintEn),
     distinctiveMarkers: explicitDistinctiveMarkers,
   }
   const slotKeys = [
@@ -720,6 +1231,481 @@ function sanitizeApprovedSheetText(value = '') {
   )
 }
 
+function escapeRegExp(value = '') {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function normalizeRepeatedStylingPhrases(value = '') {
+  let text = normalizeText(value)
+  for (let i = 0; i < 4; i += 1) {
+    text = text
+      .replace(/\b((?:[a-z][\w'-]*\s+){1,16}[a-z][\w'-]*)(?:\s+\1\b)+/gi, '$1')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  }
+  return text
+}
+
+function stripStylingSecondaryLabelBoundaries(value = '') {
+  return normalizeText(value).replace(STYLING_SECONDARY_LABEL_BOUNDARY_RE, '. $1:')
+}
+
+function stripStylingSecondaryLabelPrefix(value = '') {
+  return normalizeText(value)
+    .replace(/^(?:grounded|style-default|unknown|common default outfit state|primary removable layers?)\s*:\s*/i, '')
+    .trim()
+}
+
+function removeRemovableLayerPhrases(value = '', removableLayers = []) {
+  let text = normalizeText(value)
+  if (!text) return ''
+  asArray(removableLayers)
+    .map((layer) => cleanArticlePrefix(layer?.description_en || layer?.layer_id || ''))
+    .filter(Boolean)
+    .forEach((description) => {
+      const escapedDescription = escapeRegExp(description)
+      text = text
+        .replace(new RegExp(`\\s*(?:,?\\s*(?:and|with|plus|over)\\s+)?(?:a\\s+|an\\s+|the\\s+)?${escapedDescription}\\b`, 'gi'), '')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+    })
+  return cleanSentenceArtifacts(text)
+}
+
+function sanitizePrimaryStylingHeadline(value = '', removableLayers = [], { allowRemovableLayer = false } = {}) {
+  const normalized = normalizeRepeatedStylingPhrases(stripStylingSecondaryLabelBoundaries(normalizeNullableText(value)))
+  if (!normalized) return ''
+  const primaryClauses = splitIntoClauses(normalized)
+    .filter((clause) => !STYLING_SECONDARY_LABEL_RE.test(clause))
+    .map((clause) => sanitizeApprovedSheetText(clause))
+    .filter(Boolean)
+  let headline = cleanSentenceArtifacts(primaryClauses.join('. '))
+  if (!allowRemovableLayer) {
+    headline = removeRemovableLayerPhrases(headline, removableLayers)
+  }
+  headline = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(headline))
+  if (!headline || isLowInformationUnknownNote(headline)) return ''
+  return headline
+}
+
+function sanitizeSecondaryStylingNote(value = '') {
+  return cleanSentenceArtifacts(stripStylingSecondaryLabelPrefix(sanitizeApprovedSheetText(value)))
+}
+
+function splitStylingProjectionFragments(value = '') {
+  return normalizeText(value)
+    .split(/[.!?;\n]+/)
+    .flatMap((sentence) => sentence.split(','))
+    .map((fragment) => cleanSentenceArtifacts(fragment))
+    .filter(Boolean)
+}
+
+function buildStylingProjectionTypeKey(type = '', value = '') {
+  return `${type}:${normalizeText(value).toLowerCase()}`
+}
+
+function classifyStylingProjectionFragment(fragment = '', {
+  removableLayers = [],
+  allowRemovableLayer = false,
+} = {}) {
+  const text = cleanSentenceArtifacts(fragment)
+  if (!text) return null
+  if (STYLING_SECONDARY_LABEL_RE.test(text)) return null
+  if (!allowRemovableLayer && removeRemovableLayerPhrases(text, removableLayers) !== text) return null
+
+  const axes = stylingHeadlineAxisState(text)
+  const hairMassShape = extractHairMassShape(text)
+  const paletteFamily = extractPaletteFamily(text)
+  const stylingFamily = extractStylingFamily(text)
+  const silhouetteFamily = extractSilhouetteFamily(text)
+  const semanticAxisCount = [
+    axes.hair,
+    axes.paletteFamily,
+    (axes.stylingFamily || axes.silhouetteBodyCue),
+  ].filter(Boolean).length
+  const removablePhrase = allowRemovableLayer
+    ? asArray(removableLayers)
+      .map((layer) => cleanArticlePrefix(layer?.description_en || layer?.layer_id || ''))
+      .find((description) => containsNormalized(text, description) || containsNormalized(description, text))
+    : ''
+
+  if (removablePhrase) {
+    return {
+      type: 'removable',
+      key: buildStylingProjectionTypeKey('removable', removablePhrase),
+      rawText: text,
+      detailText: cleanSentenceArtifacts(removablePhrase),
+      canonicalLabel: cleanSentenceArtifacts(removablePhrase),
+      detailSlots: {
+        hairMassShape: '',
+        paletteFamily: '',
+        stylingFamily: '',
+        silhouetteFamily: '',
+        removableLayer: cleanSentenceArtifacts(removablePhrase),
+      },
+      priority: 2,
+    }
+  }
+
+  if (semanticAxisCount !== 1) {
+    return {
+      type: 'generic',
+      key: buildStylingProjectionTypeKey('generic', cleanArticlePrefix(text)),
+      rawText: text,
+      detailText: text,
+      canonicalLabel: '',
+      detailSlots: {
+        hairMassShape,
+        paletteFamily,
+        stylingFamily,
+        silhouetteFamily,
+        removableLayer: '',
+      },
+      priority: 1,
+    }
+  }
+
+  if (axes.hair) {
+    const hairKey = hairMassShape || cleanArticlePrefix(text)
+    const canonicalHair = hairMassDisplayLabel(hairMassShape) || ''
+    return {
+      type: 'hair',
+      key: buildStylingProjectionTypeKey('hair', hairKey),
+      rawText: text,
+      detailText: canonicalHair && canonicalHair.toLowerCase() !== 'hair' ? canonicalHair : text,
+      canonicalLabel: canonicalHair,
+      detailSlots: {
+        hairMassShape,
+        paletteFamily: '',
+        stylingFamily: '',
+        silhouetteFamily: '',
+        removableLayer: '',
+      },
+      priority: 2,
+    }
+  }
+
+  if (axes.paletteFamily) {
+    const paletteKey = paletteFamily || cleanArticlePrefix(text)
+    const canonicalText = paletteFamilyDisplayLabel(paletteFamily)
+    return {
+      type: 'palette',
+      key: buildStylingProjectionTypeKey('palette', paletteKey),
+      rawText: text,
+      detailText: text,
+      canonicalLabel: canonicalText || '',
+      detailSlots: {
+        hairMassShape: '',
+        paletteFamily,
+        stylingFamily: '',
+        silhouetteFamily: '',
+        removableLayer: '',
+      },
+      priority: canonicalText && normalizeText(canonicalText).toLowerCase() === normalizeText(text).toLowerCase() ? 2 : 1,
+    }
+  }
+
+  if (axes.stylingFamily || axes.silhouetteBodyCue) {
+    const silhouetteKey = stylingFamily || silhouetteFamily || cleanArticlePrefix(text)
+    const canonicalText = stylingFamilyDisplayLabel(stylingFamily)
+    return {
+      type: 'silhouette',
+      key: buildStylingProjectionTypeKey('silhouette', silhouetteKey),
+      rawText: text,
+      detailText: text,
+      canonicalLabel: canonicalText || '',
+      detailSlots: {
+        hairMassShape: '',
+        paletteFamily: '',
+        stylingFamily,
+        silhouetteFamily,
+        removableLayer: '',
+      },
+      priority: canonicalText && normalizeText(canonicalText).toLowerCase() === normalizeText(text).toLowerCase() ? 2 : 1,
+    }
+  }
+
+  return {
+    type: 'generic',
+    key: buildStylingProjectionTypeKey('generic', cleanArticlePrefix(text)),
+    rawText: text,
+    detailText: text,
+    canonicalLabel: '',
+    detailSlots: {
+      hairMassShape,
+      paletteFamily,
+      stylingFamily,
+      silhouetteFamily,
+      removableLayer: '',
+    },
+    priority: 1,
+  }
+}
+
+function buildCanonicalLabelsForStylingClause(entry = {}) {
+  const labels = []
+  if (normalizeText(entry?.canonicalLabel)) labels.push(normalizeText(entry.canonicalLabel))
+  if (entry?.detailSlots?.stylingFamily) {
+    const label = stylingFamilyDisplayLabel(entry.detailSlots.stylingFamily)
+    if (label) labels.push(label)
+  }
+  if (entry?.detailSlots?.paletteFamily) {
+    const label = paletteFamilyDisplayLabel(entry.detailSlots.paletteFamily)
+    if (label) labels.push(label)
+  }
+  if (entry?.detailSlots?.hairMassShape) {
+    const label = hairMassDisplayLabel(entry.detailSlots.hairMassShape)
+    if (label) labels.push(label)
+  }
+  if (entry?.detailSlots?.removableLayer) labels.push(entry.detailSlots.removableLayer)
+  return uniq(labels.map((value) => normalizeText(value)).filter(Boolean))
+}
+
+const STYLING_ADJECTIVE_NOISE_RE = /\b(simple|clean|modern|cohesive|smooth)\b/gi
+const STYLING_ADJECTIVE_NOISE_SET = new Set(['simple', 'clean', 'modern', 'cohesive', 'smooth'])
+
+function hasGarmentDetailCue(text = '') {
+  return /\b(dress|skirt|coat|cardigan|jacket|blazer|shirt|blouse|trousers|pants|jeans|midi|maxi|sleeveless|long-sleeved|a-line|uniform|top)\b/i.test(normalizeText(text))
+}
+
+function hasHairCue(text = '') {
+  return /\b(hair|bun|ponytail|braid|bob|bangs|fringe|waves?)\b/i.test(normalizeText(text))
+}
+
+function hasPaletteCue(text = '') {
+  const normalized = normalizeText(text)
+  return /\b[a-z-]+-family palette\b/i.test(normalized)
+    || /\b(cream|ivory|white|beige|linen|oat|sand|pink|rose|coral|blush|red|magenta|blue|navy|indigo|teal|green|olive|forest|brown)\b/i.test(normalized)
+}
+
+function normalizeStylingClauseFragment(value = '') {
+  let text = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(value))
+  text = text.replace(/\s*,\s*/g, ', ').replace(/\s{2,}/g, ' ').trim()
+  text = text.replace(/^(?:a|an|the)\s+(?:woman|man|person|character)\s+with\s+/i, '')
+  text = text.replace(/\b([a-z-]+(?:\s+[a-z-]+){0,3}\s+silhouette)\s+(?:simple|clean|modern|cohesive|smooth)\b/gi, '$1')
+  text = text.replace(/^(.*\bsilhouette\b)\s+(?:long|short|medium-length|shoulder-length|wavy|curly|straight|layered|dark|brown|black|blonde|light|soft|gathered|contained|\w+-length|\w+)*\s*\bhair\b[^,.!?;]*$/i, '$1')
+  text = text.replace(/\b(simple|clean|modern|cohesive|smooth)\s+(simple|clean|modern|cohesive|smooth)\b/gi, '$1')
+  return cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(text))
+}
+
+function dedupeAssembledStylingClauses(clauses = []) {
+  const deduped = []
+  const seen = new Set()
+  asArray(clauses).forEach((clause) => {
+    const normalized = normalizeText(clause)
+    if (!normalized) return
+    const key = normalized.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    deduped.push(normalizeStylingClauseFragment(normalized))
+  })
+  return deduped.filter(Boolean)
+}
+
+function collapseAdjacentClauseNoise(clauses = []) {
+  const normalized = asArray(clauses).map((clause) => normalizeStylingClauseFragment(clause)).filter(Boolean)
+  if (normalized.length <= 1) return normalized
+  const collapsed = []
+  normalized.forEach((clause, index) => {
+    if (index === 0) {
+      collapsed.push(clause)
+      return
+    }
+    const prev = normalizeText(collapsed[collapsed.length - 1]).toLowerCase()
+    let next = normalizeText(clause)
+    if (/\bsilhouette\b/i.test(next) && /\bclothing\b/i.test(prev)) {
+      const prevAdj = new Set((prev.match(STYLING_ADJECTIVE_NOISE_RE) || []).map((entry) => entry.toLowerCase()))
+      next = next
+        .split(/\s+/)
+        .filter((token) => {
+          const bare = token.replace(/[^\w-]/g, '').toLowerCase()
+          return !(prevAdj.has(bare) && STYLING_ADJECTIVE_NOISE_SET.has(bare))
+        })
+        .join(' ')
+    }
+    next = normalizeStylingClauseFragment(next)
+    if (!next) return
+    collapsed.push(next)
+  })
+  return dedupeAssembledStylingClauses(collapsed)
+}
+
+function enforceStylingScaffoldCoverage(assembledClauses = [], scaffold = {}) {
+  const clauses = dedupeAssembledStylingClauses(assembledClauses)
+  const joined = clauses.join(', ')
+  const axis = stylingHeadlineAxisState(joined)
+  const hasHair = axis.hair
+  const hasPalette = axis.paletteFamily
+  const hasDetailOrSilhouette = hasGarmentDetailCue(joined) || axis.stylingFamily || axis.silhouetteBodyCue
+  const fallback = []
+  if (scaffold.hair && !hasHair) fallback.push(scaffold.hair)
+  if ((scaffold.garment || scaffold.silhouette) && !hasDetailOrSilhouette) fallback.push(scaffold.garment || scaffold.silhouette)
+  if (scaffold.palette && !hasPalette) fallback.push(scaffold.palette)
+  return fallback.length > 0
+    ? dedupeAssembledStylingClauses([...clauses, ...fallback])
+    : clauses
+}
+
+function buildTypedStylingClauseProjection(value = '', {
+  removableLayers = [],
+  allowRemovableLayer = false,
+} = {}) {
+  const sanitized = sanitizePrimaryStylingHeadline(value, removableLayers, { allowRemovableLayer })
+  if (!sanitized) return { headline: '', clauses: [] }
+
+  const fragments = splitStylingProjectionFragments(sanitized)
+  if (fragments.length === 0) return { headline: '', clauses: [] }
+
+  const typedByKey = new Map()
+  fragments.forEach((fragment) => {
+    const classified = classifyStylingProjectionFragment(fragment, { removableLayers, allowRemovableLayer })
+    if (!classified?.detailText || !classified?.key) return
+    const current = typedByKey.get(classified.key)
+    if (!current || (classified.priority || 0) >= (current.priority || 0)) {
+      typedByKey.set(classified.key, classified)
+    }
+  })
+
+  const typed = Array.from(typedByKey.values())
+  const grouped = new Map()
+  typed.forEach((entry) => {
+    if (!grouped.has(entry.type)) grouped.set(entry.type, [])
+    grouped.get(entry.type).push(entry)
+  })
+  const pickBest = (entries = []) => {
+    const sorted = asArray(entries)
+      .map((entry) => {
+        const normalizedDetail = normalizeStylingClauseFragment(entry?.detailText || '')
+        const normalizedRaw = normalizeStylingClauseFragment(entry?.rawText || '')
+        const useRawForHair = entry?.type === 'hair'
+          && normalizedRaw
+          && normalizedDetail
+          && normalizedDetail.split(/\s+/).filter(Boolean).length <= 2
+          && normalizedRaw.split(/\s+/).filter(Boolean).length > normalizedDetail.split(/\s+/).filter(Boolean).length
+        return {
+          ...entry,
+          detailText: useRawForHair ? normalizedRaw : normalizedDetail,
+        }
+      })
+      .filter((entry) => normalizeText(entry.detailText))
+      .sort((left, right) => (right.priority || 0) - (left.priority || 0))
+    return sorted[0] || null
+  }
+  const hairEntry = pickBest(grouped.get('hair'))
+  const paletteEntry = pickBest(grouped.get('palette'))
+  const silhouetteEntry = pickBest(grouped.get('silhouette'))
+  const genericEntries = asArray(grouped.get('generic'))
+  const genericHairEntry = pickBest(genericEntries.filter((entry) => hasHairCue(entry?.detailText)))
+  const genericPaletteEntry = pickBest(genericEntries.filter((entry) => hasPaletteCue(entry?.detailText)))
+  const garmentEntry = pickBest(genericEntries.filter((entry) => hasGarmentDetailCue(entry?.detailText)))
+  const genericFallbackEntry = pickBest(genericEntries)
+  const detailEntry = garmentEntry
+    || pickBest(genericEntries.filter((entry) => entry?.key !== genericHairEntry?.key))
+    || genericFallbackEntry
+  const removableEntries = allowRemovableLayer
+    ? asArray(grouped.get('removable')).map((entry) => normalizeStylingClauseFragment(entry?.detailText || '')).filter(Boolean)
+    : []
+  const scaffold = {
+    hair: hairEntry?.detailText || genericHairEntry?.detailText || '',
+    garment: detailEntry?.detailText || '',
+    silhouette: silhouetteEntry?.detailText || '',
+    palette: paletteEntry?.detailText || genericPaletteEntry?.detailText || '',
+  }
+  const ordered = enforceStylingScaffoldCoverage(
+    collapseAdjacentClauseNoise([
+      scaffold.hair,
+      scaffold.garment,
+      scaffold.silhouette,
+      scaffold.palette,
+      ...removableEntries,
+    ]),
+    scaffold
+  )
+
+  return {
+    headline: cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(ordered.join(', '))),
+    clauses: typed.map((entry) => ({
+      type: entry.type,
+      key: entry.key,
+      rawText: entry.rawText,
+      detailText: entry.detailText,
+      canonicalLabel: entry.canonicalLabel,
+      detailSlots: entry.detailSlots || {},
+    })),
+  }
+}
+
+function resolveTrustedStylingSelection(character = {}, removableLayers = []) {
+  const projection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+    ? character.characterSheetVariantProjection
+    : {}
+  const selectedDisposition = normalizeText(projection?.selectedDisposition).toLowerCase()
+  if (selectedDisposition && selectedDisposition !== 'accepted') {
+    return { selectedSource: '', selectedValue: '' }
+  }
+  const selectedSource = normalizeText(projection?.selectedSource).toLowerCase()
+  const allowedSources = new Set([
+    'active_variant_detail',
+    'author_intent_base_detail',
+    'slot_derived_styling_detail',
+    'trusted_prior_styling_detail',
+    'fallback_mvcs_detail',
+    'manual_override',
+  ])
+  if (!allowedSources.has(selectedSource)) {
+    return { selectedSource: '', selectedValue: '' }
+  }
+  const selectedValue = sanitizePrimaryStylingHeadline(
+    projection?.selectedValue || projection?.userFacingDetailView || '',
+    removableLayers,
+    { allowRemovableLayer: selectedSource === 'active_variant_detail' }
+  )
+  return {
+    selectedSource,
+    selectedValue: sanitizeApprovedSheetText(selectedValue || ''),
+  }
+}
+
+function buildTypedStylingHeadline(value = '', options = {}) {
+  return buildTypedStylingClauseProjection(value, options).headline
+}
+
+function extractLabelledStylingNote(value = '', label = '') {
+  const normalizedLabel = normalizeText(label).toLowerCase()
+  if (!normalizedLabel) return ''
+  const labelledClauses = splitIntoClauses(stripStylingSecondaryLabelBoundaries(normalizeNullableText(value)))
+    .filter((clause) => clause.toLowerCase().startsWith(`${normalizedLabel}:`))
+    .map((clause) => sanitizeSecondaryStylingNote(clause))
+    .filter(Boolean)
+  return labelledClauses[0] || ''
+}
+
+function extractLegacyBaseAppearanceFromStylingSummary(value = '', removableLayers = []) {
+  const baseClauses = splitIntoClauses(stripStylingSecondaryLabelBoundaries(normalizeNullableText(value)))
+    .filter((clause) => !STYLING_SECONDARY_LABEL_RE.test(clause))
+  return sanitizePrimaryStylingHeadline(baseClauses.join('. '), removableLayers)
+}
+
+function resolveActiveStylingVariantId(character = {}) {
+  return normalizeText(
+    character?.characterSheetVariantProjection?.activeVariantId
+    || character?.stylingProjectionState?.activeVariantId
+    || character?.activeVariantId
+    || character?.active_variant_id
+    || character?.active_variant
+  )
+}
+
+function resolveActiveStylingVariant(character = {}, activeVariantId = '') {
+  const id = normalizeText(activeVariantId)
+  if (!id) return null
+  return [
+    ...asArray(character?.generated_variants),
+    ...asArray(character?.variants),
+    ...asArray(character?.variantSuggestions),
+  ].find((variant) => normalizeText(variant?.variant_id) === id) || null
+}
+
 function stripDirectorialClauses(value = '') {
   const normalized = cleanSentenceArtifacts(normalizeNullableText(value))
   if (!normalized) return ''
@@ -934,34 +1920,52 @@ function mergeIdentitySlots(evidence = {}, draft = {}, prior = {}) {
   const evidenceSlots = ownedIdentitySlots(evidence)
   const { slots: draftSlots, explicitFlags: draftExplicitFlags } = draftIdentitySlots(draft)
   const priorSlots = extractBiometricSlots(prior?.biometric_description_en)
+  const hasAnyOwnedIdentitySlot = IDENTITY_SLOT_CONFIG.some(({ blockKey }) => asArray(evidence?.[blockKey]).length > 0)
+    || asArray(evidence?.distinctiveMarkerEvidenceBlockIds).length > 0
+  const safeDraftSlots = hasAnyOwnedIdentitySlot || normalizeText(prior?.biometric_description_en)
+    ? draftSlots
+    : {
+      faceStructureHintEn: '',
+      eyeConstructionHintEn: '',
+      browHintEn: '',
+      noseMouthHintEn: '',
+      facialFeatureHintEn: '',
+      bodyFrameHintEn: '',
+      ageBandHintEn: '',
+      skinToneHintEn: '',
+      distinctiveMarkers: [],
+    }
+  const safeDraftExplicitFlags = hasAnyOwnedIdentitySlot || normalizeText(prior?.biometric_description_en)
+    ? draftExplicitFlags
+    : Object.fromEntries(Object.keys(draftExplicitFlags).map((key) => [key, false]))
   const eyeConstructionHintEn = chooseIdentitySlotValue({
     priorValue: priorSlots.eyeConstructionHintEn,
     evidenceValue: evidenceSlots.eyeConstructionHintEn,
-    draftValue: draftSlots.eyeConstructionHintEn,
+    draftValue: safeDraftSlots.eyeConstructionHintEn,
     matcher: EYE_CONSTRUCTION_RE,
-    draftPreferred: draftExplicitFlags.eyeConstructionHintEn,
+    draftPreferred: safeDraftExplicitFlags.eyeConstructionHintEn,
   })
   const browHintEn = chooseIdentitySlotValue({
     priorValue: priorSlots.browHintEn,
     evidenceValue: evidenceSlots.browHintEn,
-    draftValue: draftSlots.browHintEn,
+    draftValue: safeDraftSlots.browHintEn,
     matcher: BROW_RE,
-    draftPreferred: draftExplicitFlags.browHintEn,
+    draftPreferred: safeDraftExplicitFlags.browHintEn,
   })
   const noseMouthHintEn = chooseIdentitySlotValue({
     priorValue: priorSlots.noseMouthHintEn,
     evidenceValue: evidenceSlots.noseMouthHintEn,
-    draftValue: draftSlots.noseMouthHintEn,
+    draftValue: safeDraftSlots.noseMouthHintEn,
     matcher: NOSE_MOUTH_RE,
-    draftPreferred: draftExplicitFlags.noseMouthHintEn,
+    draftPreferred: safeDraftExplicitFlags.noseMouthHintEn,
   })
   return {
     faceStructureHintEn: chooseIdentitySlotValue({
       priorValue: priorSlots.faceStructureHintEn,
       evidenceValue: evidenceSlots.faceStructureHintEn,
-      draftValue: draftSlots.faceStructureHintEn,
+      draftValue: safeDraftSlots.faceStructureHintEn,
       matcher: FACE_STRUCTURE_RE,
-      draftPreferred: draftExplicitFlags.faceStructureHintEn,
+      draftPreferred: safeDraftExplicitFlags.faceStructureHintEn,
     }),
     eyeConstructionHintEn,
     browHintEn,
@@ -969,36 +1973,36 @@ function mergeIdentitySlots(evidence = {}, draft = {}, prior = {}) {
     facialFeatureHintEn: chooseIdentitySlotValue({
       priorValue: priorSlots.facialFeatureHintEn,
       evidenceValue: evidenceSlots.facialFeatureHintEn,
-      draftValue: draftSlots.facialFeatureHintEn,
+      draftValue: safeDraftSlots.facialFeatureHintEn,
       matcher: FACIAL_FEATURE_RE,
-      draftPreferred: draftExplicitFlags.facialFeatureHintEn,
+      draftPreferred: safeDraftExplicitFlags.facialFeatureHintEn,
     }),
     bodyFrameHintEn: chooseIdentitySlotValue({
       priorValue: priorSlots.bodyFrameHintEn,
       evidenceValue: evidenceSlots.bodyFrameHintEn,
-      draftValue: draftSlots.bodyFrameHintEn,
+      draftValue: safeDraftSlots.bodyFrameHintEn,
       matcher: BODY_FRAME_RE,
-      draftPreferred: draftExplicitFlags.bodyFrameHintEn,
+      draftPreferred: safeDraftExplicitFlags.bodyFrameHintEn,
     }),
     ageBandHintEn: chooseIdentitySlotValue({
       priorValue: priorSlots.ageBandHintEn,
       evidenceValue: evidenceSlots.ageBandHintEn,
-      draftValue: draftSlots.ageBandHintEn,
+      draftValue: safeDraftSlots.ageBandHintEn,
       matcher: AGE_BAND_RE,
       slotType: 'age',
-      draftPreferred: draftExplicitFlags.ageBandHintEn,
+      draftPreferred: safeDraftExplicitFlags.ageBandHintEn,
     }),
     skinToneHintEn: chooseIdentitySlotValue({
       priorValue: priorSlots.skinToneHintEn,
       evidenceValue: evidenceSlots.skinToneHintEn,
-      draftValue: draftSlots.skinToneHintEn,
+      draftValue: safeDraftSlots.skinToneHintEn,
       matcher: SKIN_TONE_RE,
-      draftPreferred: draftExplicitFlags.skinToneHintEn,
+      draftPreferred: safeDraftExplicitFlags.skinToneHintEn,
     }),
     distinctiveMarkers: chooseDistinctiveMarkers({
       priorMarkers: priorSlots.distinctiveMarkers,
       evidenceMarkers: evidenceSlots.distinctiveMarkers,
-      draftMarkers: draftSlots.distinctiveMarkers,
+      draftMarkers: safeDraftSlots.distinctiveMarkers,
     }),
   }
 }
@@ -1571,7 +2575,8 @@ function buildIdentitySummarySections({
   const cleanedUnknown = isLowInformationUnknownNote(unknown) ? '' : unknown
   return [
     grounded ? `Grounded: ${ensureSentence(grounded)}` : '',
-    styleDefault ? `Style-default: ${ensureSentence(styleDefault)}` : '',
+    // Keep style-default in dedicated storage but do not surface it in the user-facing identity summary.
+    styleDefault ? '' : '',
     cleanedUnknown ? ensureSentence(cleanedUnknown) : '',
   ].filter(Boolean).join(' ').trim()
 }
@@ -1616,21 +2621,15 @@ function buildMinimumUsefulUnknownNote({
 }
 
 function inferRoleMaturitySlot({ ownerName = '', evidence = {}, draft = {} } = {}) {
-  const source = [
-    ownerName,
-    evidence?.name,
-    draft?.name,
-    ...asArray(evidence?.roleAliases),
-    ...asArray(draft?.roleAliases),
-    ...asArray(evidence?.coreferenceClusterHints),
-  ].filter(Boolean).join(' ')
-  if (/\b(older sister|elder sister|big sister|older brother|elder brother|big brother)\b|언니|누나|오빠|형/i.test(source)) {
-    return 'adult'
-  }
-  if (/\b(younger sister|younger brother|little sister|little brother)\b|동생/i.test(source)) {
-    return 'young adult'
-  }
-  return ''
+  const explicitEvidenceAge = normalizeAgeBandValue(evidence?.ageBandHintEn)
+  const evidenceBlocks = asArray(evidence?.ageBandEvidenceBlockIds)
+  if (explicitEvidenceAge && evidenceBlocks.length > 0) return explicitEvidenceAge
+
+  const explicitDraftAge = normalizeAgeBandValue(draft?.ageBandHintEn)
+  if (explicitDraftAge) return explicitDraftAge
+
+  const explicitNameAge = normalizeAgeBandValue(ownerName)
+  return explicitNameAge || ''
 }
 
 function applyRoleMaturityFloor(slots = {}, roleMaturity = '') {
@@ -1745,26 +2744,17 @@ function buildLowEvidenceRecurringMainFloorSlots({
   draft = {},
   roleMaturity = '',
 } = {}) {
-  if (!isSiblingRecurringMainCandidate({ ownerName, evidence, draft })) return {}
-  const elderly = normalizeAgeBandValue(roleMaturity || draft?.ageBandHintEn || evidence?.ageBandHintEn) === 'elderly adult'
-  return {
-    faceStructureHintEn: elderly
-      ? 'longer oval face with an age-softened jawline'
-      : 'longer oval face with a calmer jawline',
-    eyeConstructionHintEn: elderly
-      ? 'narrower almond eyes with heavier lids'
-      : 'narrower almond eyes with a calmer lid line',
-    browHintEn: elderly
-      ? 'defined arched brows with softened edges'
-      : 'defined arched brows',
-    noseMouthHintEn: elderly
-      ? 'neat short nose with a firmer, age-softened mouth line'
-      : 'neat short nose with a firmer mouth line',
-    bodyFrameHintEn: elderly
-      ? 'slightly elongated straight frame'
-      : 'taller, straighter frame',
-    ageBandHintEn: roleMaturity || 'adult',
-  }
+  return {}
+}
+
+function hasUnsupportedIdentityHintText(evidence = {}) {
+  return IDENTITY_SLOT_CONFIG.some(({ key, blockKey }) => (
+    normalizeText(evidence?.[key])
+    && asArray(evidence?.[blockKey]).length === 0
+  )) || (
+    normalizeDistinctiveMarkers(evidence?.distinctiveMarkers).length > 0
+    && asArray(evidence?.distinctiveMarkerEvidenceBlockIds).length === 0
+  )
 }
 
 function buildSparseATierBiometricFloorSlots({
@@ -1782,6 +2772,7 @@ function buildSparseATierBiometricFloorSlots({
   })
   if (Object.keys(siblingFloor).length > 0) return siblingFloor
   if (!isATierBiometricFloorCandidate({ ownerName, evidence, draft, recurringMainAuthorityState })) return {}
+  if (evidence?.unsupportedIdentityHintRejected || hasUnsupportedIdentityHintText(evidence)) return {}
   const maturity = normalizeAgeBandValue(roleMaturity || draft?.ageBandHintEn || evidence?.ageBandHintEn) || 'young adult'
   return {
     faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
@@ -1840,11 +2831,12 @@ function buildBiometricDescriptionState({
   recurringMainAuthorityState = null,
   ownerName = '',
 } = {}) {
+  const safeDraft = isProjectionDerivedDraftRecord(draft) ? {} : draft
   const priorText = normalizeText(prior?.biometric_description_en)
   const fallbackPriorText = normalizeText(fallbackPrior?.biometric_description_en)
-  const draftText = normalizeText(draft?.biometric_description_en)
-  const { slots: draftSlots, explicitFlags: draftExplicitFlags } = draftIdentitySlots(draft)
-  const mergedSlots = mergeIdentitySlots(evidence, draft, prior)
+  const draftText = normalizeText(safeDraft?.biometric_description_en)
+  const { slots: draftSlots, explicitFlags: draftExplicitFlags } = draftIdentitySlots(safeDraft)
+  const mergedSlots = mergeIdentitySlots(evidence, safeDraft, prior)
   const ownedSlots = ownedIdentitySlots(evidence)
   const priorSlots = extractBiometricSlots(priorText)
   const fallbackPriorSlots = extractBiometricSlots(fallbackPriorText)
@@ -2041,6 +3033,13 @@ function buildUserFacingSheetBiometric({
     : currentSlots
 
   const renderDescription = finalizeBiometricProseFromSlots(renderSlots).prose || current || priorText
+  const priorQuality = evaluateBiometricAuthorityQuality(priorText || '')
+  const renderQualityInitial = evaluateBiometricAuthorityQuality(renderDescription || '')
+  const resolvedRenderDescription = (
+    renderQualityInitial.accepted
+      ? renderDescription
+      : (priorQuality.accepted ? priorText : renderDescription)
+  )
   const groundedSlots = {}
   BIOMETRIC_SLOT_STATE_KEYS.forEach((key) => {
     const state = slotStates?.[key]
@@ -2065,14 +3064,19 @@ function buildUserFacingSheetBiometric({
     styleDefault: styleDefaultDescription,
     unknown,
   })
+  const summaryQuality = evaluateBiometricAuthorityQuality(summary || '')
+  const renderQuality = evaluateBiometricAuthorityQuality(resolvedRenderDescription || '')
+  const finalizedSummary = summaryQuality.accepted
+    ? summary
+    : (renderQuality.accepted ? resolvedRenderDescription : (summary || resolvedRenderDescription))
 
   return {
-    sheet_biometric_description_en: renderDescription,
+    sheet_biometric_description_en: resolvedRenderDescription,
     sheet_grounded_biometric_en: groundedDescription,
     sheet_style_default_biometric_en: styleDefaultDescription,
     sheet_unknown_biometric_en: unknown,
-    sheet_biometric_summary_en: summary || renderDescription,
-    sheet_identity_summary_en: summary || renderDescription,
+    sheet_biometric_summary_en: finalizedSummary,
+    sheet_identity_summary_en: finalizedSummary,
     sheetSerializationState: recurringMainAuthorityState?.recurringMain
       ? (recurringMainAuthorityState?.usePriorIdentityDefault ? 'approved_projection_from_prior' : 'approved_projection')
       : 'approved_projection',
@@ -2173,6 +3177,15 @@ function extractStylingSourceText(character = {}) {
   ].filter(Boolean).join(' ')
 }
 
+function extractBaseAppearanceStylingSourceText(character = {}) {
+  return [
+    character?.characterSheetVariantProjection?.authorIntent?.baseAppearanceHeadline,
+    character?.base_styling_core_en,
+    character?.styling_description_en,
+    character?.sheet_base_styling_en,
+  ].filter(Boolean).join(' ')
+}
+
 function extractPaletteFamily(value = '') {
   const normalized = normalizeText(value).toLowerCase()
   if (!normalized) return ''
@@ -2182,7 +3195,7 @@ function extractPaletteFamily(value = '') {
   if (/\b(green|olive|sage|forest|mint)\b/.test(normalized)) return 'green_family'
   if (/\b(brown|tan|camel|chocolate|wood)\b/.test(normalized)) return 'earth_brown'
   if (/\b(black|charcoal|gray|grey|silver)\b/.test(normalized)) return 'dark_neutral'
-  if (/\b(pastel|muted|soft|warm)\b/.test(normalized)) return 'soft_warm'
+  if (/\b(pastel|muted|warm)\b/.test(normalized)) return 'soft_warm'
   return ''
 }
 
@@ -2317,13 +3330,10 @@ function extractRelativeScaleFromSlots(biometricSlots = {}, aliases = [], name =
   const combined = [
     normalizeText(biometricSlots?.bodyFrameHintEn),
     normalizeText(biometricSlots?.ageBandHintEn),
-    normalizeText(name),
-    ...asArray(aliases),
   ].filter(Boolean).join(' ').toLowerCase()
   if (!combined) return ''
   if (/\b(taller|elongated|straight frame|longer)\b/.test(combined)) return 'taller adult impression'
   if (/\b(compact|petite|small|delicate|light build)\b/.test(combined)) return 'smaller compact impression'
-  if (/\b(older sister|elder sister|big sister|older brother|elder brother)\b|언니|누나/.test(combined)) return 'older-sibling adult impression'
   if (/\b(young adult)\b/.test(combined)) return 'young-adult impression'
   if (/\b(adult)\b/.test(combined)) return 'adult impression'
   if (/\b(elderly|older)\b/.test(combined)) return 'older adult impression'
@@ -2785,27 +3795,34 @@ function buildBaseFromEvidence(
     priorStylingTrustState = null,
   } = {}
 ) {
+  const safeDraft = isProjectionDerivedDraftRecord(draft) ? {} : draft
   const recurringSilhouetteFallback = pickRecurringSilhouetteFallback(evidence)
   const removableLayers = mergeRemovableLayers(evidence, draft, prior)
   const allowPriorStyleAsSeed = !priorStylingTrustState?.hasPrior || Boolean(priorStylingTrustState?.trusted)
+  const rawPriorSources = (allowPriorStyleAsSeed ? [prior?.base_styling_core_en, prior?.styling_description_en, prior?.default_outfit_state_en] : [])
+    .map((value) => normalizeText(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
+    .filter(Boolean)
   const priorSources = (allowPriorStyleAsSeed ? [prior?.base_styling_core_en, prior?.styling_description_en, prior?.default_outfit_state_en] : [])
     .map((value) => sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
     .filter(Boolean)
-  const draftSources = [draft.base_styling_core_en, draft.styling_description_en, draft.default_outfit_state_en]
+  const rawDraftSources = [safeDraft.base_styling_core_en, safeDraft.styling_description_en, safeDraft.default_outfit_state_en]
+    .map((value) => normalizeText(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
+    .filter(Boolean)
+  const draftSources = [safeDraft.base_styling_core_en, safeDraft.styling_description_en, safeDraft.default_outfit_state_en]
     .map((value) => sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(value, removableLayers, evidence?.activationStateCandidates)))
     .filter(Boolean)
   const hair = pickAnchorClause(
-    [evidence.stable_hair_hint_en, ...priorSources, ...draftSources],
+    [evidence.stable_hair_hint_en, ...priorSources, ...draftSources, ...rawPriorSources, ...rawDraftSources],
     HAIR_RE,
     { rejectDirectorial: true, rejectOuterwear: true }
   )
   const silhouette = pickAnchorClause(
-    [evidence.stable_silhouette_hint_en, recurringSilhouetteFallback, ...priorSources, ...draftSources],
+    [evidence.stable_silhouette_hint_en, recurringSilhouetteFallback, ...priorSources, ...draftSources, ...rawPriorSources, ...rawDraftSources],
     SILHOUETTE_RE,
     { rejectDirectorial: true }
   )
   const footwear = pickAnchorClause(
-    [evidence.stable_footwear_hint_en, ...priorSources, ...draftSources],
+    [evidence.stable_footwear_hint_en, ...priorSources, ...draftSources, ...rawPriorSources, ...rawDraftSources],
     FOOTWEAR_RE,
     { rejectDirectorial: true }
   )
@@ -2814,7 +3831,7 @@ function buildBaseFromEvidence(
     allowPriorStyleAsSeed
       ? sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(prior?.base_styling_core_en || prior?.styling_description_en, removableLayers, evidence?.activationStateCandidates))
       : '',
-    sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(draft.base_styling_core_en || draft.styling_description_en, removableLayers, evidence?.activationStateCandidates)),
+    sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(safeDraft.base_styling_core_en || safeDraft.styling_description_en, removableLayers, evidence?.activationStateCandidates)),
   ]).filter(Boolean)
   const seedBase = seedBaseCandidates
     .sort((left, right) => baseCandidateScore(right, removableLayers) - baseCandidateScore(left, removableLayers))[0] || ''
@@ -2853,6 +3870,25 @@ function buildBaseFromEvidence(
     return cleanSentenceArtifacts(candidateBase)
   }
 
+  const rawFallbackSource = [safeDraft.base_styling_core_en, safeDraft.styling_description_en, safeDraft.default_outfit_state_en]
+    .map((value) => normalizeText(value))
+    .find(Boolean) || ''
+  if (rawFallbackSource) {
+    const fallbackHeadline = cleanSentenceArtifacts(buildConservativeATierStylingHeadline({
+      character: {
+        ...safeDraft,
+        base_styling_core_en: rawFallbackSource,
+        styling_description_en: rawFallbackSource,
+      },
+      candidate: rawFallbackSource,
+      paletteFamily: extractPaletteFamily(rawFallbackSource),
+      stylingFamily: extractStylingFamily(rawFallbackSource),
+    }))
+    if (hasUsefulBaseStylingLine(fallbackHeadline) && hasStylingMvcsHeadlineFloor(fallbackHeadline, 2)) {
+      return fallbackHeadline
+    }
+  }
+
   return cleanSentenceArtifacts(seedBase || rebuiltBase)
 }
 
@@ -2882,12 +3918,13 @@ function buildUserFacingSheetStylingState({
   priorStylingTrustState = null,
 } = {}) {
   const allowPriorStyleAsSeed = !priorStylingTrustState?.hasPrior || Boolean(priorStylingTrustState?.trusted)
+  const safePrior = isProjectionDerivedDraftRecord(prior) ? {} : prior
   const priorBase = allowPriorStyleAsSeed ? stripDirectorialClauses(stripTransientOuterwearClauses(
-    prior?.base_styling_core_en || prior?.styling_description_en,
+    safePrior?.base_styling_core_en || safePrior?.styling_description_en,
     removableLayers,
     evidence?.activationStateCandidates
   )) : ''
-  const priorDefault = allowPriorStyleAsSeed ? normalizeNullableText(prior?.default_outfit_state_en) : ''
+  const priorDefault = allowPriorStyleAsSeed ? normalizeNullableText(safePrior?.default_outfit_state_en) : ''
   const cleanedPriorBase = sanitizeCharacterOwnedStylingText(priorBase)
   const cleanedPriorDefault = sanitizeCharacterOwnedStylingText(priorDefault)
   const cleanedBaseStyling = sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(baseStyling, removableLayers, evidence?.activationStateCandidates))
@@ -2986,6 +4023,18 @@ function buildUserFacingSheetStylingState({
     sheet_unknown_styling_en: unknown,
     sheet_wardrobe_notes_en: wardrobeNotes,
     sheet_styling_summary_en: summary || [baseSentence, wardrobeNotes].filter(Boolean).join(' ').trim() || baseSentence,
+    characterSheetVariantProjection: buildCharacterStylingProjectionState({
+      sheet_base_styling_en: baseSentence,
+      sheet_grounded_styling_en: groundedBase ? ensureSentence(groundedBase) : '',
+      sheet_style_default_styling_en: styleDefaultBase,
+      sheet_unknown_styling_en: unknown,
+      sheet_wardrobe_notes_en: wardrobeNotes,
+      sheet_styling_summary_en: summary || [baseSentence, wardrobeNotes].filter(Boolean).join(' ').trim() || baseSentence,
+      removable_layers: removableDescriptions.map((value, index) => ({
+        layer_id: `layer_${index}`,
+        description_en: cleanArticlePrefix(value),
+      })),
+    }),
   }
 }
 
@@ -3123,20 +4172,15 @@ function inferSparseATierStylingFloor({
   paletteFamily = '',
   stylingFamily = '',
 } = {}) {
-  const roleText = [normalizeText(character?.name), ...asArray(character?.roleAliases)].join(' ').toLowerCase()
-  const inferredStylingFamily = stylingFamily
-    || (/\b(older sister|elder sister|mother|mom)\b|언니|누나/.test(roleText) ? 'tailored_separates_family' : '')
-  const inferredPaletteFamily = paletteFamily
-    || (/\b(older sister|elder sister|mother|mom)\b|언니|누나/.test(roleText) ? 'blue_family' : '')
+  const inferredStylingFamily = stylingFamily || ''
+  const inferredPaletteFamily = paletteFamily || ''
   const inferredHair = extractHairMassShape(extractStylingSourceText(character))
-    || (/\b(older sister|elder sister)\b|언니|누나/.test(roleText) ? 'contained_bun' : '')
-  const roleStylingFamily = isAdultFamilyRoleText(roleText) ? 'tailored_separates_family' : ''
-  const rolePaletteFamily = isAdultFamilyRoleText(roleText) ? 'blue_family' : ''
-  const roleHairMass = isOlderSisterRoleText(roleText) ? 'contained_bun' : ''
+    || ''
+  const familyFallback = inferredStylingFamily || (inferredHair ? 'dress_silhouette_family' : '')
   const parts = [
-    hairMassDisplayLabel(inferredHair || roleHairMass),
-    stylingFamilyDisplayLabel(inferredStylingFamily || roleStylingFamily),
-    paletteFamilyDisplayLabel(inferredPaletteFamily || rolePaletteFamily),
+    hairMassDisplayLabel(inferredHair),
+    stylingFamilyDisplayLabel(familyFallback),
+    paletteFamilyDisplayLabel(inferredPaletteFamily),
   ].filter(Boolean)
   return parts.join(', ')
 }
@@ -3147,17 +4191,20 @@ function buildConservativeATierStylingHeadline({
   paletteFamily = '',
   stylingFamily = '',
 } = {}) {
-  const roleText = [normalizeText(character?.name), ...asArray(character?.roleAliases)].join(' ').toLowerCase()
-  const sourceText = [candidate, extractStylingSourceText(character)].filter(Boolean).join(' ')
+  const sourceText = [candidate, extractBaseAppearanceStylingSourceText(character)].filter(Boolean).join(' ')
   const candidateText = dedupeDisplayClauses(sanitizeCharacterOwnedStylingText(candidate) || candidate)
   const sourceHair = extractHairMassShape(sourceText)
   const sourceStylingFamily = stylingFamily || extractStylingFamily(sourceText)
   const sourcePaletteFamily = paletteFamily || extractPaletteFamily(sourceText)
   const hasFrameCue = candidateText && (SILHOUETTE_RE.test(candidateText) || extractStylingFamily(candidateText))
-  const useConservativeSparseDefaults = isAdultFamilyRoleText(roleText) || (hasFrameCue && !sourceHair && !sourcePaletteFamily)
-  const hairLabel = hairMassDisplayLabel(sourceHair || (useConservativeSparseDefaults ? 'contained_bun' : ''))
-  const familyLabel = stylingFamilyDisplayLabel(sourceStylingFamily || (useConservativeSparseDefaults ? 'tailored_separates_family' : ''))
-  const paletteLabel = paletteFamilyDisplayLabel(sourcePaletteFamily || (useConservativeSparseDefaults ? 'blue_family' : ''))
+  const useConservativeSparseDefaults = Boolean(hasFrameCue && !sourceHair && !sourcePaletteFamily)
+  const shouldAddFamilyFallback = hasFrameCue || Boolean(sourceHair && !sourceStylingFamily)
+  const fallbackHairLabel = !sourceHair && (hasFrameCue || useConservativeSparseDefaults)
+    ? 'hair kept in a cohesive shape'
+    : ''
+  const hairLabel = hairMassDisplayLabel(sourceHair || '') || fallbackHairLabel
+  const familyLabel = stylingFamilyDisplayLabel(sourceStylingFamily || (shouldAddFamilyFallback || useConservativeSparseDefaults ? 'dress_silhouette_family' : ''))
+  const paletteLabel = paletteFamilyDisplayLabel(sourcePaletteFamily || '')
   const parts = [
     hairLabel,
     hasFrameCue ? candidateText : familyLabel,
@@ -3213,7 +4260,13 @@ function buildPreferredStylingBase({
   stylingFamily = '',
   paletteFamily = '',
 } = {}) {
-  const styleText = extractStylingSourceText(character)
+  const styleText = extractBaseAppearanceStylingSourceText(character)
+  const rawStyleText = normalizeText(
+    character?.base_styling_core_en
+    || character?.styling_description_en
+    || character?.sheet_base_styling_en
+    || ''
+  )
   const cleanedCandidate = dedupeDisplayClauses(
     sanitizeCharacterOwnedStylingText(styleText)
     || styleText
@@ -3257,12 +4310,12 @@ function buildPreferredStylingBase({
   if (priorCandidate) return ensureSentence(enrichSparseATierCandidate(priorCandidate))
 
   if (detailTier === 'A') {
-    const hairMass = hairMassDisplayLabel(extractHairMassShape(styleText))
+    const hairMass = hairMassDisplayLabel(extractHairMassShape(rawStyleText || styleText))
     const familyLabel = stylingFamilyDisplayLabel(stylingFamily)
     const paletteLabel = paletteFamilyDisplayLabel(paletteFamily)
     const assembled = [hairMass, familyLabel, paletteLabel].filter(Boolean).join(', ')
     if (hasStylingMvcsHeadlineFloor(assembled, 2)) return ensureSentence(dedupeDisplayClauses(assembled))
-    const inferredFloor = buildConservativeATierStylingHeadline({ character, candidate: assembled || styleText, paletteFamily, stylingFamily })
+    const inferredFloor = buildConservativeATierStylingHeadline({ character, candidate: assembled || rawStyleText || styleText, paletteFamily, stylingFamily })
     if (inferredFloor) return ensureSentence(dedupeDisplayClauses(inferredFloor))
   }
   return ''
@@ -3278,6 +4331,7 @@ function buildPreferredBiometricSummary({
   restExpressionBaseline = '',
 } = {}) {
   const existing = sanitizeApprovedSheetText(character?.sheet_biometric_description_en || character?.biometric_description_en || '')
+  const safeExisting = hasBiometricHeadlineStatePhrase(existing) ? '' : existing
   const faceStructureFamily = semanticBiometricFamily('faceStructureHintEn', biometricSlots?.faceStructureHintEn)
   const faceStructure = faceStructureDisplayLabel(faceStructureFamily, biometricSlots)
   const faceAxes = [
@@ -3302,7 +4356,7 @@ function buildPreferredBiometricSummary({
   ].filter(Boolean).join('. '))
 
   if (detailTier === 'A' && built) return ensureSentence(dedupeDisplayClauses(built))
-  return ensureSentence(existing || built)
+  return ensureSentence(safeExisting || built)
 }
 
 function buildMvcsState({
@@ -3356,18 +4410,19 @@ function buildCharacterSheetPrincipleState({
 } = {}) {
   const detailTier = determineCharacterDetailTier(character, recurringMainAuthorityState)
   const biometricSlots = extractBiometricSlots(character?.sheet_biometric_description_en || character?.biometric_description_en)
-  const stylingText = extractStylingSourceText(character)
+  const stylingText = extractBaseAppearanceStylingSourceText(character)
   const factBiometricSlots = buildFactBiometricSlots(character?.biometricSlotStates || {})
   const designBiometricSlots = buildDesignBiometricSlots(biometricSlots, factBiometricSlots)
   const factStylingAnchors = buildFactStylingAnchors(evidence)
+  const safePrior = isProjectionDerivedDraftRecord(prior) ? {} : prior
   const paletteFamily = extractPaletteFamily(stylingText)
-    || extractPaletteFamily(prior?.sheet_base_styling_en || prior?.base_styling_core_en || '')
+    || extractPaletteFamily(safePrior?.sheet_base_styling_en || safePrior?.base_styling_core_en || '')
   const stylingFamily = extractStylingFamily(stylingText)
-    || extractStylingFamily(prior?.sheet_base_styling_en || prior?.base_styling_core_en || '')
+    || extractStylingFamily(safePrior?.sheet_base_styling_en || safePrior?.base_styling_core_en || '')
   const relativeScale = extractRelativeScaleFromSlots(biometricSlots, character?.roleAliases, character?.name)
   const restExpressionBaseline = inferRestExpressionBaseline({
     character,
-    prior,
+    prior: safePrior,
     recurringMainAuthorityState,
   })
   const mvcsState = buildMvcsState({
@@ -3421,7 +4476,7 @@ function buildCharacterSheetPrincipleState({
   }
   const preferredStylingBase = buildPreferredStylingBase({
     character,
-    prior,
+    prior: safePrior,
     detailTier,
     stylingFamily,
     paletteFamily,
@@ -3435,12 +4490,20 @@ function buildCharacterSheetPrincipleState({
     relativeScale,
     restExpressionBaseline,
   })
+  const preferredBiometricQuality = evaluateBiometricAuthorityQuality(preferredBiometricSummary)
+  const preferredStylingQuality = evaluateStylingAuthorityQuality(preferredStylingBase)
+  const gatedPreferredBiometricSummary = preferredBiometricQuality.accepted ? preferredBiometricSummary : ''
+  const gatedPreferredStylingBase = preferredStylingQuality.accepted ? preferredStylingBase : ''
   const supplementalStylingSummary = sanitizeApprovedSheetText([
     character?.sheet_grounded_styling_en,
     character?.sheet_style_default_styling_en,
     character?.sheet_unknown_styling_en,
     character?.sheet_wardrobe_notes_en,
   ].filter(Boolean).join(' '))
+  const preferredStylingSummary = dedupeDisplayClauses(supplementalStylingSummary)
+  const gatedPreferredStylingSummary = evaluateStylingAuthorityQuality(preferredStylingSummary).accepted
+    ? preferredStylingSummary
+    : ''
   return {
     detailTier,
     mvcsState,
@@ -3463,9 +4526,9 @@ function buildCharacterSheetPrincipleState({
       proseCompositionCarryOver: hasCarryOverProseIssue(character?.sheet_biometric_description_en || character?.biometric_description_en),
     },
     userFacing: {
-      preferredBiometricSummary,
-      preferredStylingBase,
-      preferredStylingSummary: dedupeDisplayClauses(supplementalStylingSummary),
+      preferredBiometricSummary: gatedPreferredBiometricSummary,
+      preferredStylingBase: gatedPreferredStylingBase,
+      preferredStylingSummary: gatedPreferredStylingSummary,
     },
   }
 }
@@ -3488,14 +4551,114 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
       priorStylingTrustState,
       recurringMainAuthorityState: character?.recurringMainAuthorityState,
     })
+    const removableLayers = asArray(character?.removable_layers)
+    const preferredBase = sanitizePrimaryStylingHeadline(principleState.userFacing.preferredStylingBase, removableLayers)
+    const currentBase = sanitizePrimaryStylingHeadline(character?.base_styling_core_en || character?.styling_description_en, removableLayers)
+    const currentSheetBase = sanitizePrimaryStylingHeadline(character?.sheet_base_styling_en, removableLayers)
+    const preferredBaseReady = hasUsefulBaseStylingLine(preferredBase) && hasStylingMvcsHeadlineFloor(preferredBase, 2)
+    const currentBaseReady = hasUsefulBaseStylingLine(currentBase) && hasStylingMvcsHeadlineFloor(currentBase, 2)
+    const currentSheetBaseReady = hasUsefulBaseStylingLine(currentSheetBase) && hasStylingMvcsHeadlineFloor(currentSheetBase, 2)
+    const conservativeBase = (!currentBaseReady && !currentSheetBaseReady)
+      ? sanitizePrimaryStylingHeadline(buildConservativeATierStylingHeadline({
+        character,
+        candidate: currentBase || currentSheetBase || preferredBase,
+        paletteFamily: extractPaletteFamily(currentBase || currentSheetBase),
+        stylingFamily: extractStylingFamily(currentBase || currentSheetBase),
+      }), removableLayers)
+      : ''
+    const selectedBase = preferredBaseReady
+      ? preferredBase
+      : (currentBaseReady
+      ? currentBase
+      : (currentSheetBaseReady
+        ? currentSheetBase
+        : (conservativeBase || preferredBase || pickBestStylingCandidate([currentBase, currentSheetBase], removableLayers))))
+    const stylingProjection = buildCharacterStylingProjectionState({
+      ...character,
+      base_styling_core_en: selectedBase || character?.base_styling_core_en,
+      sheet_base_styling_en: selectedBase || character?.sheet_base_styling_en,
+      characterSheetPrincipleState: principleState,
+    })
+    let selectedStylingValue = sanitizeApprovedSheetText(
+      stylingProjection?.selectedValue
+      || stylingProjection?.userFacingDetailView
+      || selectedBase
+      || character?.base_styling_core_en
+      || ''
+    )
+    if (!selectedStylingValue) {
+      const paletteFamily = principleState?.lockProfile?.paletteFamily || ''
+      const stylingFamily = principleState?.lockProfile?.stylingFamily || ''
+      const sparseFloor = inferSparseATierStylingFloor({
+        character,
+        paletteFamily,
+        stylingFamily,
+      })
+      const conservativeFallback = sanitizePrimaryStylingHeadline(
+        buildConservativeATierStylingHeadline({
+          character: {
+            ...character,
+            base_styling_core_en: selectedBase || character?.base_styling_core_en || sparseFloor,
+            styling_description_en: character?.styling_description_en || sparseFloor,
+          },
+          candidate: selectedBase || character?.base_styling_core_en || sparseFloor,
+          paletteFamily,
+          stylingFamily,
+        }),
+        removableLayers
+      )
+      const minimalFallback = [
+        'hair kept in a cohesive shape',
+        stylingFamilyDisplayLabel(stylingFamily || 'dress_silhouette_family'),
+        paletteFamilyDisplayLabel(paletteFamily || ''),
+      ].filter(Boolean).join(', ')
+      selectedStylingValue = sanitizeApprovedSheetText(
+        conservativeFallback
+        || sparseFloor
+        || minimalFallback
+      )
+    }
+    const selectedStylingQuality = evaluateStylingAuthorityQuality(selectedStylingValue)
+    const acceptedSelectedStylingValue = selectedStylingQuality.accepted
+      ? selectedStylingValue
+      : ''
+    const selectedStylingDisposition = selectedStylingQuality.accepted
+      ? 'accepted'
+      : selectedStylingQuality.disposition
+    const acceptedStylingSources = new Set([
+      'active_variant_detail',
+      'manual_override',
+      'author_intent_base_detail',
+      'slot_derived_styling_detail',
+      'trusted_prior_styling_detail',
+      'fallback_mvcs_detail',
+    ])
+    const projectedStylingSource = normalizeText(stylingProjection?.selectedSource).toLowerCase()
+    const selectedStylingSource = selectedStylingQuality.accepted
+      ? (acceptedStylingSources.has(projectedStylingSource) ? projectedStylingSource : 'fallback_mvcs_detail')
+      : selectedStylingDisposition
     return {
       ...character,
       sheet_biometric_summary_en: principleState.userFacing.preferredBiometricSummary || character?.sheet_biometric_summary_en,
       sheet_identity_summary_en: principleState.userFacing.preferredBiometricSummary || character?.sheet_identity_summary_en,
-      base_styling_core_en: principleState.userFacing.preferredStylingBase || character?.base_styling_core_en,
-      sheet_base_styling_en: principleState.userFacing.preferredStylingBase || character?.sheet_base_styling_en,
-      sheet_styling_summary_en: principleState.userFacing.preferredStylingSummary,
+      base_styling_core_en: acceptedSelectedStylingValue,
+      styling_description_en: '',
+      sheet_base_styling_en: '',
+      sheet_styling_summary_en: '',
       characterSheetPrincipleState: principleState,
+      characterSheetVariantProjection: {
+        ...stylingProjection,
+        selectedSource: selectedStylingSource,
+        selectedValue: acceptedSelectedStylingValue,
+        userFacingDetailView: acceptedSelectedStylingValue,
+        selectedDisposition: selectedStylingDisposition,
+        selectedAuthorityRejected: !selectedStylingQuality.accepted,
+        stylingLowInfo: !selectedStylingQuality.accepted,
+        stylingSingleAxisOnly: Boolean(selectedStylingQuality.stylingSingleAxisOnly),
+        qualityScore: Number.isFinite(selectedStylingQuality.score) ? selectedStylingQuality.score : 0,
+        unresolvedRequiredFields: asArray(selectedStylingQuality.unresolvedRequiredFields),
+        requiresReview: selectedStylingDisposition === 'needs_review',
+      },
     }
   })
   const matrix = buildBiometricOverlapMatrix(withPrinciples)
@@ -3993,6 +5156,7 @@ function stabilizeCharacterRecord({
     : { ...prior, biometric_description_en: '' }
   const filteredEvidence = {
     ...evidence,
+    unsupportedIdentityHintRejected: hasUnsupportedIdentityHintText(evidence),
     ownedIdentityBlockIds: collectOwnedIdentityBlockIds(evidence),
     ambiguousIdentityBlockIds: collectAmbiguousIdentityBlockIds(evidence),
     coreferenceClusterHints: asArray(evidence?.coreferenceClusterHints).map((value) => normalizeText(value)).filter(Boolean),

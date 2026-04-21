@@ -9,7 +9,9 @@ const BASE_TARGETS = [
 ]
 const TARGETS = [
   ...BASE_TARGETS,
+  ...(fs.existsSync(path.join(ROOT, 'TEST1-live-current.json')) ? [{ id: 'TEST1-live-current', file: 'TEST1-live-current.json' }] : []),
   ...(fs.existsSync(path.join(ROOT, 'TEST9.json')) ? [{ id: 'TEST9', file: 'TEST9.json' }] : []),
+  ...(fs.existsSync(path.join(ROOT, 'TEST10.json')) ? [{ id: 'TEST10', file: 'TEST10.json' }] : []),
 ]
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -50,6 +52,39 @@ function sanitizeStep3RuntimeMetadata(project = {}) {
       originalPassDiagnostics,
     },
   }
+  let removedProjectedCharacterPayloads = 0
+  if (Array.isArray(sanitized.characters)) {
+    sanitized.characters = sanitized.characters.map((character) => {
+      if (!character || typeof character !== 'object') return character
+      const state = String(character.sheetSerializationState || '')
+      const source = String(character.sheetSerializationSource || '')
+      const projected = /approved_projection/i.test(state) || /grounded_slots|trusted_prior_plus_grounded/i.test(source)
+      if (!projected) return character
+      removedProjectedCharacterPayloads += 1
+      const next = { ...character }
+      delete next.characterSheetPrincipleState
+      delete next.characterSheetVariantProjection
+      delete next.biometricSlotStates
+      next.biometric_description_en = ''
+      next.sheet_biometric_description_en = ''
+      next.sheet_grounded_biometric_en = ''
+      next.sheet_style_default_biometric_en = ''
+      next.sheet_unknown_biometric_en = ''
+      next.sheet_biometric_summary_en = ''
+      next.sheet_identity_summary_en = ''
+      next.base_styling_core_en = ''
+      next.styling_description_en = ''
+      next.sheet_base_styling_en = ''
+      next.sheet_grounded_styling_en = ''
+      next.sheet_style_default_styling_en = ''
+      next.sheet_unknown_styling_en = ''
+      next.sheet_wardrobe_notes_en = ''
+      next.sheet_styling_summary_en = ''
+      next.sheetSerializationState = ''
+      next.sheetSerializationSource = ''
+      return next
+    })
+  }
   return {
     sanitized,
     sanitationReport: {
@@ -57,6 +92,7 @@ function sanitizeStep3RuntimeMetadata(project = {}) {
       removedRunRecords: originalRunRecords,
       removedPassOutputBuckets: originalPassOutputs,
       removedPassDiagnosticBuckets: originalPassDiagnostics,
+      removedProjectedCharacterPayloads,
       staleEmbeddedPayloadIgnored: true,
     },
   }
@@ -180,6 +216,25 @@ const DATA_EXPR = `(() => {
           styling_description_en: character?.styling_description_en || '',
           sheet_base_styling_en: character?.sheet_base_styling_en || '',
           sheet_styling_summary_en: character?.sheet_styling_summary_en || '',
+          characterSheetBiometricProjection: character?.characterSheetBiometricProjection
+            ? {
+                selectedSource: character.characterSheetBiometricProjection?.selectedSource || '',
+                selectedValue: character.characterSheetBiometricProjection?.selectedValue || '',
+                selectedDisposition: character.characterSheetBiometricProjection?.selectedDisposition || '',
+                qualityScore: character.characterSheetBiometricProjection?.qualityScore ?? null,
+                biometricLowInfo: Boolean(character.characterSheetBiometricProjection?.biometricLowInfo),
+              }
+            : null,
+          characterSheetVariantProjection: character?.characterSheetVariantProjection
+            ? {
+                selectedSource: character.characterSheetVariantProjection?.selectedSource || '',
+                selectedValue: character.characterSheetVariantProjection?.selectedValue || '',
+                selectedDisposition: character.characterSheetVariantProjection?.selectedDisposition || '',
+                qualityScore: character.characterSheetVariantProjection?.qualityScore ?? null,
+                stylingLowInfo: Boolean(character.characterSheetVariantProjection?.stylingLowInfo),
+                stylingSingleAxisOnly: Boolean(character.characterSheetVariantProjection?.stylingSingleAxisOnly),
+              }
+            : null,
           characterSheetPrincipleState: character?.characterSheetPrincipleState
             ? {
                 detailTier: character.characterSheetPrincipleState?.detailTier || '',
@@ -210,6 +265,12 @@ const DATA_EXPR = `(() => {
                 completedAt: record?.completedAt || '',
                 recallSanityError: record?.recallSanityError || '',
                 precisionSanityError: record?.precisionSanityError || '',
+                authorityFailureCount: Number.isFinite(record?.authorityFailureCount) ? record.authorityFailureCount : 0,
+                affectedCharacters: Array.isArray(record?.affectedCharacters) ? record.affectedCharacters : [],
+                unresolvedATierCharacters: Array.isArray(record?.unresolvedATierCharacters) ? record.unresolvedATierCharacters : [],
+                usedConservativeFloorCharacters: Array.isArray(record?.usedConservativeFloorCharacters) ? record.usedConservativeFloorCharacters : [],
+                requiresReviewCharacters: Array.isArray(record?.requiresReviewCharacters) ? record.requiresReviewCharacters : [],
+                characterAuthorityDiagnostics: Array.isArray(record?.characterAuthorityDiagnostics) ? record.characterAuthorityDiagnostics : [],
               }))
             : [],
         },
@@ -267,6 +328,16 @@ function summarizeProject(project) {
     ellaBio: ellaBio.slice(0, 220),
     sisterBio: sisterBio.slice(0, 260),
     sisterStyle: sisterStyle.slice(0, 260),
+    ellaBiometricAuthority: ella?.characterSheetBiometricProjection || null,
+    ellaStylingAuthority: ella?.characterSheetVariantProjection || null,
+    sisterBiometricAuthority: sister?.characterSheetBiometricProjection || null,
+    sisterStylingAuthority: sister?.characterSheetVariantProjection || null,
+    authorityDiagnostics: latestRunRecord?.characterAuthorityDiagnostics || null,
+    authorityFailureCount: Number.isFinite(latestRunRecord?.authorityFailureCount) ? latestRunRecord.authorityFailureCount : 0,
+    affectedCharacters: Array.isArray(latestRunRecord?.affectedCharacters) ? latestRunRecord.affectedCharacters : [],
+    unresolvedATierCharacters: Array.isArray(latestRunRecord?.unresolvedATierCharacters) ? latestRunRecord.unresolvedATierCharacters : [],
+    usedConservativeFloorCharacters: Array.isArray(latestRunRecord?.usedConservativeFloorCharacters) ? latestRunRecord.usedConservativeFloorCharacters : [],
+    requiresReviewCharacters: Array.isArray(latestRunRecord?.requiresReviewCharacters) ? latestRunRecord.requiresReviewCharacters : [],
     photoText: photoText.slice(0, 260),
     letterText: letterText.slice(0, 260),
     locationText: locationText.slice(0, 320),

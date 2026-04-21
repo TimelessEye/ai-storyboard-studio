@@ -34,6 +34,8 @@ import {
   hasActivationEvidence as hasVariantActivationEvidence,
 } from '../utils/variantPolicy'
 import {
+  buildCharacterBiometricProjectionState,
+  buildCharacterStylingProjectionState,
   buildCharacterEmotionState,
   buildEvidenceSummary,
   composeBiometricDescriptionFromSlots,
@@ -1743,6 +1745,12 @@ function buildStep3RunRecord({
   finalCharacterCount = 0,
   finalLocationCount = 0,
   finalPropCount = 0,
+  characterAuthorityDiagnostics = [],
+  authorityFailureCount = 0,
+  affectedCharacters = [],
+  unresolvedATierCharacters = [],
+  usedConservativeFloorCharacters = [],
+  requiresReviewCharacters = [],
   pipelineState = {},
 } = {}) {
   const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
@@ -1795,6 +1803,14 @@ function buildStep3RunRecord({
     enrichmentDiagnostics: pipelineState?.enrichmentDiagnostics && typeof pipelineState.enrichmentDiagnostics === 'object'
       ? pipelineState.enrichmentDiagnostics
       : {},
+    characterAuthorityDiagnostics: Array.isArray(characterAuthorityDiagnostics)
+      ? characterAuthorityDiagnostics
+      : [],
+    authorityFailureCount: Number.isFinite(authorityFailureCount) ? authorityFailureCount : 0,
+    affectedCharacters: Array.isArray(affectedCharacters) ? affectedCharacters : [],
+    unresolvedATierCharacters: Array.isArray(unresolvedATierCharacters) ? unresolvedATierCharacters : [],
+    usedConservativeFloorCharacters: Array.isArray(usedConservativeFloorCharacters) ? usedConservativeFloorCharacters : [],
+    requiresReviewCharacters: Array.isArray(requiresReviewCharacters) ? requiresReviewCharacters : [],
     diagnostics,
   }
 }
@@ -1905,25 +1921,44 @@ function projectFinalCharacterRecordsForPrecision(characters = [], existingChara
   }
 
   return [...acceptedMap.values()].map((character) => {
-    const approvedBiometric = getCharacterSheetApprovedBiometricProse(character)
+    const approvedBiometricProjection = buildCharacterBiometricProjectionState(character)
+    const approvedBiometric = (
+      approvedBiometricProjection?.selectedValue
+      || approvedBiometricProjection?.userFacingDetailView
+      || getCharacterSheetApprovedBiometricProse(character)
+      || ''
+    ).trim()
     const approvedStyling = getCharacterSheetApprovedStylingProse(character)
-    const baseKey = (character.base_styling_core_en || '').trim().toLowerCase()
-    const stylingDescriptionKey = (character.styling_description_en || '').trim().toLowerCase()
-    const sheetBaseKey = (character.sheet_base_styling_en || '').trim().toLowerCase()
-    const stylingSummaryKey = (character.sheet_styling_summary_en || '').trim().toLowerCase()
+    const approvedStylingProjection = buildCharacterStylingProjectionState(character)
     const lowInfoStylingUnknown = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(character.sheet_unknown_styling_en || '')
       || /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(character.sheet_styling_summary_en || '')
+    const selectedStylingValue = approvedStyling || approvedStylingProjection?.selectedValue || ''
+    const legacyStylingFields = deriveLegacyStylingFields({
+      base_styling_core_en: character.base_styling_core_en,
+      styling_description_en: character.styling_description_en,
+      sheet_base_styling_en: character.sheet_base_styling_en,
+      sheet_styling_summary_en: character.sheet_styling_summary_en,
+      projection: approvedStylingProjection,
+      selectedValue: selectedStylingValue,
+    })
     return {
       ...character,
       biometric_description_en: approvedBiometric || character.biometric_description_en || '',
-      sheet_biometric_description_en: approvedBiometric || character.sheet_biometric_description_en || character.biometric_description_en || '',
-      sheet_biometric_summary_en: approvedBiometric || character.sheet_biometric_summary_en || character.sheet_identity_summary_en || '',
-      sheet_identity_summary_en: approvedBiometric || character.sheet_identity_summary_en || character.sheet_biometric_summary_en || '',
-      base_styling_core_en: approvedStyling || character.base_styling_core_en || '',
-      styling_description_en: '',
-      sheet_base_styling_en: '',
+      sheet_biometric_description_en: '',
+      sheet_biometric_summary_en: '',
+      sheet_identity_summary_en: '',
+      ...legacyStylingFields,
       sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : (character.sheet_unknown_styling_en || ''),
-      sheet_styling_summary_en: '',
+      characterSheetBiometricProjection: {
+        ...approvedBiometricProjection,
+        selectedValue: approvedBiometric || approvedBiometricProjection?.selectedValue || '',
+        userFacingDetailView: approvedBiometric || approvedBiometricProjection?.userFacingDetailView || '',
+      },
+      characterSheetVariantProjection: {
+        ...approvedStylingProjection,
+        selectedValue: selectedStylingValue || approvedStylingProjection?.selectedValue || '',
+        userFacingDetailView: selectedStylingValue || approvedStylingProjection?.userFacingDetailView || '',
+      },
     }
   })
 }
@@ -1950,6 +1985,94 @@ function collectEvidenceBlockIds(characterEvidence) {
       ...(candidate?.carryBlockIds || []),
     ])),
   ].filter(Number.isInteger)
+}
+
+function isProjectionDerivedPriorRecord(character = {}) {
+  const state = normalizeNameToken(character?.sheetSerializationState || '')
+  const source = normalizeNameToken(character?.sheetSerializationSource || '')
+  return (
+    state.startsWith('approved_projection')
+    || source === 'grounded_slots'
+    || source === 'trusted_prior_plus_grounded'
+  )
+}
+
+function hasBiometricAuthorityCoverage(value = '') {
+  const source = typeof value === 'string' ? value.trim() : ''
+  if (!source) return false
+  const coverage = hasBiometricSlotCoverage(source)
+  const coveredCount = Object.values(coverage).filter(Boolean).length
+  if (/\b(just(?:[\s-]+)wok(?:e|en)(?:[\s-]+(?:up|from[\s-]+sleep))?|sleepy|tired|drowsy|weary)\b/i.test(source)) return false
+  return coveredCount >= 3
+}
+
+function hasStylingAuthorityCoverage(value = '') {
+  const source = typeof value === 'string' ? value.trim() : ''
+  if (!source) return false
+  const hasHair = /\b(hair|bun|ponytail|braid|bob|bangs|fringe|waves?)\b/i.test(source)
+  const hasGarmentOrSilhouette = /\b(dress|skirt|coat|cardigan|jacket|blazer|shirt|blouse|trousers|pants|midi|maxi|sleeveless|long-sleeved|a-line|silhouette)\b/i.test(source)
+  const hasPalette = /\b[a-z-]+-family palette\b/i.test(source) || /\b(cream|ivory|white|beige|pink|rose|red|magenta|blue|navy|indigo|teal|green|olive|forest|brown|black)\b/i.test(source)
+  return [hasHair, hasGarmentOrSilhouette, hasPalette].filter(Boolean).length >= 2
+}
+
+function sanitizeAuthorityInputCharacter(character = {}) {
+  const projectionDerived = isProjectionDerivedPriorRecord(character)
+  const biometricProjection = character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
+    ? character.characterSheetBiometricProjection
+    : {}
+  const stylingProjection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+    ? character.characterSheetVariantProjection
+    : {}
+  const biometricSource = normalizeNameToken(biometricProjection?.selectedSource || '')
+  const stylingSource = normalizeNameToken(stylingProjection?.selectedSource || '')
+  const biometricSelected = (biometricProjection?.selectedValue || biometricProjection?.userFacingDetailView || '').trim()
+  const stylingSelected = (stylingProjection?.selectedValue || stylingProjection?.userFacingDetailView || '').trim()
+
+  const biometricFromManualOrAuthorIntent = (
+    biometricSource === 'manual_override'
+    || biometricSource === 'author_intent_biometric_detail'
+  ) && hasBiometricAuthorityCoverage(biometricSelected)
+  const stylingFromManualOrAuthorIntent = (
+    stylingSource === 'manual_override'
+    || stylingSource === 'author_intent_base_detail'
+  ) && hasStylingAuthorityCoverage(stylingSelected)
+
+  const allowRawBiometric = !projectionDerived || biometricFromManualOrAuthorIntent
+  const allowRawStyling = !projectionDerived || stylingFromManualOrAuthorIntent
+
+  const biometricAuthorityValue = biometricFromManualOrAuthorIntent
+    ? biometricSelected
+    : (allowRawBiometric ? (character?.biometric_description_en || '') : '')
+  const stylingAuthorityValue = stylingFromManualOrAuthorIntent
+    ? stylingSelected
+    : (allowRawStyling ? (character?.base_styling_core_en || character?.styling_description_en || '') : '')
+
+  return {
+    ...character,
+    biometric_description_en: biometricAuthorityValue,
+    sheet_biometric_description_en: allowRawBiometric ? (character?.sheet_biometric_description_en || '') : '',
+    sheet_biometric_summary_en: allowRawBiometric ? (character?.sheet_biometric_summary_en || '') : '',
+    sheet_identity_summary_en: allowRawBiometric ? (character?.sheet_identity_summary_en || '') : '',
+    base_styling_core_en: stylingAuthorityValue,
+    styling_description_en: allowRawStyling ? (character?.styling_description_en || '') : '',
+    sheet_base_styling_en: allowRawStyling ? (character?.sheet_base_styling_en || '') : '',
+    sheet_styling_summary_en: allowRawStyling ? (character?.sheet_styling_summary_en || '') : '',
+    __authorityInputMeta: {
+      projectionDerived,
+      biometricSource,
+      stylingSource,
+      biometricFromManualOrAuthorIntent,
+      stylingFromManualOrAuthorIntent,
+      ignoredProjectedBiometric: projectionDerived && !biometricFromManualOrAuthorIntent,
+      ignoredProjectedStyling: projectionDerived && !stylingFromManualOrAuthorIntent,
+    },
+  }
+}
+
+function buildAuthorityInputCharacters(existingCharacters = []) {
+  return (Array.isArray(existingCharacters) ? existingCharacters : []).map((character) =>
+    sanitizeAuthorityInputCharacter(character)
+  )
 }
 
 function resolveCharacterPrior(characterEvidence, existingCharacters = [], scenes = []) {
@@ -1991,12 +2114,14 @@ function buildPriorAuthoritySummary(character = null, options = {}) {
   if (!character || typeof character !== 'object') return ''
   const compact = Boolean(options?.compact)
   const lines = []
+  const priorBiometric = getCharacterSheetApprovedBiometricProse(character)
+  const priorStyling = getCharacterSheetApprovedStylingProse(character)
   if (character.name) lines.push(`- Character name: ${character.name}`)
-  if (character.biometric_description_en) {
-    lines.push(`- Prior biometric authority: ${truncatePromptText(character.biometric_description_en, compact ? 220 : 480)}`)
+  if (priorBiometric) {
+    lines.push(`- Prior biometric authority: ${truncatePromptText(priorBiometric, compact ? 220 : 480)}`)
   }
-  if (character.base_styling_core_en || character.styling_description_en) {
-    lines.push(`- Prior base: ${truncatePromptText(character.base_styling_core_en || character.styling_description_en, compact ? 220 : 420)}`)
+  if (priorStyling) {
+    lines.push(`- Prior base: ${truncatePromptText(priorStyling, compact ? 220 : 420)}`)
   }
   if (character.default_outfit_state_en) {
     lines.push(`- Prior default outfit: ${truncatePromptText(character.default_outfit_state_en, compact ? 180 : 320)}`)
@@ -2034,8 +2159,8 @@ function buildPeerIdentitySummary(currentEvidence, allEvidence = [], existingCha
       peer?.ageBandHintEn ? `age=${peer.ageBandHintEn}` : '',
     ].filter(Boolean)
     const priorParts = [
-      prior?.biometric_description_en ? `prior biometric=${truncatePromptText(prior.biometric_description_en, compact ? 120 : 220)}` : '',
-      (prior?.base_styling_core_en || prior?.styling_description_en) ? `prior base=${truncatePromptText(prior?.base_styling_core_en || prior?.styling_description_en, compact ? 120 : 220)}` : '',
+      getCharacterSheetApprovedBiometricProse(prior || {}) ? `prior biometric=${truncatePromptText(getCharacterSheetApprovedBiometricProse(prior || {}), compact ? 120 : 220)}` : '',
+      getCharacterSheetApprovedStylingProse(prior || {}) ? `prior base=${truncatePromptText(getCharacterSheetApprovedStylingProse(prior || {}), compact ? 120 : 220)}` : '',
     ].filter(Boolean)
     const joined = [...slotParts, ...priorParts].join(' | ')
     return joined ? `- ${peer.name}: ${truncatePromptText(joined, compact ? 220 : 420)}` : ''
@@ -2145,7 +2270,7 @@ function shouldRunBiometricRecovery({
   if (!isPrincipalRecurring) return false
   const evidenceStrength = identityEvidenceStrength(characterEvidence)
   const hasPriorAnchor = Boolean(
-    (priorCharacter?.biometric_description_en || '').trim()
+    (getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || '').trim()
     || (priorCharacter?.sheet_biometric_description_en || '').trim()
   )
   const coverageCount = Object.values(hasBiometricSlotCoverage(biometric)).filter(Boolean).length
@@ -2567,25 +2692,145 @@ function buildCharacterRecord({
       defaultOutfitState: (default_outfit_state_en || '').trim(),
     }),
   }
-  const approvedBiometric = getCharacterSheetApprovedBiometricProse(record)
+  const approvedBiometricProjection = buildCharacterBiometricProjectionState(record)
+  const approvedBiometric = (
+    approvedBiometricProjection?.selectedValue
+    || approvedBiometricProjection?.userFacingDetailView
+    || getCharacterSheetApprovedBiometricProse(record)
+    || ''
+  ).trim()
   const approvedStyling = getCharacterSheetApprovedStylingProse(record)
+  const approvedStylingProjection = buildCharacterStylingProjectionState(record)
   const lowInfoStylingUnknown = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(record.sheet_unknown_styling_en)
     || /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(record.sheet_styling_summary_en)
-  const baseKey = (record.base_styling_core_en || '').trim().toLowerCase()
-  const stylingDescriptionKey = (record.styling_description_en || '').trim().toLowerCase()
-  const sheetBaseKey = (record.sheet_base_styling_en || '').trim().toLowerCase()
-  const stylingSummaryKey = (record.sheet_styling_summary_en || '').trim().toLowerCase()
+  const selectedStylingValue = approvedStyling || approvedStylingProjection?.selectedValue || ''
+  const legacyStylingFields = deriveLegacyStylingFields({
+    base_styling_core_en: record.base_styling_core_en,
+    styling_description_en: record.styling_description_en,
+    sheet_base_styling_en: record.sheet_base_styling_en,
+    sheet_styling_summary_en: record.sheet_styling_summary_en,
+    projection: approvedStylingProjection,
+    selectedValue: selectedStylingValue,
+  })
   return {
     ...record,
     biometric_description_en: approvedBiometric || record.biometric_description_en,
-    sheet_biometric_description_en: approvedBiometric || record.sheet_biometric_description_en,
-    sheet_biometric_summary_en: approvedBiometric || record.sheet_biometric_summary_en,
-    sheet_identity_summary_en: approvedBiometric || record.sheet_identity_summary_en,
-    base_styling_core_en: approvedStyling || record.base_styling_core_en,
+    sheet_biometric_description_en: '',
+    sheet_biometric_summary_en: '',
+    sheet_identity_summary_en: '',
+    ...legacyStylingFields,
+    sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : record.sheet_unknown_styling_en,
+    characterSheetBiometricProjection: {
+      ...approvedBiometricProjection,
+      selectedValue: approvedBiometric || approvedBiometricProjection?.selectedValue || '',
+      userFacingDetailView: approvedBiometric || approvedBiometricProjection?.userFacingDetailView || '',
+    },
+    characterSheetVariantProjection: {
+      ...approvedStylingProjection,
+      selectedValue: selectedStylingValue || approvedStylingProjection?.selectedValue || '',
+      userFacingDetailView: selectedStylingValue || approvedStylingProjection?.userFacingDetailView || '',
+    },
+  }
+}
+
+function deriveLegacyStylingFields({
+  base_styling_core_en = '',
+  styling_description_en = '',
+  sheet_base_styling_en = '',
+  sheet_styling_summary_en = '',
+  projection = {},
+  selectedValue = '',
+} = {}) {
+  const normalize = (value) => (typeof value === 'string' ? value.trim() : '')
+  const normalizedSelected = normalize(selectedValue)
+  const normalizedProjectionSelected = normalize(projection?.selectedValue || projection?.userFacingDetailView)
+  const preferredBase = normalize(projection?.authorIntent?.baseAppearanceHeadline)
+  const sourceBase = preferredBase
+    || normalizedSelected
+    || normalizedProjectionSelected
+
+  return {
+    // Keep exactly one legacy user-facing styling field authoritative so
+    // downstream concatenation paths cannot surface the same selected value
+    // multiple times. Rich detail remains available in projection state.
+    base_styling_core_en: sourceBase,
     styling_description_en: '',
     sheet_base_styling_en: '',
-    sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : record.sheet_unknown_styling_en,
     sheet_styling_summary_en: '',
+  }
+}
+
+function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '') {
+  const manualValue = (nextBiometric || '').trim()
+  const projectionSeed = {
+    ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
+      ? character.characterSheetBiometricProjection
+      : {}),
+    selectedSource: 'manual_override',
+    selectedValue: manualValue,
+    userFacingDetailView: manualValue,
+  }
+  const projection = buildCharacterBiometricProjectionState({
+    ...character,
+    biometric_description_en: manualValue,
+    characterSheetBiometricProjection: projectionSeed,
+  })
+  const selected = (projection?.selectedValue || manualValue || '').trim()
+  return {
+    ...character,
+    biometric_description_en: selected,
+    sheet_biometric_description_en: '',
+    sheet_grounded_biometric_en: '',
+    sheet_style_default_biometric_en: '',
+    sheet_unknown_biometric_en: '',
+    sheet_biometric_summary_en: '',
+    sheet_identity_summary_en: '',
+    characterSheetBiometricProjection: {
+      ...projection,
+      selectedSource: 'manual_override',
+      selectedValue: selected,
+      userFacingDetailView: selected,
+    },
+  }
+}
+
+function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
+  const manualValue = (nextStyling || '').trim()
+  const projectionSeed = {
+    ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+      ? character.characterSheetVariantProjection
+      : {}),
+    selectedSource: 'manual_override',
+    selectedValue: manualValue,
+    userFacingDetailView: manualValue,
+    activeVariantId: '',
+  }
+  const projection = buildCharacterStylingProjectionState({
+    ...character,
+    base_styling_core_en: manualValue,
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    sheet_styling_summary_en: '',
+    characterSheetVariantProjection: projectionSeed,
+  })
+  const selected = (projection?.selectedValue || manualValue || '').trim()
+  const legacyStylingFields = deriveLegacyStylingFields({
+    projection,
+    selectedValue: selected,
+  })
+  return {
+    ...character,
+    ...legacyStylingFields,
+    sheet_grounded_styling_en: '',
+    sheet_style_default_styling_en: '',
+    sheet_unknown_styling_en: '',
+    characterSheetVariantProjection: {
+      ...projection,
+      selectedSource: 'manual_override',
+      selectedValue: selected,
+      userFacingDetailView: selected,
+      activeVariantId: '',
+    },
   }
 }
 
@@ -2714,31 +2959,12 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     setEditingName(false)
   }
   const handleBiometricSave = () => {
-    const nextBiometric = bioVal.trim()
-    onUpdate({
-      ...character,
-      biometric_description_en: nextBiometric,
-      sheet_biometric_description_en: nextBiometric,
-      sheet_grounded_biometric_en: nextBiometric,
-      sheet_style_default_biometric_en: '',
-      sheet_unknown_biometric_en: '',
-      sheet_biometric_summary_en: nextBiometric,
-      sheet_identity_summary_en: nextBiometric,
-    })
+    onUpdate(buildManualBiometricOverrideCharacter(character, bioVal))
     setEditingBiometric(false)
   }
   const handleStylingSave = () => {
-    const nextStyling = stylingVal.trim()
-    const wardrobeNotes = (character.sheet_wardrobe_notes_en || '').trim()
     onUpdate({
-      ...character,
-      base_styling_core_en: nextStyling,
-      styling_description_en: nextStyling,
-      sheet_base_styling_en: nextStyling,
-      sheet_grounded_styling_en: nextStyling,
-      sheet_style_default_styling_en: '',
-      sheet_unknown_styling_en: '',
-      sheet_styling_summary_en: [nextStyling, wardrobeNotes].filter(Boolean).join(' ').trim() || nextStyling,
+      ...buildManualStylingOverrideCharacter(character, stylingVal),
       baseStyleReviewRequired: false,
     })
     setEditingStyling(false)
@@ -3755,9 +3981,13 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const analysisScenes = Array.isArray(data.scenes) && data.scenes.length > 0
         ? data.scenes
         : buildStep3PseudoScenes(blocks)
-      const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, analysisScenes, data.characters || [])
+      const authorityInputCharacters = buildAuthorityInputCharacters(data.characters || [])
+      const authorityInputByName = new Map(
+        authorityInputCharacters.map((character) => [normalizeNameToken(character?.name), character])
+      )
+      const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, analysisScenes, authorityInputCharacters)
       const localIndexCandidates = localCharacterCandidateBundle.accepted
-      const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, analysisScenes, data.characters || [])
+      const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, analysisScenes, authorityInputCharacters)
       scriptHash = simpleHash(script)
       const settingsHash = simpleHash({
         customStyleDescription: data.customStyleDescription || '',
@@ -3837,7 +4067,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
         )
       }
-      const existingAliasMap = buildExistingCharacterAliasMap(data.characters || [])
+      const existingAliasMap = buildExistingCharacterAliasMap(authorityInputCharacters)
       const localIndexByName = new Map(
         localIndexCandidates.map((entry) => [normalizeCharacterCandidateKey(entry?.label), entry])
       )
@@ -3911,7 +4141,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         },
       }
       const characterEvidenceOutputs = await Promise.all(analysisCharacterIndexEntries.map(async (indexEntry) => {
-        const tier = determineCharacterTier(indexEntry, data.characters || [])
+        const tier = determineCharacterTier(indexEntry, authorityInputCharacters)
         const subsetBlocks = selectCharacterEvidenceSubsetBlocks(blocks, indexEntry, tier)
         const itemKey = normalizeNameToken(indexEntry?.name) || `character_${simpleHash(indexEntry)}`
         try {
@@ -3987,16 +4217,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           includeGlobalFallback: true,
           fallbackChars: 700,
         })
-        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], analysisScenes)
+        const priorCharacter = resolveCharacterPrior(characterEvidence, authorityInputCharacters, analysisScenes)
         const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter, { compact: true })
-        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], analysisScenes, {
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, authorityInputCharacters, analysisScenes, {
           compact: true,
           maxPeers: 2,
         })
         const characterKey = normalizeNameToken(characterEvidence?.name) || `character_${simpleHash(characterEvidence)}`
         const priorAuthorityHash = simpleHash({
-          biometric: priorCharacter?.biometric_description_en || '',
-          base: priorCharacter?.base_styling_core_en || priorCharacter?.styling_description_en || '',
+          biometric: getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || '',
+          base: getCharacterSheetApprovedStylingProse(priorCharacter || {}) || '',
           defaultOutfit: priorCharacter?.default_outfit_state_en || '',
           removableLayers: Array.isArray(priorCharacter?.removable_layers)
             ? priorCharacter.removable_layers.map((layer) => layer?.description_en || '')
@@ -4130,7 +4360,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         } catch {
           return {
             name: characterEvidence.name,
-            biometric_description_en: priorCharacter?.biometric_description_en || characterEvidence.biometric_hint_en || '',
+            biometric_description_en: getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || characterEvidence.biometric_hint_en || '',
             faceStructureHintEn: characterEvidence.faceStructureHintEn || '',
             eyeConstructionHintEn: characterEvidence.eyeConstructionHintEn || '',
             browHintEn: characterEvidence.browHintEn || '',
@@ -4139,9 +4369,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             ageBandHintEn: characterEvidence.ageBandHintEn || '',
             skinToneHintEn: characterEvidence.skinToneHintEn || '',
             distinctiveMarkers: Array.isArray(characterEvidence.distinctiveMarkers) ? characterEvidence.distinctiveMarkers : [],
-            base_styling_core_en: priorCharacter?.base_styling_core_en || priorCharacter?.styling_description_en || '',
+            base_styling_core_en: getCharacterSheetApprovedStylingProse(priorCharacter || {}) || '',
             default_outfit_state_en: priorCharacter?.default_outfit_state_en || '',
-            styling_description_en: priorCharacter?.styling_description_en || priorCharacter?.base_styling_core_en || '',
+            styling_description_en: '',
             removable_layers: Array.isArray(priorCharacter?.removable_layers) ? priorCharacter.removable_layers : [],
             generated_variants: Array.isArray(priorCharacter?.generated_variants) ? priorCharacter.generated_variants : [],
             emotions_detected: Array.isArray(priorCharacter?.emotions_detected) ? priorCharacter.emotions_detected : [],
@@ -4181,7 +4411,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         evidenceAnalysis: evidenceParsed,
         characterDrafts: resolvedDraftCharacters,
         scenes: analysisScenes,
-        existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
+        existingCharacterPriors: authorityInputCharacters,
       })
       const evidenceByName = new Map(
         evidenceCharacters.map((character) => [normalizeNameToken(character?.name), character])
@@ -4245,7 +4475,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             fallbackChars: 500,
           })
           const targetEvidenceSummary = buildEvidenceSummary(targetEvidence, { compact: true, maxCandidates: 1, includeBlockIds: false })
-          const priorCharacter = resolveCharacterPrior(targetEvidence, data.characters || [], analysisScenes)
+          const priorCharacter = resolveCharacterPrior(targetEvidence, authorityInputCharacters, analysisScenes)
           const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter, { compact: true })
           const contrastiveTargetSlots = collectBiometricRecoveryTargets(target.biometric_description_en || targetDraft.biometric_description_en || '')
           const effectiveContrastiveTargetSlots = contrastiveTargetSlots.length > 0
@@ -4336,7 +4566,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           evidenceAnalysis: evidenceParsed,
           characterDrafts: resolvedDraftCharacters,
           scenes: analysisScenes,
-          existingCharacterPriors: Array.isArray(data.characters) ? data.characters : [],
+          existingCharacterPriors: authorityInputCharacters,
         })
       }
       const previousProposalState = pipelineState.proposalStateByCharacter && typeof pipelineState.proposalStateByCharacter === 'object'
@@ -4354,9 +4584,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         if (!characterKey) return
         const characterEvidence = evidenceByName.get(characterKey) || {}
         const stabilizedCharacter = (stabilized.characters || []).find((character) => normalizeNameToken(character?.name) === characterKey) || null
-        const priorCharacter = resolveCharacterPrior(characterEvidence, data.characters || [], analysisScenes)
+        const priorCharacter = resolveCharacterPrior(characterEvidence, authorityInputCharacters, analysisScenes)
         const priorAuthoritySummary = buildPriorAuthoritySummary(priorCharacter)
-        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, data.characters || [], analysisScenes)
+        const peerIdentitySummary = buildPeerIdentitySummary(characterEvidence, evidenceCharacters, authorityInputCharacters, analysisScenes)
         const evidenceSummary = buildEvidenceSummary(characterEvidence)
         const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence)
         try {
@@ -4373,8 +4603,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 character: characterKey,
                 evidence: characterEvidence,
                 prior: {
-                  biometric: priorCharacter?.biometric_description_en || '',
-                  styling: priorCharacter?.base_styling_core_en || priorCharacter?.styling_description_en || '',
+                  biometric: getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || '',
+                  styling: getCharacterSheetApprovedStylingProse(priorCharacter || {}) || '',
                 },
               }),
             }),
@@ -4479,7 +4709,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         biometric2rInfluence: biometric2rInfluenceByName.get(normalizeNameToken(c.name)) || null,
         biometric2rInfluenceMode: biometric2rInfluenceByName.has(normalizeNameToken(c.name)) ? STEP3_2R_INFLUENCE_MODE : 'none',
       }))
-      chars = projectFinalCharacterRecordsForPrecision(chars, data.characters || [], pipelineState)
+      chars = projectFinalCharacterRecordsForPrecision(chars, authorityInputCharacters, pipelineState)
       const admissionInvariantError = buildStep3AdmissionInvariantErrorMessage({
         localIndexCandidates,
         analysisCharacterIndexEntries,
@@ -4545,7 +4775,159 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       finalCharacterCount = chars.length
       finalLocationCount = locs.length
       finalPropCount = props.length
-      const warningMessage = buildStep3NonBlockingWarningMessage(pipelineState) || null
+      const characterAuthorityDiagnostics = chars.map((character) => {
+        const key = normalizeNameToken(character?.name)
+        const rerunPrior = authorityInputByName.get(key) || null
+        const getterBiometric = getCharacterSheetDisplayBiometric(character)
+        const getterStyling = getCharacterSheetDisplayStyling(character)
+        const biometricProjection = character?.characterSheetBiometricProjection || {}
+        const stylingProjection = character?.characterSheetVariantProjection || {}
+        const selectedBiometric = character?.characterSheetBiometricProjection?.selectedValue
+          || character?.characterSheetBiometricProjection?.userFacingDetailView
+          || ''
+        const selectedStyling = character?.characterSheetVariantProjection?.selectedValue
+          || character?.characterSheetVariantProjection?.userFacingDetailView
+          || ''
+        const biometricDisposition = biometricProjection?.selectedDisposition || (selectedBiometric ? 'accepted' : 'abstained')
+        const stylingDisposition = stylingProjection?.selectedDisposition || (selectedStyling ? 'accepted' : 'abstained')
+        const sourceLabelMismatch = Boolean(biometricProjection?.sourceLabelMismatch || stylingProjection?.sourceLabelMismatch)
+        const selectedAuthorityRejected = Boolean(biometricProjection?.selectedAuthorityRejected || stylingProjection?.selectedAuthorityRejected)
+        const requiresReview = (
+          biometricDisposition === 'needs_review'
+          || stylingDisposition === 'needs_review'
+          || Boolean(biometricProjection?.requiresReview)
+          || Boolean(stylingProjection?.requiresReview)
+        )
+        const unresolvedRequiredFields = Array.from(new Set([
+          ...asArray(biometricProjection?.unresolvedRequiredFields),
+          ...asArray(stylingProjection?.unresolvedRequiredFields),
+        ]))
+        return {
+          name: character?.name || '',
+          detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+          rawState: {
+            biometric_description_en: character?.biometric_description_en || '',
+            base_styling_core_en: character?.base_styling_core_en || '',
+            styling_description_en: character?.styling_description_en || '',
+            sheet_styling_summary_en: character?.sheet_styling_summary_en || '',
+          },
+          getterDisplay: {
+            biometric: getterBiometric,
+            styling: getterStyling,
+          },
+          selectedAuthority: {
+            biometric: {
+              selectedSource: biometricProjection?.selectedSource || '',
+              selectedValue: selectedBiometric,
+              disposition: biometricDisposition,
+            },
+            styling: {
+              selectedSource: stylingProjection?.selectedSource || '',
+              selectedValue: selectedStyling,
+              disposition: stylingDisposition,
+            },
+          },
+          rerunPriorInput: rerunPrior
+            ? {
+              biometric_description_en: rerunPrior?.biometric_description_en || '',
+              base_styling_core_en: rerunPrior?.base_styling_core_en || '',
+              styling_description_en: rerunPrior?.styling_description_en || '',
+              sheet_styling_summary_en: rerunPrior?.sheet_styling_summary_en || '',
+              authorityMeta: rerunPrior?.__authorityInputMeta || {},
+            }
+            : null,
+          biometricQualityScore: Number.isFinite(biometricProjection?.qualityScore) ? biometricProjection.qualityScore : 0,
+          stylingQualityScore: Number.isFinite(stylingProjection?.qualityScore) ? stylingProjection.qualityScore : 0,
+          biometricLowInfo: Boolean(biometricProjection?.biometricLowInfo),
+          stylingLowInfo: Boolean(stylingProjection?.stylingLowInfo),
+          biometricAgeOnly: Boolean(biometricProjection?.biometricAgeOnly),
+          stylingSingleAxisOnly: Boolean(stylingProjection?.stylingSingleAxisOnly),
+          roleTextInBiometric: Boolean(biometricProjection?.roleTextInBiometric),
+          sourceLabelMismatch,
+          selectedAuthorityRejected,
+          requiresReview,
+          unresolvedRequiredFields,
+          qualityEvaluation: {
+            biometric: {
+              score: Number.isFinite(biometricProjection?.qualityScore) ? biometricProjection.qualityScore : 0,
+              lowInfo: Boolean(biometricProjection?.biometricLowInfo),
+              ageOnly: Boolean(biometricProjection?.biometricAgeOnly),
+              roleTextInBiometric: Boolean(biometricProjection?.roleTextInBiometric),
+              disposition: biometricDisposition,
+              unresolvedRequiredFields: asArray(biometricProjection?.unresolvedRequiredFields),
+            },
+            styling: {
+              score: Number.isFinite(stylingProjection?.qualityScore) ? stylingProjection.qualityScore : 0,
+              lowInfo: Boolean(stylingProjection?.stylingLowInfo),
+              singleAxisOnly: Boolean(stylingProjection?.stylingSingleAxisOnly),
+              disposition: stylingDisposition,
+              unresolvedRequiredFields: asArray(stylingProjection?.unresolvedRequiredFields),
+            },
+            finalAuthorityDisposition: (
+              biometricDisposition === 'accepted' && stylingDisposition === 'accepted'
+            )
+              ? 'accepted'
+              : (requiresReview ? 'needs_review' : 'abstained'),
+          },
+          mismatch: {
+            biometric: Boolean(getterBiometric && selectedBiometric && getterBiometric.trim() !== selectedBiometric.trim()),
+            styling: Boolean(getterStyling && selectedStyling && getterStyling.trim() !== selectedStyling.trim()),
+          },
+        }
+      })
+      const lowInfoAuthorityFailures = characterAuthorityDiagnostics
+        .filter((entry) => (
+          entry?.detailTier === 'A'
+          && (
+            entry?.biometricAgeOnly
+            || entry?.stylingSingleAxisOnly
+            || entry?.biometricLowInfo
+            || entry?.stylingLowInfo
+            || entry?.selectedAuthorityRejected
+            || entry?.roleTextInBiometric
+          )
+        ))
+        .map((entry) => entry?.name)
+        .filter(Boolean)
+      const authorityFailureEntries = characterAuthorityDiagnostics.filter((entry) => (
+        entry?.biometricLowInfo
+        || entry?.stylingLowInfo
+        || entry?.selectedAuthorityRejected
+        || entry?.requiresReview
+        || entry?.roleTextInBiometric
+      ))
+      const affectedCharacters = [...new Set(
+        authorityFailureEntries.map((entry) => entry?.name).filter(Boolean)
+      )]
+      const unresolvedATierCharacters = [...new Set(
+        characterAuthorityDiagnostics
+          .filter((entry) => entry?.detailTier === 'A' && (entry?.selectedAuthorityRejected || entry?.biometricLowInfo || entry?.stylingLowInfo))
+          .map((entry) => entry?.name)
+          .filter(Boolean)
+      )]
+      const usedConservativeFloorCharacters = [...new Set(
+        characterAuthorityDiagnostics
+          .filter((entry) => (
+            entry?.selectedAuthority?.biometric?.selectedSource === 'fallback_mvcs_detail'
+            || entry?.selectedAuthority?.styling?.selectedSource === 'fallback_mvcs_detail'
+          ))
+          .map((entry) => entry?.name)
+          .filter(Boolean)
+      )]
+      const requiresReviewCharacters = [...new Set(
+        characterAuthorityDiagnostics
+          .filter((entry) => entry?.requiresReview || entry?.selectedAuthorityRejected)
+          .map((entry) => entry?.name)
+          .filter(Boolean)
+      )]
+      const baseWarningMessage = buildStep3NonBlockingWarningMessage(pipelineState) || ''
+      const authorityWarning = lowInfoAuthorityFailures.length > 0
+        ? `Authority quality review required for principal cast: ${lowInfoAuthorityFailures.join(', ')}`
+        : ''
+      const authoritySummaryWarning = authorityFailureEntries.length > 0
+        ? `Authority diagnostics: failures=${authorityFailureEntries.length}, affected=${affectedCharacters.join(', ') || 'none'}, unresolvedA=${unresolvedATierCharacters.join(', ') || 'none'}`
+        : ''
+      const warningMessage = [baseWarningMessage, authorityWarning, authoritySummaryWarning].filter(Boolean).join(' | ') || null
       const runRecord = buildStep3RunRecord({
         runId,
         scriptHash,
@@ -4559,6 +4941,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         finalCharacterCount,
         finalLocationCount,
         finalPropCount,
+        characterAuthorityDiagnostics,
+        authorityFailureCount: authorityFailureEntries.length,
+        affectedCharacters,
+        unresolvedATierCharacters,
+        usedConservativeFloorCharacters,
+        requiresReviewCharacters,
         pipelineState,
       })
       appendStep3RunRecord(pipelineState, runRecord)

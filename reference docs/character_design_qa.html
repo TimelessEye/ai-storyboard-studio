@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>캐릭터 디자인 파이프라인 Q&A</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;700&family=Noto+Sans+KR:wght@300;400;500;700&family=JetBrains+Mono:wght@400;600&display=swap');
+
+  :root {
+    --bg: #0f0f13;
+    --surface: #16161e;
+    --surface2: #1e1e2a;
+    --border: #2a2a38;
+    --accent: #c8a96e;
+    --accent2: #7c9eb8;
+    --accent3: #a07cb8;
+    --text: #d4d0c8;
+    --text-dim: #7a7870;
+    --text-bright: #ede8dc;
+    --tag-bg: #1a1a24;
+    --unresolved: #b86060;
+    --group1: #c8a96e;
+    --group2: #7c9eb8;
+    --group3: #7cb88a;
+    --group4: #b87cb8;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Noto Sans KR', sans-serif;
+    font-size: 15px;
+    line-height: 1.8;
+  }
+
+  /* ── HEADER ── */
+  header {
+    padding: 60px 40px 40px;
+    border-bottom: 1px solid var(--border);
+    position: relative;
+    overflow: hidden;
+  }
+  header::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse at 20% 50%, rgba(200,169,110,0.07) 0%, transparent 60%),
+                radial-gradient(ellipse at 80% 30%, rgba(124,158,184,0.05) 0%, transparent 50%);
+    pointer-events: none;
+  }
+  header h1 {
+    font-family: 'Noto Serif KR', serif;
+    font-size: 28px;
+    font-weight: 700;
+    color: var(--text-bright);
+    letter-spacing: -0.5px;
+  }
+  header p {
+    margin-top: 8px;
+    color: var(--text-dim);
+    font-size: 13px;
+    font-weight: 300;
+  }
+
+  /* ── TOC ── */
+  .toc {
+    padding: 32px 40px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .toc-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 16px;
+  }
+  .toc-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 8px;
+  }
+  .toc-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 4px;
+    text-decoration: none;
+    color: var(--text);
+    font-size: 13px;
+    transition: background 0.15s;
+  }
+  .toc-item:hover { background: var(--surface2); }
+  .toc-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  /* ── LAYOUT ── */
+  main { max-width: 980px; margin: 0 auto; padding: 40px 40px 80px; }
+
+  /* ── GROUP ── */
+  .group {
+    margin-bottom: 64px;
+  }
+  .group-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 32px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .group-number {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .group-bar {
+    width: 3px;
+    height: 28px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+  .group-title {
+    font-family: 'Noto Serif KR', serif;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--text-bright);
+  }
+
+  /* ── Q&A CARD ── */
+  .qa-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 24px;
+    overflow: hidden;
+  }
+  .qa-id {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--text-dim);
+    padding: 12px 20px 0;
+  }
+  .qa-question {
+    padding: 10px 20px 18px;
+    font-family: 'Noto Serif KR', serif;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--text-bright);
+    border-bottom: 1px solid var(--border);
+    line-height: 1.6;
+  }
+  .qa-answer {
+    padding: 24px 20px;
+    color: var(--text);
+  }
+  .qa-answer p { margin-bottom: 14px; }
+  .qa-answer p:last-child { margin-bottom: 0; }
+
+  /* section headings inside answer */
+  .qa-answer .sec {
+    font-weight: 700;
+    color: var(--text-bright);
+    margin-top: 20px;
+    margin-bottom: 8px;
+    font-size: 14px;
+  }
+  .qa-answer .sec:first-child { margin-top: 0; }
+
+  /* bold labels */
+  .qa-answer strong {
+    color: var(--text-bright);
+    font-weight: 600;
+  }
+
+  /* code block */
+  .qa-answer pre {
+    background: #0a0a10;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 14px 16px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+    color: #a8c8a0;
+    overflow-x: auto;
+    margin: 14px 0;
+    line-height: 1.6;
+  }
+
+  /* ── UNRESOLVED ── */
+  .unresolved-section {
+    margin-top: 80px;
+    padding-top: 40px;
+    border-top: 2px solid var(--unresolved);
+  }
+  .unresolved-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .unresolved-title {
+    font-family: 'Noto Serif KR', serif;
+    font-size: 20px;
+    font-weight: 700;
+    color: #e08080;
+  }
+  .unresolved-count {
+    background: var(--unresolved);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-family: 'JetBrains Mono', monospace;
+  }
+  .unresolved-grid {
+    display: grid;
+    gap: 8px;
+  }
+  .unresolved-item {
+    display: flex;
+    gap: 14px;
+    padding: 12px 16px;
+    background: var(--surface);
+    border: 1px solid rgba(184, 96, 96, 0.25);
+    border-left: 3px solid var(--unresolved);
+    border-radius: 0 6px 6px 0;
+    align-items: flex-start;
+  }
+  .unresolved-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: var(--unresolved);
+    flex-shrink: 0;
+    padding-top: 2px;
+    min-width: 28px;
+  }
+  .unresolved-q {
+    font-size: 14px;
+    color: var(--text);
+    line-height: 1.6;
+  }
+
+  /* scrollbar */
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>캐릭터 디자인 파이프라인 — Q&A 통합 정리</h1>
+  <p>총 25개 Q&A · 4개 그룹 · 미해결 파생질문 19개</p>
+</header>
+
+<div class="toc">
+  <div class="toc-title">목차</div>
+  <div class="toc-grid">
+    <a href="#g1" class="toc-item"><span class="toc-dot" style="background:var(--group1)"></span>그룹 1 · 정체성 앵커 &amp; 아이덴티티 DNA</a>
+    <a href="#g2" class="toc-item"><span class="toc-dot" style="background:var(--group2)"></span>그룹 2 · 캐릭터 형태 디자인 원칙</a>
+    <a href="#g3" class="toc-item"><span class="toc-dot" style="background:var(--group3)"></span>그룹 3 · 의상 변형 &amp; 레이어드 디자인</a>
+    <a href="#g4" class="toc-item"><span class="toc-dot" style="background:var(--group4)"></span>그룹 4 · 승인 &amp; 데이터 파이프라인</a>
+    <a href="#unresolved" class="toc-item"><span class="toc-dot" style="background:var(--unresolved)"></span>미해결 파생질문 목록</a>
+  </div>
+</div>
+
+<main>
+
+<!-- ════════════════════════════════════════
+     GROUP 1: 정체성 앵커 & 아이덴티티 DNA
+     ════════════════════════════════════════ -->
+<section class="group" id="g1">
+  <div class="group-header">
+    <span class="group-number">01</span>
+    <div class="group-bar" style="background:var(--group1)"></div>
+    <h2 class="group-title">정체성 앵커 &amp; 아이덴티티 DNA</h2>
+  </div>
+
+  <!-- Q1-1 -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-1</div>
+    <div class="qa-question">정체성 앵커(Identity Anchor)를 설정하는 구체적인 예시는?</div>
+    <div class="qa-answer">
+      <p>정체성 앵커(Identity Anchor)는 에피소드나 씬, 의상이 바뀌어도 캐릭터를 동일 인물로 인식하게 만드는 절대 변하지 않는 본질적이고 고정된 특성을 의미합니다. 캐릭터 시트나 생성 AI 파이프라인에서 정체성 앵커를 설정하는 구체적인 예시는 다음과 같습니다.</p>
+
+      <p class="sec">1. 고정된 텍스트 프롬프트 앵커 (정체성 절, Identity Clause)</p>
+      <p>이름, 연령대, 눈/머리 모양과 색상 등 핵심 시각적 특징을 압축하여, 매 샷마다 토씨 하나 바꾸지 않고 똑같이 재사용하는 고정된 문구입니다.</p>
+      <p>구체적 예시: "에밀리 카터, 28세 여성, 짧고 짙은 갈색 머리, 녹색 눈, 옅은 주근깨, 날렵한 턱선, 빨간색 가죽 재킷". 이 문장은 장면이 바뀌어도 계속 유지되며, 텍스트가 변형되면서 발생하는 캐릭터의 외모 표류(Drift) 현상을 막아줍니다.</p>
+
+      <p class="sec">2. 기하학적 및 생체 인식 수치 앵커 (Biometric Specs)</p>
+      <p>단순히 '예쁘다', '귀엽다' 같은 주관적 형용사가 아니라, 다른 캐릭터와 명확히 구별되도록 얼굴과 신체의 비율을 기하학적 수치로 고정합니다.</p>
+      <p>구체적 예시: "얼굴 가로세로 비율 ≈ 1:1.3", "미간의 넓이는 눈 1개 너비의 1.2배", "위로 살짝 올라간 눈꼬리(약 10도)", "코 길이는 눈썹에서 턱까지 높이의 1/3" 등과 같이 명확한 비율과 각도를 모델 시트의 앵커로 설정합니다.</p>
+
+      <p class="sec">3. 시각적 에셋 및 기술적 임베딩 앵커 (Visual &amp; Technical Anchors)</p>
+      <p>텍스트 묘사는 한계가 있으므로, 승인된 시각적 결과물 자체를 캐릭터의 고정된 데이터로 활용합니다.</p>
+      <p>구체적 예시: 정면, 45도 반측면(3/4 뷰), 측면 등을 담은 다양한 각도의 레퍼런스 이미지 세트를 기본 앵커로 삼습니다. AI 파이프라인에서는 이를 바탕으로 해당 캐릭터 전용으로 미세 조정된 LoRA 토큰이나 IP-Adapter/InstantID의 얼굴 임베딩을 만들어 고유한 시각적 앵커로 적용합니다.</p>
+
+      <p class="sec">4. 서사 및 세계관 필수 시각 요소 (Narrative Markers)</p>
+      <p>스토리 전개나 세계관 규칙상 캐릭터의 정체성에 치명적인 영향을 주는 흔적, 아이코닉한 의상 및 팔레트를 의미합니다.</p>
+      <p>구체적 예시: "항상 끼고 있는 배우자의 반지", "시즌 2에서 잃어버린 오른쪽 팔", "왼쪽 눈썹을 가로지르는 흉터", 캐릭터의 고유한 "기본 피부톤과 머리카락 색상 팔레트", 특정 실루엣을 규정하는 "탐정의 트렌치코트" 등이 앵커로 작용합니다.</p>
+      <p>이러한 정체성 앵커들은 한 번 승인되면 임의로 변경할 수 없는 '핵심 DNA'로 취급되며, 새로운 대본이나 프롬프트가 주어지더라도 캐릭터의 기본 외형을 흔들리지 않게 잡아주는 역할을 합니다.</p>
+    </div>
+  </div>
+
+  <!-- Q1-2 -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-2</div>
+    <div class="qa-question">주요 캐릭터의 고유한 '아이덴티티 DNA'에는 어떤 항목들이 포함돼?</div>
+    <div class="qa-answer">
+      <p>주요 캐릭터의 고유한 <strong>'아이덴티티 DNA(또는 정체성 앵커)'</strong>는 작품을 총괄하는 쇼러너의 승인 없이는 절대 변하지 않는 캐릭터의 핵심 설정으로, 대본의 묘사가 부족하더라도 우선적으로 적용되어야 하는 가장 기본적인 기준점입니다.</p>
+      <p>이러한 아이덴티티 DNA를 구성하는 필수 항목에는 다음 요소들이 포함됩니다.</p>
+
+      <p><strong>이름, 역할 및 핵심 성격:</strong> 캐릭터의 서사적 위치와 본질적인 성격입니다.</p>
+      <p><strong>얼굴 구조와 주요 특징:</strong> 얼굴의 뼈대, 신체 비율, 눈의 모양 등 구조적 생김새입니다.</p>
+      <p><strong>기본 실루엣과 체형:</strong> 전체적인 체형의 형태뿐만 아니라, 다른 주요 캐릭터들과 함께 섰을 때의 상대적인 키 비례가 포함됩니다.</p>
+      <p><strong>기본 팔레트:</strong> 피부톤, 고유한 머리카락 색상, 그리고 캐릭터를 대표하는 주된 의상 색상군입니다.</p>
+      <p><strong>특징적인 표식과 핵심 소품:</strong> 흉터, 점, 안경, 특이한 헤어라인, 또는 플롯 및 캐릭터 인지도에 결정적인 역할을 하는 상징적인 의상이나 소품입니다.</p>
+      <p><strong>연령대 및 인종적 외양(Ethnic read):</strong> 시각적 연속성을 유지하기 위한 기본 연령대와 외모의 인종적 특징입니다.</p>
+
+      <p>프로덕션 단계에서 이러한 아이덴티티 DNA는 캐릭터 바이블 내에서 가장 강력하게 고정된 첫 번째 레이어(Layer 1) 역할을 수행합니다. 이를 통해 에피소드가 진행되면서 헤어 스타일링, 겉옷, 장신구 등 유연한 치장 요소(Layer 2)가 바뀌더라도 관객이나 작업자가 캐릭터를 항상 동일 인물로 인식할 수 있게 보장해 줍니다.</p>
+    </div>
+  </div>
+
+  <!-- Q1-3 -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-3</div>
+    <div class="qa-question">캐릭터별 고유한 '프롬프트 앵커'를 만드는 구체적인 가이드가 있을까?</div>
+    <div class="qa-answer">
+      <p>생성형 AI 파이프라인에서 캐릭터의 외모가 변형되는 '얼굴 표류(Facial drift)' 현상을 막고 일관성을 유지하기 위해 캐릭터별 고유한 <strong>'프롬프트 앵커(Prompt Anchor)'</strong>를 만드는 구체적인 가이드는 다음과 같습니다.</p>
+      <p>프롬프트 앵커는 매 샷마다 얼굴을 새로 설명하는 대신, '캐릭터 DNA'로 취급되는 고정된 텍스트와 에셋을 조립하여 구조화하는 것이 핵심입니다.</p>
+
+      <p class="sec">1. 텍스트 앵커(정체성 절, Identity Clause) 작성 및 고정</p>
+      <p>프롬프트 앵커의 뼈대가 되는 짧고 명확한 정체성 설명 텍스트를 작성합니다.</p>
+      <p>구성 요소: 이름, 연령대, 가장 특징적인 시각적 단서(머리 모양, 눈 색깔/모양, 얼굴의 핵심 특징 1~2개), 대표 의상으로 구성합니다.</p>
+      <p>작성 예시: "에밀리 카터, 28세 여성, 짧고 짙은 갈색 머리, 녹색 눈, 옅은 주근깨, 날렵한 턱선, 빨간색 가죽 재킷".</p>
+      <p>절대 규칙(토씨 하나 바꾸지 않기): 이 문구는 장면이 바뀌어도 매번 정확히 동일한 단어(verbatim)로 재사용해야 합니다. 아이덴티티 가이드들은 이 문구를 조금씩 다르게 의역(paraphrase)할수록 AI 모델이 새로운 기본 얼굴로 미끄러질 가능성이 높아진다고 경고합니다.</p>
+
+      <p class="sec">2. 네거티브 앵커(제약 조건) 결합</p>
+      <p>장면 묘사(예: "비 오는 밤")나 스타일 프롬프트가 캐릭터의 고유 외모를 오염시키는 현상(Content leakage)을 막기 위해 네거티브 제약 조건을 앵커에 포함합니다.</p>
+      <p>예시: "수염 없음, 안경 안 씀, 다른 머리 색깔 아님, 유니폼 변경 불가" 등을 캐릭터 블록에 영구적으로 붙여둡니다.</p>
+
+      <p class="sec">3. 시각적·기술적 앵커 에셋 확보 및 연동</p>
+      <p>텍스트만으로는 정체성을 완벽히 통제할 수 없으므로, 텍스트 앵커와 함께 작동할 시각적 레퍼런스를 에셋화해야 합니다.</p>
+      <p>레퍼런스 시트: 정면, 45도 반측면(3/4 뷰), 측면 등 5~10장의 깨끗한 다각도 초상화를 준비합니다.</p>
+      <p>기술적 바인딩: 이를 InstantID, IP-Adapter-Face 같은 레퍼런스 조건화 모듈이나 개별 캐릭터용으로 파인튜닝된 LoRA에 연결하여, 포즈나 배경이 바뀌어도 골격과 헤어라인이 유지되도록 시각적 앵커로 삼습니다.</p>
+
+      <p class="sec">4. 프롬프트 아키텍처: 캐릭터 블록과 씬 블록의 분리</p>
+      <p>프롬프트 앵커를 실제 생성 단계에 적용할 때는, 캐릭터의 외모 묘사와 장면의 상황 묘사를 하나의 문단으로 섞어 쓰지 말고 철저히 분리해야 합니다.</p>
+      <p>가장 안정적인 다중 캐릭터 프롬프트 템플릿 구조는 다음과 같습니다.</p>
+      <p>[스타일 및 조명] (예: "시네마틱 샷, 극적인 조명")<br>
+      [캐릭터 앵커 및 태그 + 위치] (예: "@amy는 왼쪽 전경에 위치. 에밀리 카터, 28세 여성, 짧고 짙은 갈색 머리... @leo는 오른쪽 배경에 위치...")<br>
+      [행동 및 배경 묘사] (예: "@amy가 @leo를 놀란 표정으로 바라본다. 배경은 맑은 교실.")</p>
+      <p>이렇게 누구인지(ID)와 어디에 있는지(Layout)를 먼저 주고, 그 뒤에 행동(Action)을 주면 여러 명의 캐릭터가 섞이는 혼란을 크게 줄일 수 있습니다.</p>
+
+      <p class="sec">5. 파이프라인 자동화 (수동 입력 금지)</p>
+      <p>프로덕션 환경에서는 이 고정된 텍스트 앵커를 아티스트가 매번 손으로 타이핑하지 않도록 해야 합니다.</p>
+      <p>캐릭터의 앵커 텍스트, 네거티브 프롬프트, 시각적 에셋 ID를 JSON이나 DB 형태의 '캐릭터 DNA' 메타데이터로 저장해 둡니다.</p>
+      <p>장면을 생성할 때 파이프라인 시스템이 해당 캐릭터의 DNA 정보를 자동으로 불러와 프롬프트의 지정된 위치에 주입하도록 설계해야 외모 표류(Drift) 현상을 시스템적으로 방지할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q1-4 (첫 번째 등장) -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-4a</div>
+    <div class="qa-question">A등급 주연의 얼굴 구조를 데이터로 고정하는 구체적인 예시는? (버전 1)</div>
+    <div class="qa-answer">
+      <p>A등급 주연 캐릭터의 얼굴 구조를 데이터로 고정할 때는 '예쁘다', '귀엽다' 같은 주관적인 형용사를 완전히 배제하고, 구체적인 기하학적 수치와 비율(Biometrics)을 기반으로 한 구조화된 데이터를 사용해야 합니다. 이를 통해 애니메이터나 AI 생성 파이프라인이 정확히 동일한 골격을 재현할 수 있습니다.</p>
+      <p>실제 캐릭터 바이블이나 데이터베이스(DB, JSON 등)에 고정되는 구체적인 얼굴 구조 데이터 예시는 다음과 같습니다.</p>
+
+      <p class="sec">1. 핵심 구조별 데이터 스펙 (Biometric Specs)</p>
+      <p>전문적인 모델 시트에서는 얼굴의 각 영역을 상대적인 측정값과 각도로 정의합니다.</p>
+      <p><strong>얼굴형 및 두상 (Head &amp; Face):</strong> 얼굴의 가로세로 비율과 가장 넓은 지점을 명시합니다.<br>
+      데이터 예시: "가로세로 비율 ≈ 1(세로) : 1.3(가로)", "짧고 넓은 타원형", "광대뼈 지점이 가장 넓음"</p>
+      <p><strong>눈과 미간 (Eyes &amp; Spacing):</strong> 눈은 인지도를 결정하는 가장 중요한 요소입니다.<br>
+      데이터 예시: "큰 아몬드형 눈", "미간 넓이 = 눈 1개 너비의 1.2배(미간이 약간 멂)", "눈꼬리가 위로 약 10도 기울어짐", "윗눈꺼풀이 홍채 상단의 1/4을 덮음"</p>
+      <p><strong>눈썹 (Brows):</strong> 두께와 눈과의 간격을 정의합니다.<br>
+      데이터 예시: "중간 두께의 일자형", "바깥쪽 1/3 지점에 미세한 아치", "눈꺼풀에서 안구 높이의 1/4만큼 높게 위치함"</p>
+      <p><strong>코 (Nose):</strong> 코의 길이와 돌출 정도를 얼굴 전체 비례에 맞춰 설정합니다.<br>
+      데이터 예시: "중간~긴 길이 (눈썹에서 턱까지 높이의 1/3)", "콧방울 너비 ≈ 양쪽 눈 안쪽 꼬리 간격과 동일", "직선형의 높은 콧등", "정면에서 콧구멍이 거의 보이지 않음"</p>
+      <p><strong>입과 입술 (Mouth &amp; Lips):</strong> 입의 너비와 입술 두께의 위아래 비율을 기록합니다.<br>
+      데이터 예시: "중간 너비 (입꼬리가 동공 위치와 수직으로 일치)", "항상 미세하게 올라간 입꼬리", "윗입술이 얇고 아랫입술이 윗입술의 1.5배 두꺼움"</p>
+      <p><strong>턱과 광대 (Jaw &amp; Chin):</strong> 얼굴의 프레임을 결정하는 하관의 형태입니다.<br>
+      데이터 예시: "강한 사각턱", "턱 너비 ≈ 광대뼈 너비", "측면에서 턱끝이 아랫입술보다 살짝 튀어나옴"</p>
+
+      <p class="sec">2. 파이프라인에 적용되는 데이터 블록 예시 (JSON / 텍스트)</p>
+      <p>위의 요소들은 캐릭터 바이블의 텍스트 박스에 그대로 삽입되거나, AI/렌더링 파이프라인에서 읽어들일 수 있는 메타데이터(Character DNA) 객체로 저장됩니다.</p>
+<pre>{
+  "character_id": "char_lead_A",
+  "identity_anchor": "짧고 짙은 갈색 머리와 날렵한 턱선을 가진 28세 여성",
+  "facial_metrics": {
+    "face_aspect_ratio": "1:1.3",
+    "widest_point": "cheekbones",
+    "eye_spacing_ratio": "1.2",
+    "eye_tilt_degrees": 10,
+    "nose_length_ratio": "0.33",
+    "lip_ratio_upper_to_lower": "1:1.5",
+    "jaw_shape": "square"
+  }
+}</pre>
+      <p>이렇게 얼굴 구조를 데이터로 고정했을 때의 이점:</p>
+      <p>객관적 비교 가능: 모든 주요 캐릭터가 이와 동일한 구조적 슬롯(가로세로 비율, 코 길이 등)을 가지게 되므로, <strong>'특성 중복 매트릭스'</strong>에 넣어 캐릭터 간 유사도를 수학적으로 계산하고 클론 디자인(동일 안면 증후군)을 방지할 수 있습니다.</p>
+      <p>일관된 생성 제어: AI 파이프라인이나 여러 외주 아티스트가 작업할 때, 묘사가 모호해지거나 얼굴이 평균으로 수렴하는 표류(Drift) 현상을 막는 가장 강력한 기준(Source of Truth)이 됩니다.</p>
+    </div>
+  </div>
+
+  <!-- Q1-4b (두 번째 등장) -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-4b</div>
+    <div class="qa-question">A등급 주연의 얼굴 구조를 데이터로 고정하는 구체적인 예시는? (버전 2)</div>
+    <div class="qa-answer">
+      <p>A등급 주연 캐릭터의 얼굴 구조를 데이터로 고정할 때는 '예쁘다'나 '귀엽다' 같은 주관적이고 일반적인 형용사를 완전히 배제해야 합니다. 대신 구체적인 기하학적 형태, 거리, 각도, 그리고 상대적인 비례(Biometrics)를 명시하여 구조화된 데이터로 만들어야 합니다. 특히 애니메이션 캐릭터 얼굴에서 구별력이 가장 높은 세 가지 특징인 얼굴의 가로세로 비율, 코의 길이, 입꼬리에서 얼굴 가장자리까지의 거리를 핵심적으로 추적하는 것이 좋습니다.</p>
+      <p>구체적인 항목별 데이터 스펙 설정 예시는 다음과 같습니다.</p>
+
+      <p class="sec">1. 핵심 구조별 데이터 스펙 (Biometric Specs)</p>
+      <p><strong>얼굴형 및 두상 (Head &amp; Face):</strong> 전체적인 형태와 가로세로 비율, 그리고 얼굴에서 가장 넓은 지점을 명시합니다.<br>
+      데이터 예시: "가로세로 비율 ≈ 1(세로) : 1.3(가로)", "얼굴 비율 1:1.6으로 눈에 띄게 김", "광대뼈 부근이 가장 넓고 둥근 턱으로 좁아짐"</p>
+      <p><strong>눈과 미간 (Eyes):</strong> 얼굴에서 인지도를 결정하는 매우 중요한 요소로 크기, 기울기, 간격을 상대적 수치로 적습니다.<br>
+      데이터 예시: "큰 아몬드형 눈(하관 높이의 1/4 크기)", "미간 넓이 = 눈 1.2개 너비로 약간 멂", "위로 약 10도 기울어짐", "윗눈꺼풀이 홍채 상단의 1/4을 덮음"</p>
+      <p><strong>눈썹 (Brows):</strong> 눈썹의 두께와 눈과의 상대적 거리를 정의합니다.<br>
+      데이터 예시: "바깥쪽 1/3 지점에 미세한 아치가 있는 중간 두께의 눈썹", "눈꺼풀 위로 안구 높이의 1/4 지점에 낮게 위치함"</p>
+      <p><strong>코 (Nose):</strong> 코의 상대적 길이와 콧방울의 너비를 다른 이목구비와 비교하여 설정합니다.<br>
+      데이터 예시: "중간 길이(눈썹에서 턱까지 얼굴 높이의 1/3)", "콧방울 너비 ≈ 양쪽 눈 안쪽 꼬리 간격과 동일", "정면에서 콧구멍이 거의 보이지 않는 직사각형 코"</p>
+      <p><strong>입과 입술 (Mouth &amp; Lips):</strong> 입의 전체 너비와 윗입술·아랫입술의 두께 비율을 기록합니다.<br>
+      데이터 예시: "넓은 입(입꼬리가 동공 위치와 수직으로 일치)", "항상 미세하게 올라간 입꼬리", "윗입술이 얇고 아랫입술이 1.5배 더 두꺼움"</p>
+      <p><strong>턱과 광대 (Jaw &amp; Chin):</strong> 얼굴의 프레임을 결정하는 하관의 형태와 돌출 정도입니다.<br>
+      데이터 예시: "강한 사각턱(턱 너비 ≈ 광대뼈 너비)", "측면 프로필에서 턱끝이 아랫입술보다 살짝 튀어나옴"</p>
+
+      <p class="sec">2. 캐릭터 바이블 및 파이프라인 적용 예시</p>
+      <p>실제 전문적인 모델 시트에서는 이러한 수치들을 턴어라운드 뷰 위에 2~6단어의 짧은 콜아웃(Callout) 라벨이나 "코 길이 = 얼굴 높이의 0.3" 같은 측정 메모 형태로 덧붙입니다.</p>
+      <p>이를 AI 파이프라인이나 데이터베이스에 연동하기 위해 JSON과 같은 메타데이터 블록으로 구조화하면 다음과 같은 형태가 됩니다.</p>
+<pre>{
+  "character_id": "char_lead_A",
+  "facial_metrics": {
+    "face_aspect_ratio": "1:1.3",
+    "widest_point": "cheekbones",
+    "eye_spacing_ratio": "1.2",
+    "eye_tilt_degrees": 10,
+    "nose_length_ratio": "0.33",
+    "lip_ratio_upper_to_lower": "1:1.5",
+    "jaw_shape": "square"
+  }
+}</pre>
+      <p>이렇게 모든 캐릭터의 얼굴 구조를 동일한 규격의 기하학적 데이터 슬롯으로 강제하면, 시스템 상에서 캐릭터 간의 특성을 직접 비교할 수 있어 복제 인간처럼 디자인이 양산되는 현상(동일 안면 증후군)을 방지하고 일관성을 엄격하게 유지할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q1-5 -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-5</div>
+    <div class="qa-question">주연급(A등급) 캐릭터 시트의 표준 구성 요소를 자세히 알려줘</div>
+    <div class="qa-answer">
+      <p>주연급(A등급) 캐릭터는 스토리를 이끌어가는 핵심 인물로, 어떤 에피소드나 샷에서도 정체성이 흔들리지 않도록 <strong>가장 포괄적이고 엄격한 통제 시스템(Control system)</strong>으로서의 캐릭터 시트가 필요합니다. 대본의 묘사가 모호하더라도 아트 디렉션 단계에서 명확한 외형을 결정하고 완벽하게 고정(Lock)해야 하는 것이 원칙입니다.</p>
+      <p>A등급 캐릭터 시트를 구성하는 표준 필수 요소는 다음과 같습니다.</p>
+
+      <p class="sec">1. 아이덴티티 DNA 및 기본 텍스트 프로필</p>
+      <p>캐릭터의 이름, 서사적 역할, 성격을 나타내는 핵심적인 한 줄 요약 등 본질적인 정체성을 명시합니다.</p>
+
+      <p class="sec">2. 다각도 전신 턴어라운드 (Turnarounds)</p>
+      <p>정면, 45도 반측면(3/4 뷰), 측면, 후면 등 최소 3~5가지 각도의 전신 뷰를 포함합니다.</p>
+      <p>단순한 그림이 아니라 눈, 코의 밑단, 입, 턱, 두개골 상단 등을 가로지르는 <strong>수평 가이드라인과 구조선(Construction lines)</strong>을 그려넣어, 근본적인 골격 형태가 어떻게 이루어져 있는지 작업자들이 명확히 알 수 있게 해야 합니다.</p>
+
+      <p class="sec">3. 얼굴 클로즈업 및 표정 세트 (Facial Close-ups &amp; Expressions)</p>
+      <p>캐릭터의 평상시 기질을 보여주는 <strong>기본 휴식 표정(Neutral/Rest expression)</strong>과 성격에 맞는 2~4가지의 핵심 감정 표정을 포함합니다.</p>
+      <p>눈과 입의 세부 구조를 보여주는 차트를 따로 구성하며, "미간 넓이 = 눈 1.1배"와 같은 구체적인 측정치 메모와 2~6단어 길이의 짧은 콜아웃(Callout) 라벨을 뷰 주변에 덧붙여 특징을 강조합니다.</p>
+
+      <p class="sec">4. 스케일 및 신체 비율 차트 (Scale and Proportion Charts)</p>
+      <p>다른 주연 캐릭터들과 나란히 세운 라인업 차트 형태로, 명확한 키 기준선과 등신대(Head counts) 눈금을 표시합니다.</p>
+      <p>단순한 세로 키 차이뿐만 아니라 "A의 머리는 B보다 1.3배 넓다"와 같은 상대적인 가로 폭 비례 메모를 포함하여, 작업이 진행될수록 캐릭터들의 체형이 평균값으로 비슷해지는 현상을 막습니다.</p>
+
+      <p class="sec">5. 고유한 신체 언어와 기본 자세 (Body Language)</p>
+      <p>관객은 미세한 표정보다 자세를 먼저 읽어냅니다. 몸을 앞으로 기울이거나, 팔을 꼬거나, 비대칭 S자 곡선으로 서 있는 등 캐릭터의 성격을 단번에 보여주는 <strong>기본 자세(Posture)</strong>를 시트의 기준으로 삼아야 합니다.</p>
+
+      <p class="sec">6. 색상 및 재질 키 (Color and Material Keys)</p>
+      <p>피부, 머리카락, 눈동자의 전체 팔레트를 제공합니다.</p>
+      <p>컬러리스트나 페인터들이 캐릭터를 획일화하지 않도록 "거친 머릿결 vs 비단 같은 머릿결", "무거운 직물 vs 가벼운 직물" 등 <strong>재질에 대한 텍스처 노트(Texture notes)</strong>를 반드시 포함해야 합니다.</p>
+
+      <p class="sec">7. '해야 할 것과 하지 말아야 할 것' 가이드 (Do / Don't Row)</p>
+      <p>"절대 턱을 평평하게 그리지 말 것", "측면에서 코는 항상 입술보다 튀어나와야 함"과 같이 외모가 무너지는 것을 막기 위한 구체적인 시각적 금지 및 필수 규칙을 최소 한 줄 이상 명시하여 오류를 사전에 차단합니다.</p>
+
+      <p class="sec">8. 연령 변화 및 의상 변형 시트 (Age-progression or Variant Sheets)</p>
+      <p>캐릭터가 여러 연령대나 다양한 주요 의상으로 등장할 경우, 동일한 핵심 머리 구조(Core head construction)를 철저히 유지한 채 변형된 모습을 보여주는 추가 시트를 구성합니다.</p>
+    </div>
+  </div>
+
+  <!-- Q1-6 -->
+  <div class="qa-card">
+    <div class="qa-id">Q1-6</div>
+    <div class="qa-question">B등급 시트의 필수 항목은 뭐야?</div>
+    <div class="qa-answer">
+      <p>B등급(Supporting) 캐릭터는 주연(A등급)은 아니지만 에피소드에 반복적으로 등장하는 중요한 조연을 의미합니다. 따라서 에피소드 전반에 걸쳐 시각적 일관성을 유지하기에 충분한 수준의 정보만을 압축하여 시트에 포함합니다.</p>
+      <p>B등급 시트에 포함되는 필수 항목은 다음과 같습니다.</p>
+      <p><strong>정면 및 45도 반측면(3/4 뷰):</strong> 캐릭터의 전체적인 실루엣과 형태를 보여주는 기본 각도. (A등급이 3~5개의 다각도 뷰를 요구하는 것과 비교해 간소화됨)</p>
+      <p><strong>간단한 색상 팔레트 (Simple palette):</strong> 피부, 머리카락, 주요 의상 등에 사용되는 필수 색상 그룹.</p>
+      <p><strong>2~3가지의 핵심 표정:</strong> 캐릭터의 성격을 가장 잘 보여주는 대표적인 감정 표현.</p>
+      <p><strong>키 비교표 (Height chart):</strong> 다른 주요 캐릭터들과 나란히 섰을 때의 상대적인 신장과 스케일.</p>
+      <p>만약 대본에 캐릭터의 외모 묘사가 거의 없다면, B등급 캐릭터 시트는 A등급과 마찬가지로 <strong>최소 기능 캐릭터 시트(MVCS, Minimum Viable Character Sheet)</strong>의 기준을 따르게 됩니다. 이 경우 위의 시각적 요소 외에 다음 항목들이 추가로 텍스트로 명시됩니다.</p>
+      <p><strong>정체성 블록:</strong> 이름, 스토리 내 역할(예: "코믹한 이웃"), 한 줄로 요약된 성격.</p>
+      <p><strong>실루엣 및 비율:</strong> 대략적인 등신대 비율(예: 6.5 등신대).</p>
+      <p><strong>핵심 디자인 노트:</strong> "항상 머리를 묶고 있음"과 같이 절대 변해서는 안 되는 1~3개의 고정 규칙.</p>
+      <p>이처럼 B등급 시트는 작업의 효율성을 위해 불필요한 디테일은 덜어내면서도, 애니메이터나 AI 파이프라인이 캐릭터를 혼동하지 않고 똑같이 재현해 낼 수 있는 최소한의 필수 뼈대만 단단하게 고정하는 것이 핵심입니다.</p>
+    </div>
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════
+     GROUP 2: 캐릭터 형태 디자인 원칙
+     ════════════════════════════════════════ -->
+<section class="group" id="g2">
+  <div class="group-header">
+    <span class="group-number">02</span>
+    <div class="group-bar" style="background:var(--group2)"></div>
+    <h2 class="group-title">캐릭터 형태 디자인 원칙</h2>
+  </div>
+
+  <!-- Q2-1 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-1</div>
+    <div class="qa-question">캐릭터별 고유 도형(Shape Language) 할당 사례가 궁금해</div>
+    <div class="qa-answer">
+      <p>캐릭터 디자인에서 고유 도형(형태 언어, Shape Language)을 할당하는 것은 캐릭터의 성격과 역할을 관객이 단번에 인식할 수 있게 만드는 강력한 기법입니다. 업계에서는 주연 캐릭터들을 시각적으로 명확히 구분하기 위해 원, 정사각형, 삼각형 등의 기본 도형 중 하나를 캐릭터의 주된 형태로 결정하고 이를 디자인의 기준으로 삼습니다.</p>
+      <p>구체적인 적용 사례와 원칙은 다음과 같습니다.</p>
+
+      <p class="sec">1. 성격 및 역할에 따른 도형 할당 사례</p>
+      <p>대본에 외모 묘사가 없을 때는 캐릭터의 서사적 역할과 작품의 전반적인 시각적 언어에 맞춰 형태를 추론합니다.</p>
+      <p><strong>둥근 형태 (원):</strong> 주로 유머러스하거나 친근한 캐릭터(코믹 릴리프 등)를 디자인할 때 원형을 베이스로 삼습니다.</p>
+      <p><strong>각진 형태 (정사각형/직사각형 등):</strong> 진지하고 엄격하거나 고집스러운 성격의 캐릭터는 사각형과 같이 각진 형태로 디자인하여 그 성격을 시각적으로 전달합니다.</p>
+
+      <p class="sec">2. 고유 도형이 통제하는 디자인 영역</p>
+      <p>선택된 기본 도형은 단순히 캐릭터의 의상이나 장신구에 무늬로 들어가는 것이 아닙니다. 캐릭터의 신체를 구성하는 본질적인 덩어리 자체를 통제해야 합니다.</p>
+      <p><strong>두상과 턱의 형태:</strong> 완벽하게 둥근 형태의 머리통인지, 사각형처럼 턱이 넓고 각졌는지, 삼각형처럼 위아래가 뾰족한지 결정합니다.</p>
+      <p><strong>머리카락의 덩어리 (Hair mass):</strong> 세세한 머리카락 가닥이 아니라, 머리카락이 이루는 전체적인 볼륨과 외곽선의 형태가 할당된 도형을 따르도록 합니다.</p>
+      <p><strong>신체 비율과 실루엣:</strong> 키가 크고 좁은 체형(직사각형)인지, 짧고 넓은 체형(정사각형/원)인지 등 몸의 전체적인 질량감과 자세를 해당 도형에 맞춰 디자인합니다.</p>
+      <p>이처럼 대본에 명시적인 외모 묘사가 없더라도, 캐릭터의 역할에 맞춰 '진지한 인물은 각지게, 코믹한 인물은 둥글게' 형태 언어를 부여하면 텍스트의 공백을 매우 훌륭하게 채울 수 있습니다. 이렇게 완성된 실루엣과 도형 규칙은 캐릭터 바이블에 기록되어, 이후 다른 작업자들이 묘사하더라도 일관된 정체성을 유지할 수 있게 돕습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-2 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-2</div>
+    <div class="qa-question">체형 대비를 극대화할 때 참고할 등신대 설정 가이드는?</div>
+    <div class="qa-answer">
+      <p>체형 대비를 극대화하기 위해 캐릭터의 등신대(Head counts)와 신체 비율을 설정할 때는 단순히 키 차이를 두는 것을 넘어, 수치화된 비례와 실루엣의 극단적 차이를 만들어야 합니다. 참고할 수 있는 구체적인 설정 가이드는 다음과 같습니다.</p>
+
+      <p class="sec">1. 연령과 스타일에 따른 등신대(Height in heads)의 차별화</p>
+      <p>캐릭터의 전체 키를 머리 크기 기준으로 몇 등신인지 명확히 분할하여 설정합니다.</p>
+      <p>보통 어린이는 5~6등신, 성인은 7~8등신으로 설정하며, 애니메이션과 같은 양식화된 작업에서는 이 등신대 차이를 더욱 과장하여 캐릭터 간의 스케일 대비를 높이는 것이 좋습니다.</p>
+
+      <p class="sec">2. 머리 크기를 기준으로 한 가로 폭 비례(Width Proportions) 규정</p>
+      <p>세로(키)뿐만 아니라 가로 너비도 등신대 수치로 제어해야 합니다.</p>
+      <p>"어깨 폭은 머리 너비의 1.5배"와 같이 신체 가로 폭의 기준을 마련합니다.</p>
+      <p>다른 캐릭터와 비교할 때 "A의 머리는 B의 머리보다 1.3배 넓다"와 같은 구체적인 메모를 추가하면, 작업이 진행될수록 캐릭터들의 체형이 중간값으로 비슷하게 수렴해버리는 현상을 방지할 수 있습니다.</p>
+
+      <p class="sec">3. 상·하체 분할 비율(Leg-to-torso ratio) 다르게 하기</p>
+      <p>동일한 등신대나 키를 가진 캐릭터라도 신체 내부의 분할 비율을 다르게 설정하여 고유한 체형을 만듭니다.</p>
+      <p>"다리 길이가 전체 키의 55%를 차지함"과 같이 다리와 몸통의 비율을 캐릭터마다 다르게 부여하여 구조적 다양성을 확보합니다.</p>
+
+      <p class="sec">4. 실루엣과 자세의 극단적 대비 (Contrast) 푸시</p>
+      <p>나란히 섰을 때 실루엣이 서로 비슷하게 운율(rhyme)을 이루지 않도록 극단적인 대비를 주어야 합니다.</p>
+      <p>'짧고 넓은 체형 vs 키가 크고 좁은 체형', '꼿꼿한 자세 vs 구부정하거나 비대칭인 자세', '뻣뻣한 형태 vs 유연한 형태' 등으로 체형과 질량의 대비를 강하게 밀어붙입니다.</p>
+      <p>신발은 캐릭터의 키와 서 있는 자세에 직접적인 영향을 주므로, 기본 실루엣과 체형 비율을 설정할 때 신발까지 포함하여 기준을 잡는 것이 좋습니다.</p>
+
+      <p class="sec">5. 라인업 차트에 등신대 기준선 명시</p>
+      <p>위의 설정들을 스케일 및 비율 차트(Scale and proportion charts)에 시각적으로 고정합니다.</p>
+      <p>주요 캐릭터들을 나란히 세운 뒤, 배경에 명확한 키 기준선과 머리 크기 비례(등신대 눈금)를 표시해 두어 모든 작업자가 정확한 스케일 대비를 지키며 작업할 수 있게 합니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-3 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-3</div>
+    <div class="qa-question">대본에 묘사가 없는 캐릭터의 성격에서 외모 특징을 유추하는 팁</div>
+    <div class="qa-answer">
+      <p>대본에 캐릭터의 외모 묘사가 없을 때는 캐릭터의 성격(예: 조급함, 차분함, 엄격함)과 서사적 역할(예: 적대적인 상사, 조력자)을 기반으로 시각적 특징을 유추하여 디자인해야 합니다. 이때 유추한 특징들은 대본의 '팩트'가 아닌 '디자인 의도(Design intent)'로 명확히 분리하여 라벨링해야 합니다. 성격에서 외모를 유추하는 구체적인 팁은 다음과 같습니다.</p>
+
+      <p class="sec">1. 성격에 따른 기본 형태 언어(Shape Language) 부여</p>
+      <p>캐릭터의 기질과 역할에 맞춰 원, 정사각형, 삼각형 등의 기본 도형을 할당하고, 이를 두상, 머리카락의 볼륨, 신체 비율 전체를 제어하는 기준으로 삼습니다. 예를 들어, 진지하고 무뚝뚝한 캐릭터는 각진 형태로 디자인하고, 유머러스하거나 친근한 캐릭터는 둥근 형태를 베이스로 삼으면 형태만으로도 관객에게 성격을 직관적으로 전달할 수 있습니다.</p>
+
+      <p class="sec">2. 평소 기질을 반영한 '기본 표정(Rest Expression)' 설정</p>
+      <p>캐릭터가 아무것도 하지 않을 때 짓고 있는 습관적인 '기본 휴식 표정'(예: 항상 걱정하는 표정, 씩 웃는 표정, 무표정, 사람을 반기는 표정 등)을 설정하여 모델 시트에 고정합니다. 또한 성격에 따라 안면 근육의 사용 방식도 다르게 설정할 수 있습니다. 감정을 숨기지 않는 인물은 눈썹을 크게 움직이고 입을 넓게 쓰도록 과장하고, 내향적이고 절제된 인물은 안면 근육을 아주 작게 쓰도록 묘사하여 정체성을 강화합니다.</p>
+
+      <p class="sec">3. 성격을 드러내는 고유한 신체 언어(Body Language)와 자세</p>
+      <p>관객은 미세한 표정 변화보다 몸의 자세를 훨씬 먼저 읽어냅니다. 캐릭터의 성격에 맞춰 고유한 기본 스탠스를 부여하세요. 적극적이거나 위협적인 인물은 몸을 앞으로 기울인 자세를, 방어적이거나 폐쇄적인 인물은 팔을 짱짱하게 꼬고 있는 자세를, 여유롭거나 불량한 인물은 비대칭적인 S자 곡선으로 짝다리를 짚는 자세를 모델 시트의 기본으로 삼습니다. 다른 캐릭터들과 나란히 섰을 때 '뻣뻣한 형태 vs 유연한 형태', '꼿꼿한 자세 vs 구부정한 자세' 등의 대비가 명확하게 드러나게 밀어붙여야 합니다.</p>
+
+      <p class="sec">4. 기질을 나타내는 색상 팔레트 제안</p>
+      <p>캐릭터의 내면을 시각화하기 위해 색상을 적극적으로 활용합니다. 예를 들어, 내성적이고 차분한 성격을 반영하기 위해 '차가운 파란색 계열(Cool blues)'의 팔레트를 디자인 의도로서 제안할 수 있습니다.</p>
+
+      <p class="sec">5. 아키타입(Archetype)의 활용과 고정관념 주의</p>
+      <p>시각적 단서가 없을 때 '엄격한 선생님'과 같은 역할에 따른 시각적 지름길(아키타입)을 활용하는 것은 효율적인 방법입니다. 단, 이것이 뻔한 고정관념(Stereotype)에 빠지지 않도록 주의해야 하며, 왜 이런 디자인을 선택했는지 이 디자인이 캐릭터의 서사적 역할을 어떻게 뒷받침하는지 바이블에 그 이유를 명시해 두는 것이 좋습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-4 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-4</div>
+    <div class="qa-question">동일 안면 증후군 방지를 위한 특성 중복 매트릭스 예시가 있어?</div>
+    <div class="qa-answer">
+      <p>'동일 안면 증후군(Same-face syndrome)'을 방지하기 위해 캐릭터들의 이목구비 배치와 골격 구조를 정규화된 슬롯으로 벡터화하여 비교하는 <strong>특성 중복 매트릭스(Feature Overlap Matrix)</strong>를 구축할 수 있습니다. 머리 모양이나 눈동자 색깔 같은 단순한 표면적 변화에만 의존하지 않고, 뼈대 구조를 의도적으로 다르게 배치하기 위해 작은 매트릭스를 구성하는 것이 핵심입니다.</p>
+      <p>구체적인 매트릭스 구성과 작동 방식은 다음과 같습니다.</p>
+
+      <p class="sec">1. 매트릭스 데이터 슬롯 구성 및 가중치 부여</p>
+      <p>각 캐릭터를 얼굴형, 턱, 코, 눈 모양/간격, 눈썹, 연령대, 피부 톤 등의 정규화된 데이터 슬롯 벡터로 표현합니다. 이때 색상보다는 근본적인 형태 언어(머리 실루엣, 턱, 코, 눈의 크기 및 간격)에 더 높은 가중치를 부여해야 복제 인간처럼 보이는 디자인을 효과적으로 깰 수 있습니다.</p>
+      <p><strong>최우선 식별 슬롯:</strong> 얼굴의 가로세로 비율, 코의 길이, 입꼬리에서 얼굴 가장자리까지의 거리 (애니메이션 캐릭터 얼굴에서 구별력이 가장 높은 3대 특성)</p>
+      <p><strong>골격 및 세부 비율 슬롯:</strong> 턱의 너비와 길이, 턱끝 모양, 광대뼈 높이, 눈썹 뼈 돌출 정도, 두개골의 가로세로 비율, 눈 크기 대비 코의 크기, 미간의 넓이, 입술 두께, 귀 크기와 위치 등</p>
+
+      <p class="sec">2. 쌍별 유사도 계산 및 특이성 점수 도출</p>
+      <p>캐릭터들의 이산적인(Discrete) 슬롯 데이터를 바탕으로 코사인 유사도(Cosine Similarity)나 자카드 유사도(Jaccard Index)를 활용하여 <strong>쌍별 유사도 매트릭스(S&#x1D62;&#x2C7C;)</strong>를 수치화하여 계산합니다.</p>
+      <p>동시에 각 캐릭터가 다른 어떤 캐릭터와도 최소한 얼마나 형태가 떨어져 있는지를 나타내는 '특이성(Distinctiveness)' 점수를 도출합니다.</p>
+
+      <p class="sec">3. 임계값(Threshold) 판별 및 강제 수정 규칙 적용</p>
+      <p>두 캐릭터 간의 유사도 점수가 사전에 설정한 특정 임계값(θ)을 초과하게 되면, 해당 페어는 뼈대 구조가 겹치는 '중복(Overlapping)' 상태로 판정됩니다.</p>
+      <p>중복 판정이 발생할 경우, 아트 및 디자인 단계에서 단순히 머리색이나 눈동자 색만 바꾸는 것은 허용되지 않습니다. 대신, 실루엣, 눈 모양, 코, 턱과 같이 시각적 중요도(Salience)가 높은 핵심 슬롯 중 최소 N개를 의도적으로 다른 형태로 수정하도록 시스템적으로 강제해야 합니다.</p>
+      <p>이러한 수치 기반 매트릭스를 파이프라인에 도입하면 주관적인 감에 의존하지 않고 캐릭터 간의 구조적 차별성을 객관적으로 모니터링하여 동일 안면 증후군을 기계적으로 방지할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-5 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-5</div>
+    <div class="qa-question">동일 안면 증후군을 피하기 위해 가중치를 높게 둬야 하는 얼굴 슬롯은?</div>
+    <div class="qa-answer">
+      <p>동일 안면 증후군(Same-face syndrome)을 피하기 위해 특성 중복 매트릭스에서 가중치를 높게 두어야 하는 얼굴 슬롯은 머리카락이나 눈동자 색깔 같은 단순한 표면적 변화가 아니라, <strong>'구조적인 형태 언어(Structural shape language)'와 '근본적인 뼈대(Bone structure)'</strong>입니다.</p>
+      <p>특히 애니메이션 캐릭터 얼굴 연구에 따르면, 얼굴을 구별하는 데 있어 가장 변별력이 높은 3가지 핵심 슬롯이 존재하며, 매트릭스 구성 시 이 슬롯들에 우선적으로 높은 가중치를 부여해야 합니다.</p>
+      <p>얼굴의 가로세로 비율 (Face aspect ratio)<br>
+      코의 길이 (Nose length)<br>
+      입꼬리에서 얼굴 가장자리까지의 거리 (Distance from mouth corner to face edge)</p>
+      <p>또한, 클론처럼 똑같이 생긴 디자인을 깨기 위해 매트릭스에서 추가로 무겁게 가중치를 두어야 하는 뼈대 및 이목구비 배치 슬롯들은 다음과 같습니다.</p>
+      <p>머리의 실루엣과 두개골 비율 (Head silhouette &amp; skull height/width ratio)<br>
+      턱의 너비와 길이, 턱끝 모양 (Jaw width and length, chin shape)<br>
+      광대뼈의 높이와 눈썹 뼈의 돌출 정도 (Cheekbone height, brow ridge)<br>
+      눈의 크기와 미간의 넓이 (Eye size and eye spacing)<br>
+      눈 크기 대비 코의 크기 및 콧대의 길이 (Eye size vs nose size, nose bridge length)</p>
+      <p>이처럼 시각적 중요도(Salience)가 높은 근본적인 구조 슬롯들에 가중치를 높게 설정하고 중복 여부를 모니터링해야만 동일 안면 증후군을 효과적으로 방지할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-6 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-6</div>
+    <div class="qa-question">동일 안면 증후군 방지를 위한 핵심 슬롯은?</div>
+    <div class="qa-answer">
+      <p>동일 안면 증후군을 방지하기 위해 캐릭터의 특성 중복 매트릭스(Feature Overlap Matrix)에서 가장 무겁게 가중치를 두어야 하는 핵심 슬롯은 단순한 색상(머리색, 피부 톤 등)이 아닌 <strong>근본적인 뼈대 구조와 형태 언어(Structural shape language)</strong>를 정의하는 기하학적 수치들입니다.</p>
+      <p>애니메이션 얼굴 연구에 따르면, 캐릭터 간의 구별력을 높이는 데 가장 결정적인 역할을 하는 3대 최우선 핵심 슬롯은 다음과 같습니다.</p>
+      <p>얼굴의 가로세로 비율 (Face aspect ratio)<br>
+      코의 길이 (Nose length)<br>
+      입꼬리에서 얼굴 가장자리까지의 거리 (Distance from mouth corner to face edge)</p>
+      <p>위의 3대 요소를 포함하여, 복제 인간처럼 보이는 클론 디자인을 깨기 위해 매트릭스에서 의도적으로 다르게 설정하고 높은 가중치를 부여해야 하는 주요 구조적 슬롯들은 다음과 같습니다.</p>
+      <p><strong>머리 실루엣 및 두개골 형태:</strong> 전체적인 두상의 실루엣과 두개골의 높이/너비 비율.</p>
+      <p><strong>턱과 하관:</strong> 턱의 너비와 길이, 턱끝 모양.</p>
+      <p><strong>눈의 크기와 간격:</strong> 눈의 전체적인 형태, 안구의 크기, 그리고 미간(눈 사이의 간격).</p>
+      <p><strong>코의 비율:</strong> 눈 크기 대비 코의 크기, 콧대의 길이.</p>
+      <p><strong>이목구비 골격:</strong> 광대뼈의 높이, 눈썹 뼈의 돌출 정도, 입술의 두께, 귀의 크기와 위치 등.</p>
+      <p>캐릭터들을 정규화된 슬롯 벡터로 표현하여 비교할 때, 머리카락 색깔과 같은 표면적 요소보다 머리의 실루엣, 턱, 코, 눈의 크기 및 간격을 나타내는 슬롯들에 더 높은 가중치를 부여해야만 동일 안면 증후군을 시스템적으로 완벽하게 차단할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-7 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-7</div>
+    <div class="qa-question">이목구비 중복을 방지하는 매트릭스 수치화 예시가 궁금해</div>
+    <div class="qa-answer">
+      <p>이목구비 중복(동일 안면 증후군)을 방지하기 위한 매트릭스 수치화는 캐릭터의 얼굴을 주관적인 묘사가 아닌 '정규화된 데이터 슬롯의 벡터'로 변환하여 수학적으로 비교하는 방식입니다.</p>
+      <p>단순한 색상 변화가 아닌 뼈대의 차별성을 시스템적으로 강제하기 위해 다음과 같이 수치화 및 계산 파이프라인을 구축할 수 있습니다.</p>
+
+      <p class="sec">1. 얼굴 구조의 벡터화 (데이터 슬롯 수치화)</p>
+      <p>캐릭터의 이목구비를 구체적인 기하학적 비율과 수치로 변환합니다. 특히 애니메이션 얼굴 연구에서 가장 구별력이 높은 것으로 나타난 3가지 핵심 요소(얼굴 가로세로 비율, 코 길이, 입꼬리에서 얼굴 가장자리까지의 거리)를 중심으로 슬롯을 구성합니다.</p>
+      <p>얼굴 가로세로 비율: 예) 1.3 (세로 1 대비 가로 너비)<br>
+      코의 상대적 길이: 예) 0.33 (눈썹에서 턱까지 얼굴 전체 높이의 1/3)<br>
+      미간 넓이: 예) 1.2 (눈 1개 너비 기준 1.2배)<br>
+      눈의 기울기: 예) +10 (위로 10도 기울어짐)<br>
+      상하 입술 두께 비율: 예) 1.5 (윗입술 대비 아랫입술 두께)</p>
+
+      <p class="sec">2. 구조적 특성에 높은 가중치 부여</p>
+      <p>단순한 머리카락 색상이나 피부 톤 같은 표면적인 슬롯보다, 머리 실루엣, 턱, 코, 눈 크기 및 간격을 정의하는 구조적 형태 언어(Structural shape language) 슬롯에 훨씬 무거운 가중치를 부여하여 매트릭스를 구성합니다.</p>
+
+      <p class="sec">3. 쌍별 유사도 매트릭스 및 특이성 점수 계산</p>
+      <p>수치화된 각 캐릭터의 벡터 데이터를 바탕으로 코사인 유사도(Cosine Similarity)나 이산형 슬롯에 대한 자카드 유사도(Jaccard Index)를 계산하여 쌍별 유사도 매트릭스를 만듭니다.</p>
+      <p>이를 통해 A와 B 캐릭터의 구조적 유사도 점수를 산출하고, 각 캐릭터가 전체 출연진 중 다른 누구와도 최소한 얼마나 형태가 떨어져 있는지를 보여주는 '특이성(Distinctiveness) 점수'를 도출합니다.</p>
+
+      <p class="sec">4. 임계값(Threshold) 판정 및 강제 수정 규칙 적용</p>
+      <p>계산된 두 캐릭터 간의 유사도 점수가 사전에 설정한 특정 임계값(θ)을 초과하게 되면, 해당 페어는 뼈대 구조가 겹치는 '중복(Overlapping)' 상태로 판정됩니다.</p>
+      <p>중복 판정이 발생할 경우, 디자인 단계에서 단순히 머리색을 바꾸거나 화장을 다르게 하는 얕은 수정은 허용되지 않습니다. 대신, 시스템은 실루엣, 눈 모양, 코, 턱 등 시각적 중요도(Salience)가 가장 높은 핵심 슬롯 중 최소 N개를 의도적으로 전혀 다른 형태로 수정하도록 강제합니다.</p>
+      <p>이러한 수치화된 매트릭스를 도입하면, 인간의 주관적인 눈대중에 의존하지 않고도 클론처럼 비슷한 얼굴 디자인이 양산되는 현상을 기계적으로 걸러낼 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q2-8 -->
+  <div class="qa-card">
+    <div class="qa-id">Q2-8</div>
+    <div class="qa-question">동일 안면 증후군 방지를 위한 슬롯 데이터 수치화 가이드 알려줘</div>
+    <div class="qa-answer">
+      <p>동일 안면 증후군(Same-face syndrome)을 방지하려면 '예쁘다', '귀엽다' 같은 주관적인 형용사를 배제하고, 캐릭터의 얼굴 구조와 뼈대를 구체적인 기하학적 비율과 수치로 정규화하는 과정이 필수적입니다. 머리색이나 눈동자 색 같은 표면적인 변화에 의존하지 않고 뼈대 자체의 차별성을 시스템적으로 강제하기 위한 슬롯 데이터 수치화 가이드는 다음과 같습니다.</p>
+
+      <p class="sec">1. 최우선 구조 슬롯 정의 및 상대적 수치화</p>
+      <p>단순한 형태적 묘사가 아닌 <strong>다른 이목구비와의 상대적인 비율(Relative measures)</strong>을 수치로 기입해야 합니다. 애니메이션 얼굴 연구에서 캐릭터를 구별하는 데 가장 변별력이 높은 것으로 나타난 3대 핵심 슬롯을 포함하여 수치화 기준을 잡습니다.</p>
+      <p>얼굴 가로세로 비율 (Face aspect ratio): 세로를 1로 두었을 때의 가로 너비 비율 (예: "1:1.3" 또는 "1:1.6")<br>
+      코의 상대적 길이 (Nose length): 눈썹에서 턱까지 얼굴 전체 높이 대비 코의 길이 (예: "0.33배")<br>
+      입꼬리에서 얼굴 가장자리까지의 거리: 하관의 너비와 입 크기를 결정하는 상대적 수치<br>
+      미간 및 눈 크기: 눈 1개 너비를 기준으로 한 미간 넓이(예: "1.2배"), 하관 높이 대비 눈의 크기(예: "1/4")<br>
+      상하 입술 두께 비율: 윗입술 대비 아랫입술의 두께 (예: "1.5배")</p>
+
+      <p class="sec">2. 슬롯 데이터의 벡터화 (Vectorization)</p>
+      <p>각 캐릭터를 위에서 정의한 정규화된 데이터 슬롯들의 벡터(Vector)로 변환합니다. 이때 뼈대의 구조적 형태 언어(얼굴 실루엣, 턱, 코, 눈 크기 및 간격)를 나타내는 슬롯에 색상과 같은 표면적 슬롯보다 훨씬 더 높은 가중치를 부여해야 합니다.</p>
+
+      <p class="sec">3. 특성 중복 매트릭스(Feature Overlap Matrix) 계산</p>
+      <p>수치화된 캐릭터들의 벡터 데이터를 바탕으로 수학적인 비교를 수행합니다.</p>
+      <p><strong>쌍별 유사도 계산:</strong> 코사인 유사도(Cosine Similarity)나 이산형 슬롯에 대한 자카드 유사도(Jaccard Index)를 활용하여 두 캐릭터 간의 구조적 형태가 얼마나 겹치는지를 0~1 사이의 점수로 계산합니다.</p>
+      <p><strong>특이성(Distinctiveness) 점수 도출:</strong> 각 캐릭터가 전체 출연진 중 다른 누구와 비교했을 때도 최소한 얼마나 형태가 떨어져 있는지(가장 비슷한 캐릭터와의 거리)를 측정하여 고유성을 점수화합니다.</p>
+
+      <p class="sec">4. 임계값(Threshold) 판별 및 강제 수정 규칙 적용</p>
+      <p>두 캐릭터 간의 유사도 점수가 사전에 설정한 특정 임계값(θ)을 초과하게 되면, 해당 페어는 뼈대 구조가 겹치는 '중복(Overlapping)' 상태로 판정됩니다.</p>
+      <p>중복 판정이 발생했을 때, 아트 단계에서 머리색, 화장, 옷차림만 다르게 바꾸는 얕은 수정은 시스템적으로 반려되어야 합니다. 대신 실루엣, 눈 모양과 간격, 코, 턱과 같이 시각적 중요도(Salience)가 높은 핵심 뼈대 슬롯 중 최소 N개를 의도적으로 전혀 다른 형태로 수정하도록 강제해야 합니다.</p>
+      <p>이렇게 얼굴 구조를 정규화된 수치 슬롯으로 만들고 매트릭스 연산을 거치게 하면, 작업자의 눈대중에 의존하지 않고도 캐릭터 캐스팅 전체의 시각적 다양성을 객관적으로 유지할 수 있습니다.</p>
+    </div>
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════
+     GROUP 3: 의상 변형 & 레이어드 디자인
+     ════════════════════════════════════════ -->
+<section class="group" id="g3">
+  <div class="group-header">
+    <span class="group-number">03</span>
+    <div class="group-bar" style="background:var(--group3)"></div>
+    <h2 class="group-title">의상 변형 &amp; 레이어드 디자인</h2>
+  </div>
+
+  <!-- Q3-1 -->
+  <div class="qa-card">
+    <div class="qa-id">Q3-1</div>
+    <div class="qa-question">정체성 DNA를 고정하고 의상 변형만 주는 '레이어드 디자인' 방식이 궁금해</div>
+    <div class="qa-answer">
+      <p>'레이어드 디자인(Layered Design)' 방식은 캐릭터의 근본적인 정체성(누구인가)과 입고 있는 옷(무엇을 입었는가)을 철저히 분리하여 관리하는 파이프라인 기법입니다. 이 방식은 캐릭터의 변하지 않는 '정체성 DNA'를 기본 뼈대로 굳건히 고정하고, 그 위에 의상이나 장신구를 독립적인 레이어로 쌓아 올리듯 조합하여 시각적 일관성을 유지합니다.</p>
+      <p>이 접근법은 캐릭터의 상태를 크게 세 가지 레벨로 나누어 통제합니다.</p>
+
+      <p class="sec">1. 베이스 룩 (Base Look / 정체성 앵커)</p>
+      <p>캐릭터의 얼굴 구조, 인체 골격, 신체 비율, 기본적인 머리 모양 등 어떠한 복장을 입더라도 절대 변하지 않는 핵심 정체성입니다. 체형의 형태를 명확히 보여주기 위해 몸을 가리지 않는 아주 단순한 의상이나 중립적인 상태로 디자인되며, 3D 모델링이나 AI 생성 등 모든 후속 작업에서 베이스가 되는 가장 강력한 기준점이 됩니다.</p>
+
+      <p class="sec">2. 탈착 가능한 레이어 (Removable Layers)</p>
+      <p>베이스 룩 위에 입히고 벗길 수 있는 개별 의상 요소(코트, 카디건, 목도리, 장신구 등)입니다. 캐릭터의 전체적인 실루엣이나 정체성을 정의할 만큼 상징적인 의상이 아니라면(예: 셜록 홈즈의 코트가 아닌 일반적인 방한용 외투), 기본 체형 위에 얹어지는 유연한 레이어로 취급하여 상황에 맞게 켜고 끕니다(Toggle).</p>
+
+      <p class="sec">3. 활성화 대기 변형 (Activation-ready Variants / 공식 의상 세트)</p>
+      <p>대본상 중요한 역할을 하거나 여러 씬에 걸쳐 반복적으로 등장하는 특정 의상 조합(예: "기본 교복", "운동복", "전투로 훼손된 갑옷" 등)입니다. 베이스 룩에 특정 의상 레이어들을 결합하여 이름을 붙인 공식 '변형(Variant)' 세트로, 작업자가 즉시 호출하여 사용할 수 있도록 앞/옆/뒤 모습이 포함된 전용 레퍼런스 팩 형태로 고정해 둡니다.</p>
+
+      <p>이러한 레이어드 방식을 실무나 AI 생성 파이프라인에 적용하는 원칙은 다음과 같습니다.</p>
+      <p><strong>정체성 앵커 우선 잠금:</strong> 스토리보드나 샷 작업에 들어가기 전, 가장 먼저 턴어라운드 시트 등을 통해 베이스 캐릭터의 정체성(얼굴과 신체)을 확정하고, 이를 절대 변하지 않는 시각적 기준(또는 AI 임베딩)으로 고정합니다.</p>
+      <p><strong>독립적인 의상 컨트롤 부여:</strong> 새로운 의상을 입혀야 할 때 캐릭터 전체의 생김새를 다시 묘사하는 대신, 고정된 정체성 앵커를 그대로 둔 채 '의상에 대한 프롬프트나 에셋'만 따로 적용합니다.</p>
+      <p><strong>마이크로 상태 변화는 오버레이로 처리:</strong> 핏자국, 진흙 묻음, 살짝 찢어진 옷, 장신구 추가 같은 일시적이거나 미세한 변화를 위해 완전히 새로운 의상 변형 시트를 만들지 않습니다. 대신 기존에 승인된 변형(Variant) 위에 '임시 오버레이'나 '레이어 온/오프'를 적용하는 방식을 선호하여 불필요한 설정 증식을 막습니다.</p>
+      <p>이렇게 뼈대와 옷을 분리하는 레이어드 방식을 사용하면, 에피소드나 씬이 바뀌어 완전히 새로운 복장이 등장하더라도 캐릭터의 본래 얼굴이나 체형이 흔들리는 현상(캐릭터 표류)을 완벽하게 방지할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q3-2 -->
+  <div class="qa-card">
+    <div class="qa-id">Q3-2</div>
+    <div class="qa-question">의상 변형(Wardrobe Variant)을 별도 시트로 만드는 기준이 뭐야?</div>
+    <div class="qa-answer">
+      <p>의상 변형(Wardrobe Variant)을 별도 시트로 만들어 관리하는 핵심 기준은 의상의 변화가 캐릭터의 실루엣을 유의미하게 바꾸거나, 스토리상의 맥락을 가지거나, 연속성(Continuity) 유지에 위험을 초래하는지 여부입니다. 모든 미세한 변화를 개별 시트로 만들면 작업량이 폭증하므로, '재등장 여부'와 '정확한 재현의 필요성'에 따라 변형 시트 제작을 결정합니다.</p>
+      <p>구체적인 판단 기준은 다음과 같습니다.</p>
+
+      <p class="sec">1. 별도 변형 시트로 만들어야 하는 경우 (승격 기준)</p>
+      <p><strong>실루엣이나 의상 카테고리의 근본적 변화:</strong> 캐주얼한 평상복에서 갑옷으로 갈아입는 것처럼 관객이 완전히 다른 의상으로 인식하며, 이러한 모습이 여러 씬에 걸쳐 등장할 때는 별도 시트가 필요합니다.</p>
+      <p><strong>스토리에 명시된 중요 의상 (Story-named outfits):</strong> 웨딩드레스, 특정 교복, 축제용 유카타 등 내러티브에서 중요하게 언급되거나 특정 에피소드 및 시퀀스의 중심이 되는 의상입니다.</p>
+      <p><strong>여러 씬에 걸쳐 지속되는 상태 변화 (Persistent state):</strong> 깨끗한 상태에서 진흙이 묻거나 피투성이가 된 상태로 여러 씬이 진행될 경우, 샷이나 촬영 일자가 바뀌어도 연속성을 철저히 맞춰야 하므로 독립된 변형 상태로 추적해야 합니다.</p>
+
+      <p class="sec">2. 별도 변형 시트로 만들지 않아야 하는 경우 (제외 기준)</p>
+      <p><strong>일회성 소품 추가 및 제거:</strong> 특정 씬 하나를 위해 모자를 쓰거나 가방을 드는 등 일시적인 장신구 변화는 별도의 변형 시트를 만들지 않고, 켰다 끌 수 있는 '레이어(toggle)' 개념이나 노트로만 기록합니다.</p>
+      <p><strong>실루엣에 영향을 주지 않는 디테일이나 단순 겉옷:</strong> 단지 "재킷을 하나 걸친 것"으로만 인식되며 원래 의상의 정체성을 해치지 않는다면 새로운 변형 시트를 만들 필요가 없습니다. 이런 코트나 카디건은 기본 캐릭터에 덧입히는 '제거 가능한 레이어(Removable layer)'로 취급합니다.</p>
+      <p><strong>스토리상 의미가 없는 단순 색상 변경 (Colorway tweaks):</strong> 조명이나 작화 스타일에 따른 미세한 톤 변화나 스토리에 아무 의미가 없는 색상 변경은 새로운 의상으로 취급하지 않습니다.</p>
+      <p><strong>단일 샷을 위한 일회성 개그 의상:</strong> 단 한 샷에만 등장하고 다시는 쓰이지 않는 의상이라면 전체 시스템에 변형 시트를 구축할 필요 없이 바이블에 간단한 레퍼런스 노트만 남겨둡니다.</p>
+      <p>요약하자면, 다시 등장할 예정이라 비순차적인 작업 환경에서도 똑같이 재현해 내야만 하는 의상이라면 공식적인 변형(Variant) 시트로 구축하고, 그렇지 않다면 노트나 레이어 토글 기능으로 넘기는 것이 파이프라인의 효율성을 높이는 방법입니다.</p>
+    </div>
+  </div>
+
+  <!-- Q3-3 -->
+  <div class="qa-card">
+    <div class="qa-id">Q3-3</div>
+    <div class="qa-question">에피소드별로 의상이 바뀔 때 시트를 어떻게 관리해?</div>
+    <div class="qa-answer">
+      <p>에피소드별로 의상이 자주 바뀔 때는 앞서 말씀드린 '레이어드 디자인(Layered Design)' 개념을 확장하여, 캐릭터의 본질(뼈대)과 의상(변형)을 철저히 분리하여 추적하는 '연속성 바이블(Continuity Bible)' 시스템을 구축해야 합니다. 모든 옷차림의 변화를 개별 풀 캐릭터 시트로 만들면 작업량이 폭증하고 관리가 불가능해지므로, 프로덕션에서는 다음과 같은 워크플로우를 따릅니다.</p>
+
+      <p class="sec">1. 베이스 룩(정체성) 우선 잠금</p>
+      <p>가장 먼저 체형과 얼굴 구조가 명확히 드러나는 아주 단순화된 의상(또는 중립적인 상태)의 '베이스 룩' 캐릭터 시트를 완성하고 고정합니다. 에피소드나 의상이 어떻게 바뀌든 이 뼈대는 모든 후속 작업에서 절대 변하지 않는 확고한 기준점이 됩니다.</p>
+
+      <p class="sec">2. 대본 분해 및 의상 분류 체계(Taxonomy) 수립</p>
+      <p>대본에 따라 캐릭터가 등장하는 씬, 스크립트 상의 날짜, 의상 교체 흐름을 나열하는 '마스터 브레이크다운(Master Breakdown)'을 작성합니다. 이때 단순히 "파란 코트"라고 부르는 대신, "스크립트 1일 차 의상 2(Day 01 Change 02)" 혹은 "학교 기본 교복", "축제용 유카타"처럼 명확한 이름과 ID를 부여하여 공식적인 '의상 변형(Wardrobe Variant)'으로 분류합니다.</p>
+
+      <p class="sec">3. 주요 의상별 '전용 레퍼런스 팩' 제작</p>
+      <p>에피소드 내내 비중 있게 등장하거나 반복적으로 쓰이는 주요 의상에 대해서만 별도의 소형 레퍼런스 팩을 만듭니다. 여기에는 정면, 반측면(3/4 뷰), 후면 모습과 옷감이나 장신구의 레이어링 방식이 명확히 보이는 클로즈업이 포함됩니다. AI 파이프라인을 사용한다면 이 레퍼런스 팩이 해당 의상 전용 '앵커(Anchor) 팩' 역할을 하여, 기본 정체성 앵커와 결합되어 이미지를 생성하게 됩니다.</p>
+
+      <p class="sec">4. 변형 시트(Variant Sheet) 생성 기준의 엄격한 통제</p>
+      <p>모든 미세한 변화를 새로운 시트로 만들지 않고, 화면 내 연속성 유지가 필수적인 경우에만 공식 변형 시트로 승격시킵니다.</p>
+      <p>새로운 변형 시트를 만드는 경우: 실루엣이 완전히 바뀌는 경우(예: 평상복 → 갑옷), 대본에 명시된 주요 의상(웨딩드레스 등), 여러 씬에 걸쳐 지속되는 상태 변화(예: 깨끗함 → 진흙 묻음 → 피투성이).</p>
+      <p>새로운 변형 시트를 만들지 않는 경우: 한 씬에서만 잠시 등장하는 모자나 가방 같은 작은 소품(노트나 레이어 토글로만 기록), 실루엣에 영향을 주지 않는 단순 겉옷, 스토리에 의미가 없는 조명/스타일 차이의 미세한 색상 변경, 단 한 샷만 등장하는 일회성 개그 의상. 일시적인 핏자국이나 오염 등은 완전히 새로운 시트를 만들기보다 기존 레퍼런스 팩 위에 '오버레이' 형태로 얹어서 처리합니다.</p>
+
+      <p class="sec">5. 연속성 바이블을 통한 검색 및 버전 관리</p>
+      <p>완성된 베이스 시트와 각 의상 레퍼런스 팩을 '연속성 바이블(Continuity Bible)'이라는 하나의 공유 라이브러리에 저장합니다. 이 데이터베이스는 스토리보드, 레이아웃, 합성, AI 툴 등 모든 작업자가 '캐릭터 ID, 스크립트 날짜, 씬 번호'로 검색할 수 있도록 구축되어야 합니다. 또한 승인된 의상 디자인은 임의 수정을 막고(Freeze) "전투복 v1.1 - 망토 추가"와 같이 명확한 버전 관리를 적용하여, 작업자들이 예고 없는 설정 변경에 당황하지 않게 해야 합니다.</p>
+      <p>결과적으로 각 에피소드나 씬의 대본은 캐릭터의 생김새를 처음부터 다시 묘사하는 것이 아니라, "고정된 베이스 캐릭터 ID + 해당 씬에 할당된 의상 변형 ID"를 조립하여 호출하는 방식으로 관리되어야 캐릭터 표류(Drift) 현상 없이 완벽한 시각적 일관성을 지킬 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q3-4 -->
+  <div class="qa-card">
+    <div class="qa-id">Q3-4</div>
+    <div class="qa-question">의상 변형을 레이어별로 관리하는 구체적인 프로세스는?</div>
+    <div class="qa-answer">
+      <p>의상 변형을 레이어별로 관리하는 프로세스는 캐릭터의 '누구인가(정체성)'와 '무엇을 입었는가(의상)'를 분리하여 시각적 일관성을 유지하는 핵심 워크플로우입니다. 이 과정은 크게 3단계 레이어 구조의 정의와 이를 실제 작업에 적용하는 단계별 파이프라인으로 나뉩니다.</p>
+
+      <p class="sec">1. 3단계 의상 레이어 구조 정의</p>
+      <p><strong>1단계: 베이스 룩 (Base Appearance):</strong> 인체 골격, 머리 모양, 얼굴 비율 및 중립적인 표정 라인업을 정의하는 절대 변하지 않는 기준점입니다. 체형을 가리지 않도록 아주 단순화된 의상을 입은 상태로 뼈대를 고정합니다.</p>
+      <p><strong>2단계: 탈착 가능한 레이어 (Removable Layers):</strong> 코트, 카디건, 스카프처럼 캐릭터의 근본적인 정체성을 해치지 않으면서 자유롭게 입히고 벗길 수(Toggle) 있는 개별 의상 요소입니다. 별도의 캐릭터 시트로 만들지 않고 노트나 파이프라인 상의 독립된 레이어로만 취급합니다.</p>
+      <p><strong>3단계: 활성화 대기 변형 (Activation-ready Variants):</strong> 베이스 룩에 특정 의상 레이어와 장신구를 결합해 명확한 이름(ID)을 부여한 공식 의상 세트입니다(예: "기본 교복 + 열린 코트 + 가방").</p>
+
+      <p class="sec">2. 구체적인 관리 프로세스 (Step-by-Step Workflow)</p>
+      <p><strong>정체성 우선 잠금 (Lock Identity First):</strong> 어떤 복장을 하더라도 기반 구조가 모호해지지 않도록, 작업 전 다각도 턴어라운드를 통해 베이스 룩(1단계)을 가장 먼저 확정하고 훼손할 수 없는 참조 자료로 잠급니다.</p>
+      <p><strong>대본 분해 및 의상 분류 체계 수립 (Breakdown &amp; Taxonomy):</strong> 대본을 분석해 캐릭터가 어떤 씬에서 어떤 옷을 입는지 나열한 뒤, "기본 학교 교복", "축제용 유카타", "전투로 훼손된 갑옷" 등 고유한 이름과 ID를 부여하여 의상 목록을 구조화합니다.</p>
+      <p><strong>주요 의상별 전용 레퍼런스 팩 제작 (Create Reference Packs):</strong> 분류된 목록 중 여러 씬에서 반복해서 입거나 실루엣이 근본적으로 변하는 '활성화 대기 변형(3단계)'에 대해서만 앞, 옆, 뒷모습 및 질감이 포함된 전용 레퍼런스 팩을 만듭니다. AI 파이프라인의 경우 이 팩이 캐릭터 ID에 결합될 '의상 앵커 팩' 역할을 합니다.</p>
+      <p><strong>미세한 변화는 오버레이나 노트로 처리:</strong> 일회성 장신구(한 씬만 쓰는 모자 등), 조명에 따른 미세한 색상 변경, 핏자국, 진흙 등은 완전히 새로운 변형 시트로 만들지 않습니다. 대신 기존 팩 위에 오버레이(인페인팅)로 처리하거나 켰다 끌 수 있는 액세서리 토글 노트로만 기록해 파이프라인의 과부하를 막습니다.</p>
+      <p><strong>연속성 바이블을 통한 추적 및 호출 (Track in Continuity Bible):</strong> 확정된 베이스 시트와 각 의상의 레퍼런스 팩을 '연속성 바이블(Continuity bible)' 데이터베이스에 저장하고 버전을 고정(Freeze)합니다. 이후 새로운 씬을 작업할 때는 텍스트로 외모를 다시 묘사하는 것이 아니라, "고정된 캐릭터 ID + 의상 앵커 팩 + 필요한 임시 오버레이"를 결합하여 호출하는 방식으로 일관성을 유지합니다.</p>
+    </div>
+  </div>
+
+  <!-- Q3-5 -->
+  <div class="qa-card">
+    <div class="qa-id">Q3-5</div>
+    <div class="qa-question">의상 변형을 '레이어'로 처리할 때 AI 툴에서 설정하는 팁은?</div>
+    <div class="qa-answer">
+      <p>AI 툴을 활용한 생성 파이프라인에서 의상 변형을 '레이어'로 처리하려면, 캐릭터의 '정체성(누구인가)'과 '의상(무엇을 입었는가)'을 시스템적으로 분리하여 통제해야 합니다. 이를 위한 구체적인 AI 툴 설정 및 워크플로우 팁은 다음과 같습니다.</p>
+
+      <p class="sec">1. 고정된 '정체성 앵커'와 '의상 앵커 팩' 분리</p>
+      <p><strong>정체성 앵커 유지:</strong> 캐릭터의 뼈대와 얼굴을 정의하는 기본 아이덴티티 앵커(기준 이미지 또는 텍스트 임베딩)를 절대 변하지 않는 값으로 고정합니다.</p>
+      <p><strong>의상 전용 앵커 팩 생성:</strong> 주요 의상 레이어마다 정체성 앵커에 '의상 전용 프롬프트나 제어 입력(Control input)'만을 더해 정면, 반측면(3/4 뷰), 클로즈업이 포함된 소형 '의상 앵커 팩'을 생성합니다. 여러 씬을 생성할 때는 이 팩들을 시작점으로 삼아 작업합니다.</p>
+
+      <p class="sec">2. 텍스트 의존도를 낮추고 어댑터(LoRA)로 레이어 호출</p>
+      <p>단순히 프롬프트 텍스트에 "코트를 입었다"고 다시 묘사하는 것은 일관성을 해칩니다.</p>
+      <p>대신 각 의상 변형(Variant)을 특정 LoRA 모델이나 어댑터 가중치(Adapter weights)의 조합에 매핑하여, 장면 데이터에서 variant_id=ALICE_OUTFIT_02와 같이 지정하면 시스템이 해당 의상 세팅을 프로그래밍 방식으로 켜고 끄도록 설정해야 합니다.</p>
+
+      <p class="sec">3. 프롬프트 아키텍처 내 네거티브 제약(Negative Constraints) 고정</p>
+      <p>프롬프트 오염(Prompt contamination)을 막기 위해 캐릭터 블록과 씬 묘사 블록을 철저히 분리합니다.</p>
+      <p>캐릭터 블록에 옷차림을 강제하는 속성을 넣고, 여기에 "다른 유니폼 아님(no different uniform)", "의상 변경 불가"와 같은 네거티브 제약을 영구적으로 부착해 두면 배경이나 행동 묘사가 캐릭터의 의상 레이어에 영향을 주는 것을 차단할 수 있습니다.</p>
+
+      <p class="sec">4. 미세한 상태 변화는 새로운 앵커 대신 '인페인팅(Inpainting)' 활용</p>
+      <p>피투성이, 진흙, 찢어진 옷 등 상황에 따른 미세한 변형을 위해 완전히 새로운 의상 앵커를 훈련시키거나 생성하지 마세요.</p>
+      <p>대신 기존 의상 앵커 이미지 위에 인페인팅이나 오버레이(Overlays)를 적용하는 방식을 우선시해야 파이프라인 자원 낭비를 막고 캐릭터 표류를 방지할 수 있습니다.</p>
+
+      <p class="sec">5. 영역 제한 어텐션(Region-scoped cross-attention) 및 마스킹 적용</p>
+      <p>레이어로 얹은 의상의 디테일(예: 옷의 문양, 색상)이 배경이나 다른 캐릭터로 번지는 '콘텐츠 누출(Content leakage)'을 막아야 합니다.</p>
+      <p>의상 앵커나 프롬프트가 이미지 전체에 영향을 주지 않도록, 특정 캐릭터의 마스크 영역 내에서만 의상 어댑터와 ID가 작동하게 하는 영역 제한 어텐션이나 하드 공간 마스킹(Hard spatial masking) 기법을 파이프라인에 적용하는 것이 좋습니다.</p>
+      <p>이처럼 의상 레이어를 텍스트 묘사가 아닌 '독립된 에셋(앵커 팩, LoRA)'과 '영역 제어'로 다루면, AI 모델이 캐릭터의 정체성 뼈대를 유지한 채 옷만 갈아입히는 작업을 훨씬 안정적으로 수행할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q3-6 -->
+  <div class="qa-card">
+    <div class="qa-id">Q3-6</div>
+    <div class="qa-question">캐릭터 아이덴티티 DNA와 유연한 요소의 비율을 어떻게 조절해?</div>
+    <div class="qa-answer">
+      <p>캐릭터의 시각적 일관성을 유지하면서도 스토리에 맞게 변화를 주기 위해서는 설정을 3개의 레이어로 나누어 통제하는 '에셋 우선(Asset-first)' 방식을 사용합니다. 대본의 묘사 수준에 따라 고정된 DNA와 유연한 요소의 비율을 조절하는 구체적인 원칙은 다음과 같습니다.</p>
+
+      <p class="sec">1. 레이어 1: 아이덴티티 DNA (절대 고정 요소)</p>
+      <p>포함 항목: 머리와 얼굴의 비례 및 핵심 이목구비, 다른 캐릭터와 비교한 상대적 키와 기본 체형, 대표 의상군 및 기본 색상 팔레트입니다.</p>
+      <p>비율 조절: 대본에 외모 묘사가 아예 없거나 모호할 때, 이 요소들은 최근 승인된 모델 시트와 1:1로 완벽하게 동일하게 적용되어야 합니다. 쇼러너나 책임자의 명시적인 승인 없이는 절대 변하지 않는 가장 확고한 기준점입니다.</p>
+
+      <p class="sec">2. 레이어 2: 유연한 치장 요소 (에피소드별 변형)</p>
+      <p>포함 항목: 캐릭터의 정체성을 해치지 않는 선에서의 머리 묶음/풀기 혹은 모자 착용, 실루엣과 팔레트 논리를 유지하면서 교체할 수 있는 겉옷과 장신구, 그리고 다양한 표정과 자세입니다.</p>
+      <p>비율 조절: 대본에서 "약간 초췌해졌다"거나 "더 지저분해졌다"와 같은 모호하고 부드러운 단서를 주었을 때 적극적으로 활용합니다. 얼굴형, 체형, 핵심 색상(레이어 1)은 철저히 잠가둔 채, 기존 디자인 위에 수염을 추가하거나 넥타이를 느슨하게 푸는 식의 '덧씌우는 변형(Layered modification)'만 허용하여 유연성을 줍니다.</p>
+
+      <p class="sec">3. 레이어 3: 의도적인 진화 (공식 업데이트 요소)</p>
+      <p>포함 항목: 스토리에 따른 새로운 헤어스타일, 완전히 달라진 복장 페이즈, 또는 신체적 변화(예: 시즌 2에서 팔을 잃거나, 깔끔한 제복에서 지저분한 평상복으로 점진적 변화)입니다.</p>
+      <p>비율 조절: 대본에 "머리를 빡빡 밀었음"이나 "군복으로 갈아입음"과 같이 기존 바이블과 강하게 충돌하는 명시적 단서가 있을 때 발동합니다. 이때는 작업자가 임의로 유연하게 처리해서는 안 되며, 공식적인 '디자인 재설정(Redesign)' 제안으로 취급하여 감독의 승인을 거친 뒤 바이블과 턴어라운드를 완전히 새롭게 업데이트해야 합니다.</p>
+
+      <p>핵심 밸런스 규칙: 대본 정보가 부족할 때는 무조건 기존 바이블(레이어 1)이 외모의 빈칸을 모두 채우도록 우선권을 줍니다. 자잘한 변경 사항은 새로운 공식 기준으로 굳어지지 않도록 레이어 2의 '에피소드 전용 변형'으로만 라벨링하여, 시간이 지날수록 캐릭터의 원래 얼굴 비례나 색상이 서서히 무너지는 표류(Drift) 현상을 시스템적으로 방지해야 합니다.</p>
+    </div>
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════
+     GROUP 4: 승인 & 데이터 파이프라인
+     ════════════════════════════════════════ -->
+<section class="group" id="g4">
+  <div class="group-header">
+    <span class="group-number">04</span>
+    <div class="group-bar" style="background:var(--group4)"></div>
+    <h2 class="group-title">승인 &amp; 데이터 파이프라인</h2>
+  </div>
+
+  <!-- Q4-1 -->
+  <div class="qa-card">
+    <div class="qa-id">Q4-1</div>
+    <div class="qa-question">대본에 변화가 생겼을 때 캐릭터 시트를 업데이트하는 승인 워크플로우는?</div>
+    <div class="qa-answer">
+      <p>대본의 변경 사항을 반영하여 캐릭터 시트를 업데이트할 때는 캐릭터 데이터를 '단일 진실 공급원(Source of truth)'으로 취급하는 엄격한 승인 워크플로우를 거쳐야 합니다. 구체적인 단계와 규칙은 다음과 같습니다.</p>
+
+      <p class="sec">1. 구조화된 캐릭터 데이터 저장소 유지</p>
+      <p>모든 캐릭터의 정체성 앵커, 외형 매개변수, 팔레트, 버전 정보 등의 공식 상태(Authoritative state)를 데이터베이스(DB)나 JSON과 같은 구조화된 형태로 기록하고 유지합니다.</p>
+
+      <p class="sec">2. 리뷰용 초안(Draft) 생성</p>
+      <p>대본 변경에 따른 새로운 디자인 제안이나 팔레트 수정이 발생하면, 기존 데이터에 새로운 제안을 더해 검토를 위한 '리뷰용 초안' 캐릭터 시트를 생성합니다. 이 초안에는 반드시 워터마크나 "DRAFT – 승인 대기 중"과 같은 표시를 명시하여 아직 프로덕션에 사용할 수 없는 비공식 데이터임을 확실히 해야 합니다.</p>
+
+      <p class="sec">3. 공식 리뷰 및 상태 결정</p>
+      <p>감독, 쇼러너, 리드 아티스트가 초안을 검토하여 그대로 승인하거나 수정을 요청합니다. 이때 피드백이나 수정 사항은 단순히 PDF 이미지 위에 메모로 남기는 것이 아니라, 원본 구조화된 데이터 시스템 자체에 반영되어야 합니다. 캐릭터의 버전 상태는 '초안(draft)', '리뷰 중(in_review)', '승인됨(approved)', '폐기됨(retired)' 등으로 관리되며, 지정된 권한을 가진 승인자만이 '승인' 상태로 변경할 수 있습니다.</p>
+
+      <p class="sec">4. 공식 상태로의 승격 및 잠금 (Promote)</p>
+      <p>최종 승인된 속성들만 권위 있는 데이터 기록(예: hair_style: v3, status=approved)으로 업데이트되며, 이를 새로운 공식 버전으로 잠급니다.</p>
+
+      <p class="sec">5. 최종 시트 자동 발행 및 배포 (Serialization)</p>
+      <p>승인된 최신 데이터를 바탕으로 버전 ID와 내보내기 날짜(Timestamp)가 명시된 '최종(Final)' 모델 시트 및 바이블 페이지를 프로그램적으로 재생성(Serialize)하여 배포합니다. 레이아웃 팀, 애니메이터, 외주 작업자 등은 오직 이 최종본만 참조해야 하며, 이전 버전의 시트들은 보관(Archive)하되 명확히 구버전으로 대체되었음을 표시해 두어야 합니다.</p>
+
+      <p><strong>업데이트 시 반드시 지켜야 할 주요 규칙:</strong></p>
+      <p>최종본의 수작업 자유 편집 금지 (No freehand edits in finals): 디자이너가 최종 시트 이미지 위에 직접 그림을 수정하거나 텍스트를 덮어쓰는 자유 편집을 해서는 안 됩니다. 모든 시각적, 텍스트적 변경은 반드시 근원이 되는 '구조화된 상태 데이터'를 업데이트한 뒤 시트를 재발행(Re-serialize)하는 방식으로 이루어져야 데이터 간의 불일치를 막을 수 있습니다.</p>
+      <p>버전 태깅 필수: 배포되는 모든 시트에는 캐릭터 ID, 디자인 버전, 타임스탬프를 태깅하여, 추후 어떤 샷이 어떤 버전의 스펙을 바탕으로 작업되었는지 언제든 역추적할 수 있어야 합니다.</p>
+    </div>
+  </div>
+
+  <!-- Q4-2 -->
+  <div class="qa-card">
+    <div class="qa-id">Q4-2</div>
+    <div class="qa-question">캐릭터 시트의 승인 상태(Draft vs Approved)를 관리하는 파이프라인은?</div>
+    <div class="qa-answer">
+      <p>캐릭터 시트의 승인 상태(Draft vs Approved)를 관리하는 파이프라인은 캐릭터 데이터를 일반적인 소프트웨어 개발의 '단일 진실 공급원(Source of Truth)'처럼 취급하여, 내부의 구조화된 데이터 상태와 작업자에게 보여지는 결과물을 철저히 분리하는 방식으로 구축됩니다.</p>
+      <p>이러한 파이프라인은 주로 다음과 같은 단계와 원칙으로 운영됩니다.</p>
+
+      <p class="sec">1. 상태 플래그 및 권한 관리 (State &amp; Permissions)</p>
+      <p>캐릭터의 데이터베이스나 JSON 레코드 내 각 필드에 draft, in_review, approved, retired 등의 상태 플래그를 부여합니다.</p>
+      <p>일반 아티스트나 툴은 'Draft(초안)' 상태를 생성하고 수정할 수 있지만, 오직 지정된 승인권자(디렉터, 쇼러너 등)만이 이를 'Approved(승인됨)' 상태로 승격(Promote)할 수 있도록 권한을 엄격히 분리합니다.</p>
+
+      <p class="sec">2. 승인 파이프라인 3단계 워크플로우</p>
+      <p><strong>Draft 생성 단계 (Draft Generation):</strong> 디자인 변경이나 새로운 제안이 생기면, 현재 데이터에 기반해 '리뷰용 초안' 시트를 생성합니다. 이때 시트에는 "DRAFT v3 - 승인 대기 중"과 같은 명시적인 워터마크를 박아, 아직 프로덕션에 안전한 공식 데이터가 아님을 시각적으로 알립니다.</p>
+      <p><strong>리뷰 및 변경 결정 (Review &amp; Change Decisions):</strong> 디렉터와 책임자들이 초안을 리뷰한 뒤 승인하거나 수정을 요청합니다. 리뷰 의견은 PDF 등에 남는 것이 아니라 데이터 레코드로 다시 돌아가며, 승인된 속성만 status=approved로 업데이트되어 공식 데이터로 편입됩니다.</p>
+      <p><strong>최종 직렬화 단계 (Final Serialization):</strong> 데이터베이스에서 승인된 내용만을 바탕으로 '최종(Final)' 캐릭터 시트를 프로그래밍 방식으로 생성(Serialize)합니다. 이 최종 시트에는 캐릭터 ID, 디자인 버전, 내보낸 타임스탬프가 태그되어 레이아웃, 애니메이션, 외주 업체 등에 전달됩니다.</p>
+
+      <p class="sec">3. 데이터 표류(Drift)를 막기 위한 핵심 원칙</p>
+      <p><strong>최종본 직접 수정 금지 (No freehand edits in finals):</strong> 최종 승인된 시트 이미지 위에 디자이너가 임의로 브러시를 대어 수정하는 것을 금지합니다. 모든 시각적/텍스트적 변경은 내부 구조화된 데이터를 업데이트하여 새롭게 직렬화(생성)하는 방식으로만 이루어져야 합니다.</p>
+      <p><strong>배포 정책의 분리 (Serialization Policy):</strong> 내부 리뷰 회의에서는 언제든 Draft 상태의 시트를 뷰어에 띄워 논의할 수 있지만, 실제 프로덕션 파이프라인이나 외부 하청업체로 넘어가는 시트는 반드시 Approved 버전 데이터에서만 생성되도록 시스템 레벨에서 차단합니다.</p>
+      <p>이렇게 파이프라인을 구축하면, 과거 승인된 버전을 기준으로 프로덕션이 돌아가는 동안에도 기존 설정 충돌 없이 뒷단에서 새로운 디자인 Draft를 실험하는 '섀도우 파이프라인(Shadow pipelines)'을 안전하게 운영할 수 있습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q4-3 -->
+  <div class="qa-card">
+    <div class="qa-id">Q4-3</div>
+    <div class="qa-question">대본에 없는 특징 부여 시 '알 수 없음' 처리는 어떻게 해?</div>
+    <div class="qa-answer">
+      <p>대본에 캐릭터의 외모 묘사가 부족하거나 아예 없을 때, 임의로 사실을 지어내는 '환각(Hallucination)' 현상을 막고 프로덕션에 유용한 시트를 만들기 위해서는 '사실(Facts)'과 '해석(Interpretations)'을 엄격히 분리하고 증거 기반의 라벨링 시스템을 도입해야 합니다.</p>
+      <p>'알 수 없음'을 처리하고 뼈대를 세우는 구체적인 방법론은 다음과 같습니다.</p>
+
+      <p class="sec">1. 증거 기반 라벨링(Evidence Labels) 시스템 도입</p>
+      <p>각 캐릭터의 속성(Attribute)을 기입할 때 단순히 값만 적는 것이 아니라, 대본에 기반한 <strong>상태(Status)</strong>를 함께 태깅하여 추후 작업자가 데이터의 출처를 알 수 있게 해야 합니다.</p>
+      <p><strong>Explicit (명시됨):</strong> 대본의 지문이나 대사에 정확히 명시된 팩트 ("빨간 유니폼").</p>
+      <p><strong>Entailed (논리적 수반):</strong> 세계관이나 상황상 논리적으로 강제되는 팩트 (예: "병사"라는 직업에서 파생되는 탄탄한 체형).</p>
+      <p><strong>Style-default (스타일 기본값):</strong> 대본에는 없으나 작품의 아트 디렉션 규칙상 부여된 특징 (예: "이 쇼의 모든 캐릭터는 손가락이 4개임").</p>
+      <p><strong>Unknown (알 수 없음):</strong> 대본에 전혀 단서가 없어 추측조차 불가한 상태.</p>
+
+      <p class="sec">2. '기권(Abstain)'과 '추론(Infer)'의 명확한 판단 기준 적용</p>
+      <p>대본에 없는 특징을 마주했을 때는 무조건 채워 넣으려 하지 말고 다음의 규칙을 따릅니다.</p>
+      <p><strong>기권 (Abstain) 처리:</strong> 인종, 종교, 장애, 체형 등 민감한 정체성 요소이거나 여러 옵션이 모두 타당하여 동점이 발생할 경우, 억지로 추론하지 않습니다. 데이터 상에 Unknown으로 명시하고(예: "머리색: 알 수 없음 - 대본에 언급되지 않음") 캐릭터의 팩트 프로필에서 아예 누락(Omit)시킵니다.</p>
+      <p><strong>추론 (Infer) 처리:</strong> 작업을 진행하기 위해 무조건 시각적 결정이 필요하거나(예: 화면 구도를 위한 대략적인 키 설정), 세계관의 규칙에 의해 좁혀질 때만 추론합니다. 단, 이때는 반드시 상태를 Style-default로 라벨링하고 "왕실 근위대이므로 붉은 망토를 두름"과 같이 1~2줄의 정당화(Justification) 이유를 기록해야 합니다.</p>
+
+      <p class="sec">3. 이원화된 캐릭터 시트(Two-Panel Sheet) 구성</p>
+      <p>'알 수 없음' 데이터를 안전하게 처리하기 위해 캐릭터 시트 자체를 두 개의 패널로 나누어 발간합니다.</p>
+      <p><strong>텍스트 기반 팩트 패널 (안전 영역):</strong> Explicit과 Entailed로 판정된 내용만 포함합니다. 만약 대본에 외모 묘사가 전혀 없다면, 이 패널의 외모 섹션에는 <strong>"텍스트에 명시되지 않음. 아트 디렉션 가이드 참조"</strong>라고만 적어 '최소한의 팩트'만 남깁니다.</p>
+      <p><strong>아트 디렉션 패널 (디자인 의도 영역):</strong> 대본의 공백을 채우기 위해 설정한 Style-default 항목들이 들어갑니다. 단 하나의 진실을 강요하지 않기 위해 2~3개의 디자인 대안(Option A/B/C)을 제안하는 형태로 구성할 수도 있으며, 이곳의 정보는 "디자인 선택 사항"임을 명확히 표시하여 사실과 섞이지 않게 합니다.</p>
+
+      <p class="sec">4. 자동화 파이프라인에서의 보류(Review/Abstention) 상태 활용</p>
+      <p>AI나 자동화 도구를 사용해 속성을 추출할 경우, 소유자가 불분명하거나 대본 내 단서들이 서로 충돌할 때는 모델이 임의로 값을 할당하는 것을 막아야 합니다. 데이터베이스 상태를 Needs_review(검토 필요)나 Abstained(기권/보류됨)로 넘겨 사람(아트 디렉터나 쇼러너)이 직접 확인하고 결정할 수 있도록 안전망을 구축하는 것이 좋습니다.</p>
+    </div>
+  </div>
+
+  <!-- Q4-4 -->
+  <div class="qa-card">
+    <div class="qa-id">Q4-4</div>
+    <div class="qa-question">승인 워크플로우에서 '데이터 표류'를 막는 자동화 검증 방법이 있어?</div>
+    <div class="qa-answer">
+      <p>승인 워크플로우 과정에서 원본 설정과 최종 결과물이 어긋나거나 메타데이터가 유실되는 '데이터 표류(Data Drift)' 현상을 막기 위해, 최신 프로덕션 파이프라인에서는 데이터 파이프라인의 품질 검증 방식을 차용한 자동화된 다단계 검증 시스템을 도입합니다.</p>
+      <p>단순히 작업자의 눈에 의존하는 것이 아니라 시스템 레벨에서 표류를 차단하는 구체적인 자동화 검증 방법은 다음과 같습니다.</p>
+
+      <p class="sec">1. 다단계 자동화 검증 (Multi-level Validation Stages)</p>
+      <p>데이터가 파이프라인의 각 단계를 통과할 때마다 다음 4단계의 검증을 거치도록 자동화합니다.</p>
+      <p><strong>스키마 검증 (Schema Validation):</strong> 필수 필드가 모두 채워져 있는지, 데이터 타입이 정확한지, 참조된 캐릭터나 소품의 ID가 유효한지 가장 먼저 확인합니다.</p>
+      <p><strong>의미론적 검증 (Semantic Validation):</strong> 의상 연속성 규칙, 타임라인에 따른 소품의 가용성, 캐릭터의 동시 등장 규칙 등 스토리 논리에 맞는지 검증합니다.</p>
+      <p><strong>공간 및 레이아웃 검증 (Spatial/Layout Validation):</strong> 3D나 레이아웃 그래프를 사용할 경우, 충돌이나 불가능한 자세가 없는지 검증합니다.</p>
+      <p><strong>모델 출력 검증 (Model-output Validation):</strong> 생성이 끝난 후, 생성된 이미지나 비디오에서 씬 그래프(Scene graph)를 추출하거나 다중 모달 LLM(LMM) 평가자를 활용하여 원래 의도했던 상태 데이터와 일치하는지 사후 검증합니다.</p>
+
+      <p class="sec">2. 덮어쓰기(Overwrite) 버그를 막는 스키마 분리</p>
+      <p>파이프라인 단계 간(예: 스토리보드 → 생성 모델) 포맷이 전환될 때 데이터가 유실되거나 AI가 임의의 값으로 덮어써서 발생하는 표류를 막습니다.</p>
+      <p><strong>작성자 의도 vs. 감지된 상태의 분리:</strong> 데이터베이스 스키마 내에 '작성자(감독)가 의도한 데이터(author_intent)'와 'AI 모델이 감지한 데이터(detected_state)'를 엄격히 분리하여, 후속 감지 모델이 원본 스토리를 덮어쓰지 못하도록 차단합니다.</p>
+      <p><strong>버전 및 출처 명시:</strong> 모든 메타데이터 기록에 버전과 출처(예: source=storyboard 또는 source=model_X)를 명시하고, 이전 기록은 삭제하는 대신 '비활성화' 처리만 하여 언제든 추적할 수 있게 합니다.</p>
+      <p><strong>CI(지속적 통합) 기반 포맷 검증:</strong> 샷을 렌더링하기 전, 필수적인 기계 판독용 메타데이터 파일(.json 등)이 함께 존재하는지 CI 검증을 거쳐 메타데이터가 누락되는 현상을 막습니다.</p>
+
+      <p class="sec">3. 게이팅 규칙(Gating Rules)과 명시적 실패(Fail Loud)</p>
+      <p>필수적인 설정이 누락되거나 어긋난 경우, 시스템이 임의로 기본값을 추론(Silent fallback inference)하여 표류를 일으키지 못하게 합니다.</p>
+      <p><strong>하드 게이트(Hard Gates) 설정:</strong> 법적으로 필수적인 텍스트 노출이나 플롯에 결정적인 소품의 등장 같은 핵심 요구사항은 '하드 게이트'로 설정합니다. 이 조건이 충족되지 않으면 해당 시퀀스는 절대 '최종 승인(Final)' 상태로 넘어갈 수 없도록 시스템이 차단합니다.</p>
+      <p><strong>경고 및 진단 의무화:</strong> 검증을 통과하지 못한 항목은 '미해결(UNRESOLVED)' 상태로 명시하고, 이를 넘어가려면 책임자(쇼러너 등)가 타당한 이유를 적어 직접 '면제(Waive)' 처리해야만 하도록 강제하여 모든 예외 상황을 기록에 남깁니다.</p>
+
+      <p class="sec">4. 직렬화(Serialization) 추적 태깅</p>
+      <p>최종 승인되어 작업자에게 배포되는 모델 시트나 레퍼런스는 데이터와 시각물의 연결이 끊어지는 순간 표류가 시작됩니다.</p>
+      <p><strong>버전 태깅 필수화:</strong> 파이프라인에서 추출되는 모든 시트와 에셋에는 character_id, design_version, export_timestamp를 자동으로 태깅하여, 추후 어떤 샷이 어떤 버전의 데이터를 바탕으로 만들어졌는지 항상 역추적할 수 있게 검증 코드를 삽입합니다.</p>
+      <p><strong>최종본의 수작업 편집 차단:</strong> 최종 출력된 시트 이미지 위에 직접 브러시로 수정하는 것을 시스템 파이프라인 규정상 금지하고, 모든 변경은 구조화된 원본 데이터를 수정한 뒤 재발행(Re-serialize)하도록 강제합니다.</p>
+    </div>
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════
+     UNRESOLVED QUESTIONS
+     ════════════════════════════════════════ -->
+<section class="unresolved-section" id="unresolved">
+  <div class="unresolved-header">
+    <h2 class="unresolved-title">미해결 파생질문 목록</h2>
+    <span class="unresolved-count">19</span>
+  </div>
+  <div class="unresolved-grid">
+    <div class="unresolved-item"><span class="unresolved-num">01</span><span class="unresolved-q">주연과 조연의 디자인 대비를 위해 실루엣 테스트를 적용하는 법</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">02</span><span class="unresolved-q">B등급 조연의 감정 표현을 고르는 효율적인 기준은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">03</span><span class="unresolved-q">시트의 투시선과 가이드라인을 그리는 구체적인 방법은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">04</span><span class="unresolved-q">작업자 간 설정 혼동을 방지하는 '라벨링' 예시는? / 작업자별 혼동을 막는 '디자인 의도' 라벨링 방법은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">05</span><span class="unresolved-q">성격에 맞춰 각진 형태나 둥근 형태를 부여하는 방법은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">06</span><span class="unresolved-q">대본 설정과 연출적 필요를 분리해 기록하는 팁은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">07</span><span class="unresolved-q">정체성 앵커를 활용해 캐릭터 일관성을 유지하는 법은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">08</span><span class="unresolved-q">실루엣만으로 캐릭터 개성을 만드는 팁 알려줘</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">09</span><span class="unresolved-q">조연과 엑스트라 시트의 결정적 차이는?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">10</span><span class="unresolved-q">정체성 DNA를 기반으로 한 AI 프롬프트 구성 전략은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">11</span><span class="unresolved-q">JSON이나 DB로 캐릭터 DNA를 관리하는 구체적인 스키마 예시 / 주연급 캐릭터의 얼굴 구조를 JSON 데이터로 변환하는 상세 예시 / JSON이나 Git을 활용한 구체적인 데이터 스키마 예시</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">12</span><span class="unresolved-q">이목구비 슬롯 데이터를 활용한 설명글 생성 자동화 방법은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">13</span><span class="unresolved-q">작가 의도와 AI 탐지 상태가 충돌할 때 해결 프로세스는? / 대본에서 추출한 정보와 작가 의도가 충돌할 때 해결 기준은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">14</span><span class="unresolved-q">캐릭터 설명문 생성 시 표현의 중복을 피하는 템플릿 설계 팁은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">15</span><span class="unresolved-q">동일 안면 증후군 방지를 위한 유사도 임계값 설정 기준은?</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">16</span><span class="unresolved-q">대본의 '명시적 팩트'와 '디자인 의도'를 분리하는 태깅 가이드</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">17</span><span class="unresolved-q">등신대 눈금 등 시각적 보조선 활용 노하우</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">18</span><span class="unresolved-q">가로 폭 비례 설정 시 활용할 수 있는 측정 단위</span></div>
+    <div class="unresolved-item"><span class="unresolved-num">19</span><span class="unresolved-q">캐릭터 간 키 비례를 고정하는 라인업 차트 제작법</span></div>
+  </div>
+</section>
+
+</main>
+</body>
+</html>

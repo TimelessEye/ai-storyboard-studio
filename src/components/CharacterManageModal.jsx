@@ -2,6 +2,8 @@ import { useState, useRef } from 'react'
 import { generateStructuredText, generateImage, buildDescriptionPrompt, buildSheetPrompt, CHARACTER_DESCRIPTION_SCHEMA } from '../utils/gemini'
 import { splitImageHorizontally, fileToDataUrl } from '../utils/imageUtils'
 import {
+  buildCharacterBiometricProjectionState,
+  buildCharacterStylingProjectionState,
   getActiveEmotionSelection,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
@@ -21,20 +23,79 @@ const EMOTIONS = [
 
 // ─── 감정 슬롯 ────────────────────────────────────────────────────────────────
 function buildCanonicalCharacterUpdate(character, patch = {}) {
-  const next = { ...character, ...patch }
-  const canonicalBase = (next.base_styling_core_en || next.styling_description_en || '').trim()
-  const wardrobeNotes = (next.sheet_wardrobe_notes_en || '').trim()
+  return { ...character, ...patch }
+}
+
+function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '') {
+  const manualValue = (nextBiometric || '').trim()
+  const projectionSeed = {
+    ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
+      ? character.characterSheetBiometricProjection
+      : {}),
+    selectedSource: 'manual_override',
+    selectedValue: manualValue,
+    userFacingDetailView: manualValue,
+  }
+  const projection = buildCharacterBiometricProjectionState({
+    ...character,
+    biometric_description_en: manualValue,
+    characterSheetBiometricProjection: projectionSeed,
+  })
+  const selected = (projection?.selectedValue || manualValue || '').trim()
   return {
-    ...next,
-    base_styling_core_en: canonicalBase,
-    styling_description_en: next.styling_description_en || canonicalBase,
-    sheet_base_styling_en: next.sheet_base_styling_en || canonicalBase,
-    sheet_grounded_styling_en: next.sheet_grounded_styling_en || canonicalBase,
-    sheet_style_default_styling_en: next.sheet_style_default_styling_en || '',
-    sheet_unknown_styling_en: next.sheet_unknown_styling_en || '',
-    sheet_styling_summary_en: next.sheet_styling_summary_en || [canonicalBase, wardrobeNotes].filter(Boolean).join(' ').trim() || canonicalBase,
-    sheet_biometric_summary_en: next.sheet_biometric_summary_en || next.sheet_identity_summary_en || next.sheet_biometric_description_en || next.biometric_description_en || '',
-    sheet_identity_summary_en: next.sheet_identity_summary_en || next.sheet_biometric_summary_en || next.sheet_biometric_description_en || next.biometric_description_en || '',
+    ...character,
+    biometric_description_en: selected,
+    sheet_biometric_description_en: '',
+    sheet_grounded_biometric_en: '',
+    sheet_style_default_biometric_en: '',
+    sheet_unknown_biometric_en: '',
+    sheet_biometric_summary_en: '',
+    sheet_identity_summary_en: '',
+    characterSheetBiometricProjection: {
+      ...projection,
+      selectedSource: 'manual_override',
+      selectedValue: selected,
+      userFacingDetailView: selected,
+    },
+  }
+}
+
+function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
+  const manualValue = (nextStyling || '').trim()
+  const projectionSeed = {
+    ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+      ? character.characterSheetVariantProjection
+      : {}),
+    selectedSource: 'manual_override',
+    selectedValue: manualValue,
+    userFacingDetailView: manualValue,
+    activeVariantId: '',
+  }
+  const projection = buildCharacterStylingProjectionState({
+    ...character,
+    base_styling_core_en: manualValue,
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    sheet_styling_summary_en: '',
+    characterSheetVariantProjection: projectionSeed,
+  })
+  const selected = (projection?.selectedValue || manualValue || '').trim()
+  return {
+    ...character,
+    base_styling_core_en: selected,
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    sheet_grounded_styling_en: '',
+    sheet_style_default_styling_en: '',
+    sheet_unknown_styling_en: '',
+    sheet_styling_summary_en: '',
+    characterSheetVariantProjection: {
+      ...projection,
+      selectedSource: 'manual_override',
+      selectedValue: selected,
+      userFacingDetailView: selected,
+      activeVariantId: '',
+    },
   }
 }
 
@@ -97,29 +158,14 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     setEditingName(false)
   }
   const handleBiometricSave = () => {
-    const nextBiometric = bioVal.trim()
-    onUpdate({
-      ...character,
-      biometric_description_en: nextBiometric,
-      sheet_biometric_description_en: nextBiometric,
-      sheet_grounded_biometric_en: nextBiometric,
-      sheet_style_default_biometric_en: '',
-      sheet_unknown_biometric_en: '',
-      sheet_biometric_summary_en: nextBiometric,
-      sheet_identity_summary_en: nextBiometric,
-    })
+    onUpdate(buildManualBiometricOverrideCharacter(character, bioVal))
     setEditingBiometric(false)
   }
   const handleStylingSave = () => {
-    onUpdate(buildCanonicalCharacterUpdate(character, {
-      base_styling_core_en: stylingVal.trim(),
-      styling_description_en: stylingVal.trim(),
-      sheet_base_styling_en: stylingVal.trim(),
-      sheet_grounded_styling_en: stylingVal.trim(),
-      sheet_style_default_styling_en: '',
-      sheet_unknown_styling_en: '',
-      sheet_styling_summary_en: [(stylingVal || '').trim(), (character.sheet_wardrobe_notes_en || '').trim()].filter(Boolean).join(' ').trim(),
-    }))
+    onUpdate(buildCanonicalCharacterUpdate(
+      character,
+      buildManualStylingOverrideCharacter(character, stylingVal)
+    ))
     setEditingStyling(false)
   }
   const toggleEmotion = (id) => {

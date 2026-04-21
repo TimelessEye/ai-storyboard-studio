@@ -13,3 +13,9 @@ generated/
 exports/
 private_assets/
 temp/
+
+# Local verification/runtime artifacts
+tmp_chrome_profile/
+tmp_verification/sanitized/
+tmp_verification/_snippet.txt
+tmp_verification/*.semantic-fresh.json
