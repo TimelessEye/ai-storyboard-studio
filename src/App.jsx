@@ -27,10 +27,8 @@ import {
   sanitizeCastHintValues,
   sceneHasText,
 } from './utils/sceneWorkflow'
-import {
-  getCharacterSheetApprovedBiometricProse,
-  getCharacterSheetApprovedStylingProse,
-} from './utils/characterSheetStabilizer'
+import { materializeCharacterSheetAuthority } from './utils/characterSheetAuthorityV2'
+import { mapAuthorityDecisionToProjectionStateful } from './utils/characterSheetStabilizer'
 
 const STEP_NAMES = ['스타일 선택', '대본 입력', '인물장소 분석', '대본 편집', '스튜디오']
 const VALID_STEP_NUMBERS = new Set([1, 2, 3, 4, 5])
@@ -64,26 +62,87 @@ function normalizeAliases(value) {
   ))
 }
 
+function normalizeDiagnosticText(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 function cleanMigratedCharacterSheet(character = {}) {
-  const approvedBiometric = getCharacterSheetApprovedBiometricProse(character)
-  const approvedStyling = getCharacterSheetApprovedStylingProse(character)
+  const materialized = materializeCharacterSheetAuthority(character, {
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+  })
+  const approvedBiometric = materialized.approvedPrompt?.biometric || ''
+  const approvedStyling = materialized.approvedPrompt?.styling || ''
   const lowInfoStylingUnknown = LOW_INFORMATION_STYLING_UNKNOWN_RE.test(character.sheet_unknown_styling_en || '')
     || LOW_INFORMATION_STYLING_UNKNOWN_RE.test(character.sheet_styling_summary_en || '')
   const baseKey = (character.base_styling_core_en || '').trim().toLowerCase()
   const stylingDescriptionKey = (character.styling_description_en || '').trim().toLowerCase()
   const sheetBaseKey = (character.sheet_base_styling_en || '').trim().toLowerCase()
   const stylingSummaryKey = (character.sheet_styling_summary_en || '').trim().toLowerCase()
+  const persistedDiagnostics = (
+    character?.characterSheetAuthorityV2 && typeof character.characterSheetAuthorityV2 === 'object'
+  )
+    ? (character.characterSheetAuthorityV2.diagnostics || {})
+    : {}
+  const reviewDisplay = {
+    biometric: normalizeDiagnosticText(
+      materialized?.diagnostics?.reviewDisplay?.biometric
+      || persistedDiagnostics?.reviewDisplay?.biometric
+      || ''
+    ),
+    styling: normalizeDiagnosticText(
+      materialized?.diagnostics?.reviewDisplay?.styling
+      || persistedDiagnostics?.reviewDisplay?.styling
+      || ''
+    ),
+  }
+  const candidateDisplay = {
+    biometric: normalizeDiagnosticText(
+      materialized?.diagnostics?.candidateDisplay?.biometric
+      || reviewDisplay.biometric
+      || persistedDiagnostics?.candidateDisplay?.biometric
+      || ''
+    ),
+    styling: normalizeDiagnosticText(
+      materialized?.diagnostics?.candidateDisplay?.styling
+      || reviewDisplay.styling
+      || persistedDiagnostics?.candidateDisplay?.styling
+      || ''
+    ),
+  }
+  const diagnostics = {
+    ...(materialized?.diagnostics && typeof materialized.diagnostics === 'object' ? materialized.diagnostics : {}),
+    reviewDisplay,
+    candidateDisplay,
+  }
   return {
     ...character,
-    biometric_description_en: approvedBiometric || character.biometric_description_en || '',
-    sheet_biometric_description_en: approvedBiometric || character.sheet_biometric_description_en || character.biometric_description_en || '',
-    sheet_biometric_summary_en: approvedBiometric || character.sheet_biometric_summary_en || character.sheet_identity_summary_en || '',
-    sheet_identity_summary_en: approvedBiometric || character.sheet_identity_summary_en || character.sheet_biometric_summary_en || '',
-    base_styling_core_en: approvedStyling || character.base_styling_core_en || '',
+    biometric_description_en: approvedBiometric || '',
+    sheet_biometric_description_en: approvedBiometric || '',
+    sheet_biometric_summary_en: approvedBiometric || '',
+    sheet_identity_summary_en: approvedBiometric || '',
+    base_styling_core_en: approvedStyling || '',
     styling_description_en: '',
     sheet_base_styling_en: '',
     sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : (character.sheet_unknown_styling_en || ''),
     sheet_styling_summary_en: '',
+    characterSheetBiometricProjection: mapAuthorityDecisionToProjectionStateful({
+      axis: 'biometric',
+      previousProjection: character?.characterSheetBiometricProjection,
+      decision: materialized.biometricDecision,
+      materialized,
+      character,
+    }),
+    characterSheetVariantProjection: mapAuthorityDecisionToProjectionStateful({
+      axis: 'styling',
+      previousProjection: character?.characterSheetVariantProjection,
+      decision: materialized.stylingDecision,
+      materialized,
+      character,
+    }),
+    characterSheetAuthorityV2: {
+      diagnostics,
+      runFlags: materialized.runFlags,
+    },
   }
 }
 

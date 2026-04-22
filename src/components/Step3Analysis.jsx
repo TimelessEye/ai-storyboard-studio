@@ -34,20 +34,27 @@ import {
   hasActivationEvidence as hasVariantActivationEvidence,
 } from '../utils/variantPolicy'
 import {
-  buildCharacterBiometricProjectionState,
-  buildCharacterStylingProjectionState,
   buildCharacterEmotionState,
   buildEvidenceSummary,
   composeBiometricDescriptionFromSlots,
+  applyMaterializedCharacterSheetAuthorityStateful,
+  getCharacterSheetEditBiometricInitialValue,
+  getCharacterSheetEditStylingInitialValue,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
   getCharacterSheetDisplayBiometric,
   getCharacterSheetDisplayStyling,
+  getCharacterSheetReviewBiometricDisplay,
+  getCharacterSheetReviewStylingDisplay,
   getActiveEmotionSelection,
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
 } from '../utils/characterSheetStabilizer'
 import { buildSemanticWorldPayload as buildSemanticWorldPayloadForStep3 } from '../utils/worldSemanticPayload'
+import {
+  materializeCharacterSheetAuthority,
+  normalizeAuthoritySourceV2,
+} from '../utils/characterSheetAuthorityV2'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -1921,44 +1928,14 @@ function projectFinalCharacterRecordsForPrecision(characters = [], existingChara
   }
 
   return [...acceptedMap.values()].map((character) => {
-    const approvedBiometricProjection = buildCharacterBiometricProjectionState(character)
-    const approvedBiometric = (
-      approvedBiometricProjection?.selectedValue
-      || approvedBiometricProjection?.userFacingDetailView
-      || getCharacterSheetApprovedBiometricProse(character)
-      || ''
-    ).trim()
-    const approvedStyling = getCharacterSheetApprovedStylingProse(character)
-    const approvedStylingProjection = buildCharacterStylingProjectionState(character)
+    const materialized = applyMaterializedCharacterSheetAuthority(character, {
+      detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    })
     const lowInfoStylingUnknown = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(character.sheet_unknown_styling_en || '')
       || /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(character.sheet_styling_summary_en || '')
-    const selectedStylingValue = approvedStyling || approvedStylingProjection?.selectedValue || ''
-    const legacyStylingFields = deriveLegacyStylingFields({
-      base_styling_core_en: character.base_styling_core_en,
-      styling_description_en: character.styling_description_en,
-      sheet_base_styling_en: character.sheet_base_styling_en,
-      sheet_styling_summary_en: character.sheet_styling_summary_en,
-      projection: approvedStylingProjection,
-      selectedValue: selectedStylingValue,
-    })
     return {
-      ...character,
-      biometric_description_en: approvedBiometric || character.biometric_description_en || '',
-      sheet_biometric_description_en: '',
-      sheet_biometric_summary_en: '',
-      sheet_identity_summary_en: '',
-      ...legacyStylingFields,
+      ...materialized,
       sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : (character.sheet_unknown_styling_en || ''),
-      characterSheetBiometricProjection: {
-        ...approvedBiometricProjection,
-        selectedValue: approvedBiometric || approvedBiometricProjection?.selectedValue || '',
-        userFacingDetailView: approvedBiometric || approvedBiometricProjection?.userFacingDetailView || '',
-      },
-      characterSheetVariantProjection: {
-        ...approvedStylingProjection,
-        selectedValue: selectedStylingValue || approvedStylingProjection?.selectedValue || '',
-        userFacingDetailView: selectedStylingValue || approvedStylingProjection?.userFacingDetailView || '',
-      },
     }
   })
 }
@@ -2015,6 +1992,44 @@ function hasStylingAuthorityCoverage(value = '') {
   return [hasHair, hasGarmentOrSilhouette, hasPalette].filter(Boolean).length >= 2
 }
 
+function mapAuthoritySourceV2(value = '') {
+  return normalizeAuthoritySourceV2(value)
+}
+
+function mapLegacyDispositionToLifecycle(value = '') {
+  const disposition = normalizeNameToken(value || '')
+  if (disposition === 'accepted') return 'approved'
+  if (disposition === 'needs_review') return 'needs_review'
+  if (disposition === 'abstained') return 'draft'
+  return ''
+}
+
+function normalizeAuthorityLifecycleCandidate({
+  projection = {},
+  keyCharacter = false,
+} = {}) {
+  const lifecycle = normalizeNameToken(projection?.lifecycle || '')
+  if (['draft', 'needs_review', 'approved', 'retired'].includes(lifecycle)) {
+    return { lifecycle, hybridLegacyPrior: false }
+  }
+  const mapped = mapLegacyDispositionToLifecycle(projection?.selectedDisposition)
+  if (mapped) return { lifecycle: mapped, hybridLegacyPrior: false }
+  const hasSource = Boolean(mapAuthoritySourceV2(projection?.selectedSource))
+  const hasValue = Boolean((projection?.selectedValue || projection?.userFacingDetailView || '').trim())
+  if (hasSource && hasValue) {
+    return {
+      lifecycle: keyCharacter ? 'needs_review' : 'draft',
+      hybridLegacyPrior: true,
+    }
+  }
+  return { lifecycle: 'draft', hybridLegacyPrior: false }
+}
+
+function projectedOrLegacySource(source = '') {
+  const normalized = mapAuthoritySourceV2(source)
+  return normalized === 'projected' || normalized === 'legacy_derived'
+}
+
 function sanitizeAuthorityInputCharacter(character = {}) {
   const projectionDerived = isProjectionDerivedPriorRecord(character)
   const biometricProjection = character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
@@ -2023,46 +2038,94 @@ function sanitizeAuthorityInputCharacter(character = {}) {
   const stylingProjection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
     ? character.characterSheetVariantProjection
     : {}
-  const biometricSource = normalizeNameToken(biometricProjection?.selectedSource || '')
-  const stylingSource = normalizeNameToken(stylingProjection?.selectedSource || '')
+  const detailTier = normalizeNameToken(character?.characterSheetPrincipleState?.detailTier || '')
+  const keyCharacter = detailTier === 'a' || Boolean(character?.recurringMainAuthorityState?.recurringMain)
+  const biometricSource = mapAuthoritySourceV2(biometricProjection?.selectedSource || '')
+  const stylingSource = mapAuthoritySourceV2(stylingProjection?.selectedSource || '')
   const biometricSelected = (biometricProjection?.selectedValue || biometricProjection?.userFacingDetailView || '').trim()
   const stylingSelected = (stylingProjection?.selectedValue || stylingProjection?.userFacingDetailView || '').trim()
+  const biometricLifecycle = normalizeAuthorityLifecycleCandidate({ projection: biometricProjection, keyCharacter })
+  const stylingLifecycle = normalizeAuthorityLifecycleCandidate({ projection: stylingProjection, keyCharacter })
 
   const biometricFromManualOrAuthorIntent = (
     biometricSource === 'manual_override'
-    || biometricSource === 'author_intent_biometric_detail'
+    || biometricSource === 'author_intent'
   ) && hasBiometricAuthorityCoverage(biometricSelected)
   const stylingFromManualOrAuthorIntent = (
     stylingSource === 'manual_override'
-    || stylingSource === 'author_intent_base_detail'
+    || stylingSource === 'author_intent'
   ) && hasStylingAuthorityCoverage(stylingSelected)
 
-  const allowRawBiometric = !projectionDerived || biometricFromManualOrAuthorIntent
-  const allowRawStyling = !projectionDerived || stylingFromManualOrAuthorIntent
+  const trustedPriorBiometric = (
+    biometricSource === 'trusted_prior'
+    && biometricLifecycle.lifecycle === 'approved'
+    && !biometricLifecycle.hybridLegacyPrior
+    && hasBiometricAuthorityCoverage(biometricSelected)
+  )
+  const trustedPriorStyling = (
+    stylingSource === 'trusted_prior'
+    && stylingLifecycle.lifecycle === 'approved'
+    && !stylingLifecycle.hybridLegacyPrior
+    && hasStylingAuthorityCoverage(stylingSelected)
+  )
+
+  const allowRawBiometric = !projectionDerived || biometricFromManualOrAuthorIntent || trustedPriorBiometric
+  const allowRawStyling = !projectionDerived || stylingFromManualOrAuthorIntent || trustedPriorStyling
 
   const biometricAuthorityValue = biometricFromManualOrAuthorIntent
     ? biometricSelected
-    : (allowRawBiometric ? (character?.biometric_description_en || '') : '')
+    : (trustedPriorBiometric
+      ? biometricSelected
+      : (allowRawBiometric ? (character?.biometric_description_en || '') : ''))
   const stylingAuthorityValue = stylingFromManualOrAuthorIntent
     ? stylingSelected
-    : (allowRawStyling ? (character?.base_styling_core_en || character?.styling_description_en || '') : '')
+    : (trustedPriorStyling
+      ? stylingSelected
+      : (allowRawStyling ? (character?.base_styling_core_en || character?.styling_description_en || '') : ''))
+
+  const sanitizedBiometricProjection = {
+    ...biometricProjection,
+    selectedSource: biometricSource || '',
+    selectedValue: projectedOrLegacySource(biometricSource) ? '' : biometricSelected,
+    userFacingDetailView: projectedOrLegacySource(biometricSource) ? '' : biometricSelected,
+    lifecycle: biometricLifecycle.lifecycle,
+    selectedDisposition: biometricProjection?.selectedDisposition || '',
+    hybridLegacyPrior: Boolean(biometricLifecycle.hybridLegacyPrior),
+  }
+  const sanitizedStylingProjection = {
+    ...stylingProjection,
+    selectedSource: stylingSource || '',
+    selectedValue: projectedOrLegacySource(stylingSource) ? '' : stylingSelected,
+    userFacingDetailView: projectedOrLegacySource(stylingSource) ? '' : stylingSelected,
+    lifecycle: stylingLifecycle.lifecycle,
+    selectedDisposition: stylingProjection?.selectedDisposition || '',
+    hybridLegacyPrior: Boolean(stylingLifecycle.hybridLegacyPrior),
+  }
 
   return {
     ...character,
     biometric_description_en: biometricAuthorityValue,
-    sheet_biometric_description_en: allowRawBiometric ? (character?.sheet_biometric_description_en || '') : '',
-    sheet_biometric_summary_en: allowRawBiometric ? (character?.sheet_biometric_summary_en || '') : '',
-    sheet_identity_summary_en: allowRawBiometric ? (character?.sheet_identity_summary_en || '') : '',
+    sheet_biometric_description_en: '',
+    sheet_biometric_summary_en: '',
+    sheet_identity_summary_en: '',
     base_styling_core_en: stylingAuthorityValue,
     styling_description_en: allowRawStyling ? (character?.styling_description_en || '') : '',
-    sheet_base_styling_en: allowRawStyling ? (character?.sheet_base_styling_en || '') : '',
-    sheet_styling_summary_en: allowRawStyling ? (character?.sheet_styling_summary_en || '') : '',
+    sheet_base_styling_en: '',
+    sheet_styling_summary_en: '',
+    characterSheetBiometricProjection: sanitizedBiometricProjection,
+    characterSheetVariantProjection: sanitizedStylingProjection,
     __authorityInputMeta: {
       projectionDerived,
       biometricSource,
       stylingSource,
       biometricFromManualOrAuthorIntent,
       stylingFromManualOrAuthorIntent,
+      trustedPriorBiometric,
+      trustedPriorStyling,
+      biometricLifecycle: biometricLifecycle.lifecycle,
+      stylingLifecycle: stylingLifecycle.lifecycle,
+      hybridBiometricPrior: Boolean(biometricLifecycle.hybridLegacyPrior),
+      hybridStylingPrior: Boolean(stylingLifecycle.hybridLegacyPrior),
       ignoredProjectedBiometric: projectionDerived && !biometricFromManualOrAuthorIntent,
       ignoredProjectedStyling: projectionDerived && !stylingFromManualOrAuthorIntent,
     },
@@ -2623,6 +2686,10 @@ function filterVariantSuggestions(baseDescription, variants = [], options = {}) 
     })
 }
 
+function applyMaterializedCharacterSheetAuthority(character = {}, context = {}) {
+  return applyMaterializedCharacterSheetAuthorityStateful(character, context)
+}
+
 function buildCharacterRecord({
   id,
   name,
@@ -2692,146 +2759,54 @@ function buildCharacterRecord({
       defaultOutfitState: (default_outfit_state_en || '').trim(),
     }),
   }
-  const approvedBiometricProjection = buildCharacterBiometricProjectionState(record)
-  const approvedBiometric = (
-    approvedBiometricProjection?.selectedValue
-    || approvedBiometricProjection?.userFacingDetailView
-    || getCharacterSheetApprovedBiometricProse(record)
-    || ''
-  ).trim()
-  const approvedStyling = getCharacterSheetApprovedStylingProse(record)
-  const approvedStylingProjection = buildCharacterStylingProjectionState(record)
   const lowInfoStylingUnknown = /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(record.sheet_unknown_styling_en)
     || /^Unknown:\s*stable\s+(?:hair|silhouette|footwear)\s+anchor/i.test(record.sheet_styling_summary_en)
-  const selectedStylingValue = approvedStyling || approvedStylingProjection?.selectedValue || ''
-  const legacyStylingFields = deriveLegacyStylingFields({
-    base_styling_core_en: record.base_styling_core_en,
-    styling_description_en: record.styling_description_en,
-    sheet_base_styling_en: record.sheet_base_styling_en,
-    sheet_styling_summary_en: record.sheet_styling_summary_en,
-    projection: approvedStylingProjection,
-    selectedValue: selectedStylingValue,
+  const materialized = applyMaterializedCharacterSheetAuthority(record, {
+    detailTier: record?.characterSheetPrincipleState?.detailTier || '',
   })
   return {
-    ...record,
-    biometric_description_en: approvedBiometric || record.biometric_description_en,
-    sheet_biometric_description_en: '',
-    sheet_biometric_summary_en: '',
-    sheet_identity_summary_en: '',
-    ...legacyStylingFields,
+    ...materialized,
     sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : record.sheet_unknown_styling_en,
-    characterSheetBiometricProjection: {
-      ...approvedBiometricProjection,
-      selectedValue: approvedBiometric || approvedBiometricProjection?.selectedValue || '',
-      userFacingDetailView: approvedBiometric || approvedBiometricProjection?.userFacingDetailView || '',
-    },
-    characterSheetVariantProjection: {
-      ...approvedStylingProjection,
-      selectedValue: selectedStylingValue || approvedStylingProjection?.selectedValue || '',
-      userFacingDetailView: selectedStylingValue || approvedStylingProjection?.userFacingDetailView || '',
-    },
-  }
-}
-
-function deriveLegacyStylingFields({
-  base_styling_core_en = '',
-  styling_description_en = '',
-  sheet_base_styling_en = '',
-  sheet_styling_summary_en = '',
-  projection = {},
-  selectedValue = '',
-} = {}) {
-  const normalize = (value) => (typeof value === 'string' ? value.trim() : '')
-  const normalizedSelected = normalize(selectedValue)
-  const normalizedProjectionSelected = normalize(projection?.selectedValue || projection?.userFacingDetailView)
-  const preferredBase = normalize(projection?.authorIntent?.baseAppearanceHeadline)
-  const sourceBase = preferredBase
-    || normalizedSelected
-    || normalizedProjectionSelected
-
-  return {
-    // Keep exactly one legacy user-facing styling field authoritative so
-    // downstream concatenation paths cannot surface the same selected value
-    // multiple times. Rich detail remains available in projection state.
-    base_styling_core_en: sourceBase,
-    styling_description_en: '',
-    sheet_base_styling_en: '',
-    sheet_styling_summary_en: '',
   }
 }
 
 function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '') {
   const manualValue = (nextBiometric || '').trim()
-  const projectionSeed = {
-    ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
-      ? character.characterSheetBiometricProjection
-      : {}),
-    selectedSource: 'manual_override',
-    selectedValue: manualValue,
-    userFacingDetailView: manualValue,
-  }
-  const projection = buildCharacterBiometricProjectionState({
+  return applyMaterializedCharacterSheetAuthority({
     ...character,
     biometric_description_en: manualValue,
-    characterSheetBiometricProjection: projectionSeed,
-  })
-  const selected = (projection?.selectedValue || manualValue || '').trim()
-  return {
-    ...character,
-    biometric_description_en: selected,
-    sheet_biometric_description_en: '',
-    sheet_grounded_biometric_en: '',
-    sheet_style_default_biometric_en: '',
-    sheet_unknown_biometric_en: '',
-    sheet_biometric_summary_en: '',
-    sheet_identity_summary_en: '',
     characterSheetBiometricProjection: {
-      ...projection,
+      ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
+        ? character.characterSheetBiometricProjection
+        : {}),
       selectedSource: 'manual_override',
-      selectedValue: selected,
-      userFacingDetailView: selected,
+      selectedValue: manualValue,
+      userFacingDetailView: manualValue,
     },
-  }
+  }, {
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    manualOverride: { biometric: manualValue },
+  })
 }
 
 function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
   const manualValue = (nextStyling || '').trim()
-  const projectionSeed = {
-    ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
-      ? character.characterSheetVariantProjection
-      : {}),
-    selectedSource: 'manual_override',
-    selectedValue: manualValue,
-    userFacingDetailView: manualValue,
-    activeVariantId: '',
-  }
-  const projection = buildCharacterStylingProjectionState({
+  return applyMaterializedCharacterSheetAuthority({
     ...character,
     base_styling_core_en: manualValue,
-    styling_description_en: '',
-    sheet_base_styling_en: '',
-    sheet_styling_summary_en: '',
-    characterSheetVariantProjection: projectionSeed,
-  })
-  const selected = (projection?.selectedValue || manualValue || '').trim()
-  const legacyStylingFields = deriveLegacyStylingFields({
-    projection,
-    selectedValue: selected,
-  })
-  return {
-    ...character,
-    ...legacyStylingFields,
-    sheet_grounded_styling_en: '',
-    sheet_style_default_styling_en: '',
-    sheet_unknown_styling_en: '',
     characterSheetVariantProjection: {
-      ...projection,
+      ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+        ? character.characterSheetVariantProjection
+        : {}),
       selectedSource: 'manual_override',
-      selectedValue: selected,
-      userFacingDetailView: selected,
+      selectedValue: manualValue,
+      userFacingDetailView: manualValue,
       activeVariantId: '',
     },
-  }
+  }, {
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    manualOverride: { styling: manualValue },
+  })
 }
 
 function describeTaxonomyReview(character = {}) {
@@ -2946,13 +2921,32 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   const [editingBiometric, setEditingBiometric] = useState(false)
   const [editingStyling,   setEditingStyling]   = useState(false)
   const [nameVal,          setNameVal]          = useState(character.name)
-  const [bioVal,           setBioVal]           = useState(getCharacterSheetApprovedBiometricProse(character))
-  const [stylingVal,       setStylingVal]       = useState(getCharacterSheetApprovedStylingProse(character))
+  const [bioVal,           setBioVal]           = useState(getCharacterSheetEditBiometricInitialValue(character))
+  const [stylingVal,       setStylingVal]       = useState(getCharacterSheetEditStylingInitialValue(character))
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
   const activeEmotions = getCharacterEmotionSelectionState(character)
-  const displayBiometric = getCharacterSheetDisplayBiometric(character)
-  const displayStyling = getCharacterSheetDisplayStyling(character)
+  const displayBiometric = getCharacterSheetReviewBiometricDisplay(character)
+  const displayStyling = getCharacterSheetReviewStylingDisplay(character)
+  const authorityDiagnostics = (
+    character?.characterSheetAuthorityV2?.diagnostics && typeof character.characterSheetAuthorityV2.diagnostics === 'object'
+  )
+    ? character.characterSheetAuthorityV2.diagnostics
+    : (materializeCharacterSheetAuthority(character, {
+      detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    })?.diagnostics || {})
+  const biometricUnknownStateLabel = (
+    !displayBiometric
+    && !(authorityDiagnostics?.reviewDisplay?.biometric || '').trim()
+    && !(authorityDiagnostics?.candidateDisplay?.biometric || '').trim()
+    && (authorityDiagnostics?.valueState?.biometric || '') === 'unknown'
+  ) ? '\uD655\uC815 \uAC00\uB2A5\uD55C \uC678\uD615 \uADFC\uAC70 \uBD80\uC871' : ''
+  const stylingUnknownStateLabel = (
+    !displayStyling
+    && !(authorityDiagnostics?.reviewDisplay?.styling || '').trim()
+    && !(authorityDiagnostics?.candidateDisplay?.styling || '').trim()
+    && (authorityDiagnostics?.valueState?.styling || '') === 'unknown'
+  ) ? '\uD655\uC815 \uAC00\uB2A5\uD55C \uC678\uD615 \uADFC\uAC70 \uBD80\uC871' : ''
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
@@ -3045,8 +3039,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || '(없음)'}</p>
-                  <button onClick={() => { setBioVal(getCharacterSheetApprovedBiometricProse(character)); setEditingBiometric(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || biometricUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
+                  <button onClick={() => { setBioVal(getCharacterSheetEditBiometricInitialValue(character)); setEditingBiometric(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -3066,8 +3060,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 />
               ) : (
                 <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || '(없음)'}</p>
-                  <button onClick={() => { setStylingVal(getCharacterSheetApprovedStylingProse(character)); setEditingStyling(true) }}
+                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || stylingUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
+                  <button onClick={() => { setStylingVal(getCharacterSheetEditStylingInitialValue(character)); setEditingStyling(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -3951,6 +3945,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   const locations  = data.locations  || []
   const step3RunRecords = Array.isArray(data.step3AnalysisState?.runRecords) ? data.step3AnalysisState.runRecords : []
   const latestStep3RunRecord = step3RunRecords[step3RunRecords.length - 1] || null
+  const persistedAnalysisWarning = typeof latestStep3RunRecord?.warningMessage === 'string'
+    ? latestStep3RunRecord.warningMessage.trim()
+    : ''
+  const visibleAnalysisWarning = analysisWarning || persistedAnalysisWarning || null
   const verificationSummary = buildStep3VerificationSummary(verificationRuns)
   const verificationInProgress = isVerificationHarnessRunningStatus(verificationStatus)
 
@@ -4788,13 +4786,21 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         const selectedStyling = character?.characterSheetVariantProjection?.selectedValue
           || character?.characterSheetVariantProjection?.userFacingDetailView
           || ''
-        const biometricDisposition = biometricProjection?.selectedDisposition || (selectedBiometric ? 'accepted' : 'abstained')
-        const stylingDisposition = stylingProjection?.selectedDisposition || (selectedStyling ? 'accepted' : 'abstained')
+        const biometricLifecycle = normalizeNameToken(
+          biometricProjection?.lifecycle
+          || mapLegacyDispositionToLifecycle(biometricProjection?.selectedDisposition)
+          || (selectedBiometric ? 'approved' : 'draft')
+        ) || 'draft'
+        const stylingLifecycle = normalizeNameToken(
+          stylingProjection?.lifecycle
+          || mapLegacyDispositionToLifecycle(stylingProjection?.selectedDisposition)
+          || (selectedStyling ? 'approved' : 'draft')
+        ) || 'draft'
         const sourceLabelMismatch = Boolean(biometricProjection?.sourceLabelMismatch || stylingProjection?.sourceLabelMismatch)
         const selectedAuthorityRejected = Boolean(biometricProjection?.selectedAuthorityRejected || stylingProjection?.selectedAuthorityRejected)
         const requiresReview = (
-          biometricDisposition === 'needs_review'
-          || stylingDisposition === 'needs_review'
+          biometricLifecycle === 'needs_review'
+          || stylingLifecycle === 'needs_review'
           || Boolean(biometricProjection?.requiresReview)
           || Boolean(stylingProjection?.requiresReview)
         )
@@ -4819,12 +4825,14 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             biometric: {
               selectedSource: biometricProjection?.selectedSource || '',
               selectedValue: selectedBiometric,
-              disposition: biometricDisposition,
+              lifecycle: biometricLifecycle,
+              selectedDispositionLegacy: biometricProjection?.selectedDispositionLegacy || biometricProjection?.selectedDisposition || '',
             },
             styling: {
               selectedSource: stylingProjection?.selectedSource || '',
               selectedValue: selectedStyling,
-              disposition: stylingDisposition,
+              lifecycle: stylingLifecycle,
+              selectedDispositionLegacy: stylingProjection?.selectedDispositionLegacy || stylingProjection?.selectedDisposition || '',
             },
           },
           rerunPriorInput: rerunPrior
@@ -4853,25 +4861,38 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               lowInfo: Boolean(biometricProjection?.biometricLowInfo),
               ageOnly: Boolean(biometricProjection?.biometricAgeOnly),
               roleTextInBiometric: Boolean(biometricProjection?.roleTextInBiometric),
-              disposition: biometricDisposition,
+              lifecycle: biometricLifecycle,
               unresolvedRequiredFields: asArray(biometricProjection?.unresolvedRequiredFields),
             },
             styling: {
               score: Number.isFinite(stylingProjection?.qualityScore) ? stylingProjection.qualityScore : 0,
               lowInfo: Boolean(stylingProjection?.stylingLowInfo),
               singleAxisOnly: Boolean(stylingProjection?.stylingSingleAxisOnly),
-              disposition: stylingDisposition,
+              lifecycle: stylingLifecycle,
               unresolvedRequiredFields: asArray(stylingProjection?.unresolvedRequiredFields),
             },
+            finalAuthorityLifecycle: (
+              biometricLifecycle === 'approved' && stylingLifecycle === 'approved'
+            ) ? 'approved' : (requiresReview ? 'needs_review' : 'draft'),
             finalAuthorityDisposition: (
-              biometricDisposition === 'accepted' && stylingDisposition === 'accepted'
+              biometricLifecycle === 'approved' && stylingLifecycle === 'approved'
             )
               ? 'accepted'
               : (requiresReview ? 'needs_review' : 'abstained'),
           },
           mismatch: {
-            biometric: Boolean(getterBiometric && selectedBiometric && getterBiometric.trim() !== selectedBiometric.trim()),
-            styling: Boolean(getterStyling && selectedStyling && getterStyling.trim() !== selectedStyling.trim()),
+            biometric: Boolean(
+              biometricLifecycle === 'approved'
+              && getterBiometric
+              && selectedBiometric
+              && getterBiometric.trim() !== selectedBiometric.trim()
+            ),
+            styling: Boolean(
+              stylingLifecycle === 'approved'
+              && getterStyling
+              && selectedStyling
+              && getterStyling.trim() !== selectedStyling.trim()
+            ),
           },
         }
       })
@@ -4908,8 +4929,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const usedConservativeFloorCharacters = [...new Set(
         characterAuthorityDiagnostics
           .filter((entry) => (
-            entry?.selectedAuthority?.biometric?.selectedSource === 'fallback_mvcs_detail'
-            || entry?.selectedAuthority?.styling?.selectedSource === 'fallback_mvcs_detail'
+            entry?.selectedAuthority?.biometric?.selectedSource === 'projected'
+            || entry?.selectedAuthority?.styling?.selectedSource === 'projected'
           ))
           .map((entry) => entry?.name)
           .filter(Boolean)
@@ -5414,10 +5435,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         </div>
         <button onClick={runAnalysis} className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors">재분석</button>
       </div>
-      {analysisWarning && (
+      {visibleAnalysisWarning && (
         <div className="mb-8 p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl">
           <div className="text-sm font-medium text-amber-300 mb-1">일부 보강은 생략되고 기본 결과로 계속 진행했습니다</div>
-          <div className="text-xs text-amber-100/80">{analysisWarning}</div>
+          <div className="text-xs text-amber-100/80">{visibleAnalysisWarning}</div>
         </div>
       )}
       <details className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/60 overflow-hidden">
@@ -5662,3 +5683,4 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     </div>
   )
 }
+

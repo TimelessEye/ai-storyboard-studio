@@ -25,18 +25,18 @@
     {
       "id": "char_0",
       "name": "언니",
-      "biometric_description_en": "She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as an adult with adult and clear head-to-body proportions",
+      "biometric_description_en": "",
       "sheet_biometric_description_en": "",
-      "sheet_grounded_biometric_en": "",
+      "sheet_grounded_biometric_en": "Her supporting biometric anchors include adult.",
       "sheet_style_default_biometric_en": "",
-      "sheet_unknown_biometric_en": "",
+      "sheet_unknown_biometric_en": "Unknown: face geometry, eye construction, brow shape, nose/mouth treatment.",
       "sheet_biometric_summary_en": "",
       "sheet_identity_summary_en": "",
-      "base_styling_core_en": "Hair",
+      "base_styling_core_en": "",
       "default_outfit_state_en": "",
       "styling_description_en": "",
       "sheet_base_styling_en": "",
-      "sheet_grounded_styling_en": "Hair.",
+      "sheet_grounded_styling_en": "",
       "sheet_style_default_styling_en": "",
       "sheet_unknown_styling_en": "",
       "sheet_wardrobe_notes_en": "",
@@ -68,120 +68,163 @@
       "variants": [],
       "variantSuggestions": [],
       "characterSheetBiometricProjection": {
-        "selectedSource": "selected_value_projection",
-        "selectedValue": "She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as an adult with adult and clear head-to-body proportions",
-        "userFacingDetailView": "She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as an adult with adult and clear head-to-body proportions",
+        "selectedSource": "detected_state",
+        "selectedValue": "",
+        "userFacingDetailView": "",
+        "selectedDispositionLegacy": "needs_review",
+        "selectedDisposition": "needs_review",
+        "lifecycle": "needs_review",
+        "selectedAuthorityRejected": true,
+        "sourceLabelMismatch": false,
+        "qualityScore": 0,
+        "biometricLowInfo": true,
+        "biometricAgeOnly": false,
+        "roleTextInBiometric": false,
+        "unresolvedRequiredFields": [
+          "face_structure_axis",
+          "feature_placement_axis",
+          "body_proportion_axis"
+        ],
+        "requiresReview": true,
         "authorIntent": {
           "biometricSummary": "",
           "source": ""
         },
         "detectedState": {
-          "slotDerivedSummary": "She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as an adult with adult and clear head-to-body proportions",
-          "baseBiometricSummary": "She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as an adult with adult and clear head-to-body proportions",
-          "legacySheetBiometricSummary": ""
+          "biometricSummary": ""
         },
         "projectedState": {
-          "projectionSource": "slot_derived_biometric_detail",
-          "projectionCandidate": "She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as an adult with adult and clear head-to-body proportions",
-          "principlePreferred": "a rounded, softer facial structure, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. older-sibling adult impression, adult and clear head-to-body proportions. soft, open resting affect"
-        }
-      },
-      "characterSheetVariantProjection": {
-        "projectionMode": "base_plus_secondary_notes",
-        "headlineSource": "base_appearance",
-        "primaryHeadline": "Hair",
-        "baseAppearanceHeadline": "Hair",
-        "baseAppearanceClauses": [
-          {
-            "type": "hair",
-            "key": "hair:hair",
-            "rawText": "Hair",
-            "detailText": "Hair",
-            "canonicalLabel": "",
-            "detailSlots": {
-              "hairMassShape": "",
-              "paletteFamily": "",
-              "stylingFamily": "",
-              "silhouetteFamily": "",
-              "removableLayer": ""
-            }
-          }
-        ],
-        "activeVariantHeadline": "",
-        "activeVariantClauses": [],
-        "activeVariantId": "",
-        "selectedSource": "author_intent_base_detail",
-        "selectedValue": "Hair",
-        "userFacingDetailView": "Hair",
-        "canonicalInternalView": {
-          "baseAppearance": [
-            {
-              "type": "hair",
-              "key": "hair:hair",
-              "canonicalLabel": "Hair",
-              "canonicalLabels": [],
-              "detailSlots": {
-                "hairMassShape": "",
-                "paletteFamily": "",
-                "stylingFamily": "",
-                "silhouetteFamily": "",
-                "removableLayer": ""
-              }
-            }
-          ],
-          "activeVariant": [],
-          "canonicalSummary": ""
-        },
-        "authorIntent": {
-          "baseAppearanceHeadline": "Hair",
-          "baseAppearanceClauses": [
-            {
-              "type": "hair",
-              "key": "hair:hair",
-              "rawText": "Hair",
-              "detailText": "Hair",
-              "canonicalLabel": "",
-              "detailSlots": {
-                "hairMassShape": "",
-                "paletteFamily": "",
-                "stylingFamily": "",
-                "silhouetteFamily": "",
-                "removableLayer": ""
-              }
-            }
-          ],
-          "activeVariantId": ""
-        },
-        "detectedState": {
-          "groundedStylingNote": "Hair",
-          "removableLayerNotes": [],
-          "generatedVariantNotes": [],
-          "removableClauses": []
+          "selectedSource": "projected",
+          "selectedValue": ""
         },
         "canonicalState": {
-          "baseAppearance": [
-            {
-              "type": "hair",
-              "key": "hair:hair",
-              "canonicalLabel": "Hair",
-              "canonicalLabels": [],
-              "detailSlots": {
-                "hairMassShape": "",
-                "paletteFamily": "",
-                "stylingFamily": "",
-                "silhouetteFamily": "",
-                "removableLayer": ""
-              }
-            }
-          ],
-          "activeVariant": [],
-          "canonicalSummary": ""
+          "selectedSource": "detected_state",
+          "selectedValue": ""
         },
-        "secondaryNotes": {
-          "groundedStylingNote": "Hair",
+        "diagnostics": {
+          "biometric": "detected_state",
+          "styling": "detected_state"
+        },
+        "reviewDisplay": ""
+      },
+      "characterSheetVariantProjection": {
+        "selectedSource": "detected_state",
+        "selectedValue": "",
+        "userFacingDetailView": "",
+        "selectedDispositionLegacy": "needs_review",
+        "selectedDisposition": "needs_review",
+        "lifecycle": "needs_review",
+        "selectedAuthorityRejected": true,
+        "sourceLabelMismatch": false,
+        "qualityScore": 0,
+        "stylingLowInfo": true,
+        "stylingSingleAxisOnly": true,
+        "unresolvedRequiredFields": [
+          "hair_axis",
+          "garment_or_silhouette_axis",
+          "palette_or_invariant_axis"
+        ],
+        "requiresReview": true,
+        "projectionMode": "base_only",
+        "headlineSource": "base_appearance",
+        "primaryHeadline": "",
+        "activeVariantId": "",
+        "canonicalInternalView": {
+          "selectedSource": "detected_state",
+          "selectedValue": ""
+        },
+        "authorIntent": {
+          "baseAppearanceHeadline": "",
+          "source": "",
+          "baseAppearanceClauses": []
+        },
+        "detectedState": {
+          "stylingSummary": "",
           "removableLayerNotes": [],
-          "generatedVariantNotes": [],
-          "wardrobeNotes": ""
+          "generatedVariantNotes": []
+        },
+        "projectedState": {
+          "selectedSource": "projected",
+          "selectedValue": ""
+        },
+        "canonicalState": {
+          "selectedSource": "detected_state",
+          "selectedValue": "",
+          "baseAppearance": []
+        },
+        "diagnostics": {
+          "biometric": "detected_state",
+          "styling": "detected_state",
+          "stylingProjection": {
+            "projectionMode": "base_only",
+            "headlineSource": "base_appearance",
+            "primaryHeadline": "",
+            "activeVariantId": ""
+          }
+        },
+        "reviewDisplay": ""
+      },
+      "characterSheetAuthorityV2": {
+        "diagnostics": {
+          "lifecycle": "needs_review",
+          "selectedSource": {
+            "biometric": "detected_state",
+            "styling": "detected_state"
+          },
+          "unresolvedRequiredFields": [
+            "face_structure_axis",
+            "feature_placement_axis",
+            "body_proportion_axis",
+            "hair_axis",
+            "garment_or_silhouette_axis",
+            "palette_or_invariant_axis"
+          ],
+          "requiresReview": true,
+          "selectedDispositionLegacy": {
+            "biometric": "needs_review",
+            "styling": "needs_review",
+            "aggregate": "needs_review"
+          },
+          "reviewDisplay": {
+            "biometric": "",
+            "styling": ""
+          },
+          "candidateDisplay": {
+            "biometric": "",
+            "styling": ""
+          },
+          "valueState": {
+            "biometric": "unknown",
+            "styling": "unknown"
+          },
+          "conflictFlags": {
+            "biometric": false,
+            "styling": false,
+            "aggregate": false
+          },
+          "sourceChannels": {
+            "biometric": {
+              "authorIntent": "",
+              "detectedState": ""
+            },
+            "styling": {
+              "authorIntent": "",
+              "detectedState": ""
+            }
+          }
+        },
+        "runFlags": {
+          "sourceLabelMismatch": false,
+          "selectedAuthorityRejected": true,
+          "requiresReview": true,
+          "unresolvedRequiredFields": [
+            "face_structure_axis",
+            "feature_placement_axis",
+            "body_proportion_axis",
+            "hair_axis",
+            "garment_or_silhouette_axis",
+            "palette_or_invariant_axis"
+          ]
         }
       },
       "biometricReviewRequired": true,
@@ -201,34 +244,42 @@
         "faceStructureHintEn": {
           "owner": "언니",
           "slot": "faceStructureHintEn",
-          "status": "accepted",
-          "selectedSource": "derived",
-          "reasons": [],
-          "value": "rounded-soft face geometry with simplified planes"
+          "status": "abstained",
+          "selectedSource": "none",
+          "reasons": [
+            "no_grounded_evidence"
+          ],
+          "value": ""
         },
         "eyeConstructionHintEn": {
           "owner": "언니",
           "slot": "eyeConstructionHintEn",
-          "status": "accepted",
-          "selectedSource": "derived",
-          "reasons": [],
-          "value": "large wide-set eyes with clean outlines and minimal internal detail"
+          "status": "abstained",
+          "selectedSource": "none",
+          "reasons": [
+            "no_grounded_evidence"
+          ],
+          "value": ""
         },
         "browHintEn": {
           "owner": "언니",
           "slot": "browHintEn",
-          "status": "accepted",
-          "selectedSource": "derived",
-          "reasons": [],
-          "value": "thin understated brows"
+          "status": "abstained",
+          "selectedSource": "none",
+          "reasons": [
+            "no_grounded_evidence"
+          ],
+          "value": ""
         },
         "noseMouthHintEn": {
           "owner": "언니",
           "slot": "noseMouthHintEn",
-          "status": "accepted",
-          "selectedSource": "derived",
-          "reasons": [],
-          "value": "tiny nose and small mouth treated as minimal marks"
+          "status": "abstained",
+          "selectedSource": "none",
+          "reasons": [
+            "no_grounded_evidence"
+          ],
+          "value": ""
         },
         "bodyFrameHintEn": {
           "owner": "언니",
@@ -238,16 +289,14 @@
           "reasons": [
             "draft_only_slot"
           ],
-          "value": "balanced medium frame with clear head-to-body proportions"
+          "value": "unobserved facial features and body proportions"
         },
         "ageBandHintEn": {
           "owner": "언니",
           "slot": "ageBandHintEn",
-          "status": "needs_review",
-          "selectedSource": "draft_only",
-          "reasons": [
-            "draft_only_slot"
-          ],
+          "status": "accepted",
+          "selectedSource": "owned_evidence",
+          "reasons": [],
           "value": "adult"
         },
         "skinToneHintEn": {
@@ -277,15 +326,13 @@
           ],
           "overlap": 0,
           "semanticOverlap": 0,
-          "differentiatingAxes": 1,
+          "differentiatingAxes": 0,
           "castDifferentiatingAxes": [
-            "maturity",
-            "silhouette",
             "restExpressionBaseline"
           ],
           "sharedCastAxes": [],
           "requiredDistinctAxes": 2,
-          "siblingResemblanceAllowed": true,
+          "siblingResemblanceAllowed": false,
           "sameFaceRisk": false
         }
       ],
@@ -293,16 +340,17 @@
         "detailTier": "A",
         "mvcsState": {
           "detailTier": "A",
-          "faceAxisCount": 4,
+          "faceAxisCount": 0,
           "required": {
             "silhouetteBodyFrame": true,
             "relativeScaleMaturity": true,
-            "faceStructureAxes": true,
+            "faceStructureAxes": false,
             "stylingFamily": false,
             "paletteFamily": false,
             "restExpressionBaseline": true
           },
           "missing": [
+            "faceStructureAxes",
             "stylingFamily",
             "paletteFamily"
           ],
@@ -311,23 +359,23 @@
         "lockProfile": {
           "role": "그 여자",
           "silhouetteBodyFrame": {
-            "silhouetteFamily": "hair",
-            "bodyFrame": "adult and clear head-to-body proportions"
+            "silhouetteFamily": "",
+            "bodyFrame": "adult and unobserved facial features and body proportions"
           },
-          "relativeScale": "older-sibling adult impression",
+          "relativeScale": "adult impression",
           "coreFeatureRatios": {
-            "faceStructure": "rounded_soft",
+            "faceStructure": "",
             "featureOverlapSlots": {
-              "faceAspectRatio": "rounder_compact",
-              "jawCheekbonePlacement": "soft_narrow_support",
+              "faceAspectRatio": "",
+              "jawCheekbonePlacement": "",
               "skullWidthPlacement": "",
-              "eyeSize": "larger_eye_read",
-              "eyeSpacing": "wide_spaced",
+              "eyeSize": "",
+              "eyeSpacing": "",
               "eyeTilt": "",
-              "noseLength": "short_nose",
-              "noseWidthProjection": "small_low_projection",
-              "mouthWidthLipRatio": "narrow_firm_mouth",
-              "browSpacingThicknessPlacement": "fine_understated_brow"
+              "noseLength": "",
+              "noseWidthProjection": "",
+              "mouthWidthLipRatio": "",
+              "browSpacingThicknessPlacement": ""
             }
           },
           "paletteFamily": "",
@@ -340,8 +388,8 @@
             "sceneLocationLeakageBlocked": true,
             "lowEvidenceNonRegression": true
           },
-          "restExpressionBaseline": "soft, open resting affect",
-          "postureBaseline": "soft, open resting affect"
+          "restExpressionBaseline": "neutral resting affect",
+          "postureBaseline": "neutral resting affect"
         },
         "flexProfile": {
           "minorFaceTuning": {
@@ -354,7 +402,9 @@
         },
         "factLayer": {
           "source": "script_grounded_fact",
-          "biometricSlots": {},
+          "biometricSlots": {
+            "ageBandHintEn": "adult"
+          },
           "stylingAnchors": {
             "hair": "",
             "silhouette": "",
@@ -364,45 +414,39 @@
         "designLayer": {
           "source": "art_direction_inference",
           "biometricSlots": {
-            "faceStructureHintEn": "rounded-soft face geometry with simplified planes",
-            "eyeConstructionHintEn": "large wide-set eyes with clean outlines and minimal internal detail",
-            "browHintEn": "thin understated brows",
-            "noseMouthHintEn": "tiny nose and small mouth treated as minimal marks",
-            "facialFeatureHintEn": "Her facial construction reads as rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks",
-            "bodyFrameHintEn": "adult and clear head-to-body proportions",
-            "ageBandHintEn": "adult"
+            "bodyFrameHintEn": "adult and unobserved facial features and body proportions"
           },
           "stylingFamily": "",
           "paletteFamily": "",
-          "restExpressionBaseline": "soft, open resting affect",
+          "restExpressionBaseline": "neutral resting affect",
           "carriesTrustedPriorIdentity": false,
           "carriesTrustedPriorStyling": false
         },
-        "restExpressionBaseline": "soft, open resting affect",
+        "restExpressionBaseline": "neutral resting affect",
         "castContrastProfile": {
           "minimumDistinctAxes": 3,
           "axes": {
-            "faceStructure": "rounded_soft",
-            "featurePlacement": "open_spaced_cluster",
+            "faceStructure": "",
+            "featurePlacement": "",
             "featureOverlapSlots": {
-              "faceAspectRatio": "rounder_compact",
-              "jawCheekbonePlacement": "soft_narrow_support",
+              "faceAspectRatio": "",
+              "jawCheekbonePlacement": "",
               "skullWidthPlacement": "",
-              "eyeSize": "larger_eye_read",
-              "eyeSpacing": "wide_spaced",
+              "eyeSize": "",
+              "eyeSpacing": "",
               "eyeTilt": "",
-              "noseLength": "short_nose",
-              "noseWidthProjection": "small_low_projection",
-              "mouthWidthLipRatio": "narrow_firm_mouth",
-              "browSpacingThicknessPlacement": "fine_understated_brow"
+              "noseLength": "",
+              "noseWidthProjection": "",
+              "mouthWidthLipRatio": "",
+              "browSpacingThicknessPlacement": ""
             },
             "maturity": "adult",
-            "bodyFrame": "adult and clear head-to-body proportions",
-            "silhouette": "hair. grounded: hair",
-            "relativeScale": "older-sibling adult impression",
+            "bodyFrame": "adult and unobserved facial features and body proportions",
+            "silhouette": "",
+            "relativeScale": "adult impression",
             "hairMassShape": "",
             "palette": "",
-            "restExpressionBaseline": "soft, open resting affect"
+            "restExpressionBaseline": "neutral resting affect"
           },
           "peerMatrix": [
             {
@@ -412,15 +456,13 @@
               ],
               "overlap": 0,
               "semanticOverlap": 0,
-              "differentiatingAxes": 1,
+              "differentiatingAxes": 0,
               "castDifferentiatingAxes": [
-                "maturity",
-                "silhouette",
                 "restExpressionBaseline"
               ],
               "sharedCastAxes": [],
               "requiredDistinctAxes": 2,
-              "siblingResemblanceAllowed": true,
+              "siblingResemblanceAllowed": false,
               "sameFaceRisk": false
             }
           ]
@@ -448,9 +490,9 @@
           "proseCompositionCarryOver": false
         },
         "userFacing": {
-          "preferredBiometricSummary": "a rounded, softer facial structure, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. older-sibling adult impression, adult and clear head-to-body proportions. soft, open resting affect.",
+          "preferredBiometricSummary": "",
           "preferredStylingBase": "",
-          "preferredStylingSummary": "Hair"
+          "preferredStylingSummary": ""
         }
       },
       "characterSceneIds": [
@@ -464,24 +506,39 @@
         "sparseIdentity": true,
         "sparseStyling": true
       },
-      "biometric2rInfluence": null,
-      "biometric2rInfluenceMode": "none"
+      "biometric2rInfluence": {
+        "status": "available",
+        "route": "biometric_recovery+contrastive_biometric_recovery",
+        "recoveredBiometric": "Her facial construction reads as round face, almond-shaped eyes with defined lids, fuller, gently arched brows, and straight nose with a slightly wider mouth.",
+        "recoveredSlots": {
+          "faceStructureHintEn": "round face",
+          "eyeConstructionHintEn": "almond-shaped eyes with defined lids",
+          "browHintEn": "fuller, gently arched brows",
+          "noseMouthHintEn": "straight nose with a slightly wider mouth",
+          "bodyFrameHintEn": "",
+          "ageBandHintEn": "",
+          "skinToneHintEn": "",
+          "distinctiveMarkers": []
+        },
+        "peerName": "엘라"
+      },
+      "biometric2rInfluenceMode": "enrichment_only"
     },
     {
       "id": "char_1",
       "name": "엘라",
-      "biometric_description_en": "Her supporting biometric anchors include child",
-      "sheet_biometric_description_en": "",
-      "sheet_grounded_biometric_en": "Her supporting biometric anchors include child.",
+      "biometric_description_en": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+      "sheet_biometric_description_en": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+      "sheet_grounded_biometric_en": "Her facial construction reads as tiny nose and small mouth treated as minimal marks.",
       "sheet_style_default_biometric_en": "",
-      "sheet_unknown_biometric_en": "Unknown: face geometry, eye construction, brow shape, nose/mouth treatment, body/frame proportions.",
-      "sheet_biometric_summary_en": "",
-      "sheet_identity_summary_en": "",
-      "base_styling_core_en": "sleeveless dress",
+      "sheet_unknown_biometric_en": "",
+      "sheet_biometric_summary_en": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+      "sheet_identity_summary_en": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+      "base_styling_core_en": "",
       "default_outfit_state_en": "",
       "styling_description_en": "",
       "sheet_base_styling_en": "",
-      "sheet_grounded_styling_en": "sleeveless dress.",
+      "sheet_grounded_styling_en": "a sleeveless dress.",
       "sheet_style_default_styling_en": "",
       "sheet_unknown_styling_en": "",
       "sheet_wardrobe_notes_en": "Primary removable layer: light pink cardigan.",
@@ -490,13 +547,13 @@
       "sheetSerializationSource": "grounded_slots",
       "removable_layers": [
         {
-          "layer_id": "cardigan_01",
-          "description_en": "A light pink cardigan.",
+          "layer_id": "light_pink_cardigan_001",
+          "description_en": "a light pink cardigan",
           "category": "outerwear",
           "evidenceScenes": [
             "block_3",
-            "엘라는 잠에서 막 깬 얼굴로 창가 앞에 서서 편지를 내려다본다. 아직 카디건을 걸치지 않은 채 민소매 원피스를 입고 있다.",
-            "엘라는 깊게 숨을 내쉰 뒤, 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다."
+            "block_20",
+            "block_24"
           ]
         }
       ],
@@ -522,144 +579,194 @@
       ],
       "combinedSheet": null,
       "variants": [],
-      "variantSuggestions": [],
+      "variantSuggestions": [
+        {
+          "variant_id": "ella_with_cardigan",
+          "variant_name": "엘라 with Light Pink Cardigan",
+          "description_en": "wearing the light pink cardigan",
+          "reference_image": null,
+          "evidenceScenes": [
+            "step3_scene_1",
+            "block_20",
+            "block_21",
+            "block_24",
+            "block_25"
+          ],
+          "activationEvidence": {
+            "locationIds": [],
+            "timeOfDay": [],
+            "keywords": [
+              "light pink cardigan"
+            ],
+            "continuityModes": [],
+            "priority": 0.95
+          },
+          "generatedBy": "auto",
+          "generationConfidence": 1,
+          "activationBundleReviewRequired": false,
+          "reviewStatus": "review_required"
+        }
+      ],
       "characterSheetBiometricProjection": {
-        "selectedSource": "author_intent_biometric_detail",
-        "selectedValue": "Her supporting biometric anchors include child",
-        "userFacingDetailView": "Her supporting biometric anchors include child",
+        "selectedSource": "manual_override",
+        "selectedValue": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+        "userFacingDetailView": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+        "selectedDispositionLegacy": "accepted",
+        "selectedDisposition": "accepted",
+        "lifecycle": "approved",
+        "selectedAuthorityRejected": false,
+        "sourceLabelMismatch": false,
+        "qualityScore": 7,
+        "biometricLowInfo": false,
+        "biometricAgeOnly": false,
+        "roleTextInBiometric": false,
+        "unresolvedRequiredFields": [],
+        "requiresReview": false,
         "authorIntent": {
           "biometricSummary": "",
           "source": ""
         },
         "detectedState": {
-          "slotDerivedSummary": "Her supporting biometric anchors include child",
-          "baseBiometricSummary": "Her supporting biometric anchors include child",
-          "legacySheetBiometricSummary": ""
+          "biometricSummary": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build. compact head-to-body proportions with a light, delicate build"
         },
         "projectedState": {
-          "projectionSource": "slot_derived_biometric_detail",
-          "projectionCandidate": "Her supporting biometric anchors include child",
-          "principlePreferred": "Her supporting biometric anchors include child"
-        }
-      },
-      "characterSheetVariantProjection": {
-        "projectionMode": "base_plus_secondary_notes",
-        "headlineSource": "base_appearance",
-        "primaryHeadline": "sleeveless dress",
-        "baseAppearanceHeadline": "sleeveless dress",
-        "baseAppearanceClauses": [
-          {
-            "type": "silhouette",
-            "key": "silhouette:dress_silhouette_family",
-            "rawText": "sleeveless dress",
-            "detailText": "sleeveless dress",
-            "canonicalLabel": "a stable dress silhouette",
-            "detailSlots": {
-              "hairMassShape": "",
-              "paletteFamily": "",
-              "stylingFamily": "dress_silhouette_family",
-              "silhouetteFamily": "a_line_dress",
-              "removableLayer": ""
-            }
-          }
-        ],
-        "activeVariantHeadline": "",
-        "activeVariantClauses": [],
-        "activeVariantId": "",
-        "selectedSource": "author_intent_base_detail",
-        "selectedValue": "sleeveless dress",
-        "userFacingDetailView": "sleeveless dress",
-        "canonicalInternalView": {
-          "baseAppearance": [
-            {
-              "type": "silhouette",
-              "key": "silhouette:dress_silhouette_family",
-              "canonicalLabel": "a stable dress silhouette",
-              "canonicalLabels": [
-                "a stable dress silhouette"
-              ],
-              "detailSlots": {
-                "hairMassShape": "",
-                "paletteFamily": "",
-                "stylingFamily": "dress_silhouette_family",
-                "silhouetteFamily": "a_line_dress",
-                "removableLayer": ""
-              }
-            }
-          ],
-          "activeVariant": [],
-          "canonicalSummary": ""
-        },
-        "authorIntent": {
-          "baseAppearanceHeadline": "sleeveless dress",
-          "baseAppearanceClauses": [
-            {
-              "type": "silhouette",
-              "key": "silhouette:dress_silhouette_family",
-              "rawText": "sleeveless dress",
-              "detailText": "sleeveless dress",
-              "canonicalLabel": "a stable dress silhouette",
-              "detailSlots": {
-                "hairMassShape": "",
-                "paletteFamily": "",
-                "stylingFamily": "dress_silhouette_family",
-                "silhouetteFamily": "a_line_dress",
-                "removableLayer": ""
-              }
-            }
-          ],
-          "activeVariantId": ""
-        },
-        "detectedState": {
-          "groundedStylingNote": "sleeveless dress",
-          "removableLayerNotes": [
-            "A light pink cardigan"
-          ],
-          "generatedVariantNotes": [],
-          "removableClauses": [
-            {
-              "type": "removable",
-              "rawText": "A light pink cardigan.",
-              "detailText": "A light pink cardigan",
-              "canonicalLabel": "A light pink cardigan"
-            }
-          ]
+          "selectedSource": "projected",
+          "selectedValue": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build"
         },
         "canonicalState": {
-          "baseAppearance": [
-            {
-              "type": "silhouette",
-              "key": "silhouette:dress_silhouette_family",
-              "canonicalLabel": "a stable dress silhouette",
-              "canonicalLabels": [
-                "a stable dress silhouette"
-              ],
-              "detailSlots": {
-                "hairMassShape": "",
-                "paletteFamily": "",
-                "stylingFamily": "dress_silhouette_family",
-                "silhouetteFamily": "a_line_dress",
-                "removableLayer": ""
-              }
-            }
-          ],
-          "activeVariant": [],
-          "canonicalSummary": ""
+          "selectedSource": "manual_override",
+          "selectedValue": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build"
         },
-        "secondaryNotes": {
-          "groundedStylingNote": "sleeveless dress",
+        "diagnostics": {
+          "biometric": "manual_override",
+          "styling": "detected_state"
+        },
+        "reviewDisplay": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build"
+      },
+      "characterSheetVariantProjection": {
+        "selectedSource": "detected_state",
+        "selectedValue": "",
+        "userFacingDetailView": "",
+        "selectedDispositionLegacy": "needs_review",
+        "selectedDisposition": "needs_review",
+        "lifecycle": "needs_review",
+        "selectedAuthorityRejected": true,
+        "sourceLabelMismatch": false,
+        "qualityScore": 0,
+        "stylingLowInfo": true,
+        "stylingSingleAxisOnly": true,
+        "unresolvedRequiredFields": [
+          "hair_axis",
+          "garment_or_silhouette_axis",
+          "palette_or_invariant_axis"
+        ],
+        "requiresReview": true,
+        "projectionMode": "base_plus_secondary_notes",
+        "headlineSource": "base_appearance",
+        "primaryHeadline": "",
+        "activeVariantId": "",
+        "canonicalInternalView": {
+          "selectedSource": "detected_state",
+          "selectedValue": ""
+        },
+        "authorIntent": {
+          "baseAppearanceHeadline": "",
+          "source": "",
+          "baseAppearanceClauses": []
+        },
+        "detectedState": {
+          "stylingSummary": "",
           "removableLayerNotes": [
-            "A light pink cardigan"
+            "light pink cardigan"
           ],
-          "generatedVariantNotes": [],
-          "wardrobeNotes": "light pink cardigan"
+          "generatedVariantNotes": []
+        },
+        "projectedState": {
+          "selectedSource": "projected",
+          "selectedValue": ""
+        },
+        "canonicalState": {
+          "selectedSource": "detected_state",
+          "selectedValue": "",
+          "baseAppearance": []
+        },
+        "diagnostics": {
+          "biometric": "manual_override",
+          "styling": "detected_state",
+          "stylingProjection": {
+            "projectionMode": "base_plus_secondary_notes",
+            "headlineSource": "base_appearance",
+            "primaryHeadline": "",
+            "activeVariantId": ""
+          }
+        },
+        "reviewDisplay": ""
+      },
+      "characterSheetAuthorityV2": {
+        "diagnostics": {
+          "lifecycle": "needs_review",
+          "selectedSource": {
+            "biometric": "manual_override",
+            "styling": "detected_state"
+          },
+          "unresolvedRequiredFields": [
+            "hair_axis",
+            "garment_or_silhouette_axis",
+            "palette_or_invariant_axis"
+          ],
+          "requiresReview": true,
+          "selectedDispositionLegacy": {
+            "biometric": "accepted",
+            "styling": "needs_review",
+            "aggregate": "needs_review"
+          },
+          "reviewDisplay": {
+            "biometric": "",
+            "styling": ""
+          },
+          "candidateDisplay": {
+            "biometric": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+            "styling": ""
+          },
+          "valueState": {
+            "biometric": "known",
+            "styling": "unknown"
+          },
+          "conflictFlags": {
+            "biometric": false,
+            "styling": false,
+            "aggregate": false
+          },
+          "sourceChannels": {
+            "biometric": {
+              "authorIntent": "",
+              "detectedState": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build. compact head-to-body proportions with a light, delicate build"
+            },
+            "styling": {
+              "authorIntent": "",
+              "detectedState": ""
+            }
+          }
+        },
+        "runFlags": {
+          "sourceLabelMismatch": false,
+          "selectedAuthorityRejected": true,
+          "requiresReview": true,
+          "unresolvedRequiredFields": [
+            "hair_axis",
+            "garment_or_silhouette_axis",
+            "palette_or_invariant_axis"
+          ]
         }
       },
-      "biometricReviewRequired": false,
-      "biometricReviewReasons": [],
-      "biometricFinalizationState": "accepted",
+      "biometricReviewRequired": true,
+      "biometricReviewReasons": [
+        "rejected_identity_slot",
+        "identity_slot_needs_review"
+      ],
+      "biometricFinalizationState": "rejected",
       "recurringMainAuthorityState": {
-        "recurringMain": false,
+        "recurringMain": true,
         "sceneCount": 1,
         "sparseIdentity": true,
         "sparseStyling": false,
@@ -670,60 +777,61 @@
         "faceStructureHintEn": {
           "owner": "엘라",
           "slot": "faceStructureHintEn",
-          "status": "abstained",
-          "selectedSource": "none",
+          "status": "needs_review",
+          "selectedSource": "draft_only",
           "reasons": [
-            "no_grounded_evidence"
+            "draft_only_slot"
           ],
-          "value": ""
+          "value": "oval face"
         },
         "eyeConstructionHintEn": {
           "owner": "엘라",
           "slot": "eyeConstructionHintEn",
-          "status": "abstained",
-          "selectedSource": "none",
+          "status": "needs_review",
+          "selectedSource": "draft_only",
           "reasons": [
-            "no_grounded_evidence"
+            "draft_only_slot"
           ],
-          "value": ""
+          "value": "large wide-set eyes with clean outlines and minimal internal detail"
         },
         "browHintEn": {
           "owner": "엘라",
           "slot": "browHintEn",
-          "status": "abstained",
-          "selectedSource": "none",
+          "status": "needs_review",
+          "selectedSource": "draft_only",
           "reasons": [
-            "no_grounded_evidence"
+            "draft_only_slot"
           ],
-          "value": ""
+          "value": "thin understated brows"
         },
         "noseMouthHintEn": {
           "owner": "엘라",
           "slot": "noseMouthHintEn",
-          "status": "abstained",
-          "selectedSource": "none",
-          "reasons": [
-            "no_grounded_evidence"
-          ],
-          "value": ""
+          "status": "accepted",
+          "selectedSource": "owned_evidence",
+          "reasons": [],
+          "value": "tiny nose and small mouth treated as minimal marks"
         },
         "bodyFrameHintEn": {
           "owner": "엘라",
           "slot": "bodyFrameHintEn",
-          "status": "abstained",
-          "selectedSource": "none",
+          "status": "rejected",
+          "selectedSource": "draft_rejected",
           "reasons": [
-            "no_grounded_evidence"
+            "draft_only_slot",
+            "generic_or_unspecified_draft"
           ],
-          "value": ""
+          "value": "compact head-to-body proportions with a light, delicate build"
         },
         "ageBandHintEn": {
           "owner": "엘라",
           "slot": "ageBandHintEn",
-          "status": "accepted",
-          "selectedSource": "owned_evidence",
-          "reasons": [],
-          "value": "child"
+          "status": "needs_review",
+          "selectedSource": "draft_only",
+          "reasons": [
+            "draft_only_slot"
+          ],
+          "value": "young adult"
         },
         "skinToneHintEn": {
           "owner": "엘라",
@@ -752,57 +860,54 @@
           ],
           "overlap": 0,
           "semanticOverlap": 0,
-          "differentiatingAxes": 1,
+          "differentiatingAxes": 0,
           "castDifferentiatingAxes": [
-            "maturity",
-            "silhouette",
             "restExpressionBaseline"
           ],
           "sharedCastAxes": [],
           "requiredDistinctAxes": 2,
-          "siblingResemblanceAllowed": true,
+          "siblingResemblanceAllowed": false,
           "sameFaceRisk": false
         }
       ],
       "characterSheetPrincipleState": {
-        "detailTier": "B",
+        "detailTier": "A",
         "mvcsState": {
-          "detailTier": "B",
-          "faceAxisCount": 0,
+          "detailTier": "A",
+          "faceAxisCount": 4,
           "required": {
             "silhouetteBodyFrame": true,
             "relativeScaleMaturity": true,
-            "faceStructureAxes": false,
+            "faceStructureAxes": true,
             "stylingFamily": true,
             "paletteFamily": false,
             "restExpressionBaseline": true
           },
           "missing": [
-            "faceStructureAxes",
             "paletteFamily"
           ],
-          "meetsFloor": true
+          "meetsFloor": false
         },
         "lockProfile": {
           "role": "그녀",
           "silhouetteBodyFrame": {
             "silhouetteFamily": "a_line_dress",
-            "bodyFrame": ""
+            "bodyFrame": "compact head-to-body proportions with a light, delicate build"
           },
-          "relativeScale": "",
+          "relativeScale": "smaller compact impression",
           "coreFeatureRatios": {
-            "faceStructure": "",
+            "faceStructure": "oval face",
             "featureOverlapSlots": {
               "faceAspectRatio": "",
               "jawCheekbonePlacement": "",
               "skullWidthPlacement": "",
-              "eyeSize": "",
-              "eyeSpacing": "",
+              "eyeSize": "larger_eye_read",
+              "eyeSpacing": "wide_spaced",
               "eyeTilt": "",
-              "noseLength": "",
-              "noseWidthProjection": "",
-              "mouthWidthLipRatio": "",
-              "browSpacingThicknessPlacement": ""
+              "noseLength": "short_nose",
+              "noseWidthProjection": "small_low_projection",
+              "mouthWidthLipRatio": "narrow_firm_mouth",
+              "browSpacingThicknessPlacement": "fine_understated_brow"
             }
           },
           "paletteFamily": "",
@@ -815,8 +920,8 @@
             "sceneLocationLeakageBlocked": true,
             "lowEvidenceNonRegression": true
           },
-          "restExpressionBaseline": "neutral resting affect",
-          "postureBaseline": "neutral resting affect"
+          "restExpressionBaseline": "neutral, composed resting affect",
+          "postureBaseline": "neutral, composed resting affect"
         },
         "flexProfile": {
           "minorFaceTuning": {
@@ -824,15 +929,17 @@
             "distinctiveMarkers": []
           },
           "minorOutfitDetails": [
-            "A light pink cardigan."
+            "a light pink cardigan"
           ],
           "accessories": [],
-          "episodicVariation": []
+          "episodicVariation": [
+            "엘라 with Light Pink Cardigan"
+          ]
         },
         "factLayer": {
           "source": "script_grounded_fact",
           "biometricSlots": {
-            "ageBandHintEn": "child"
+            "noseMouthHintEn": "tiny nose and small mouth treated as minimal marks"
           },
           "stylingAnchors": {
             "hair": "",
@@ -842,35 +949,42 @@
         },
         "designLayer": {
           "source": "art_direction_inference",
-          "biometricSlots": {},
+          "biometricSlots": {
+            "faceStructureHintEn": "oval face",
+            "eyeConstructionHintEn": "large wide-set eyes with clean outlines and minimal internal detail",
+            "browHintEn": "thin understated brows",
+            "facialFeatureHintEn": "Her facial construction reads as oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks",
+            "bodyFrameHintEn": "compact head-to-body proportions with a light, delicate build",
+            "ageBandHintEn": "young adult"
+          },
           "stylingFamily": "dress_silhouette_family",
           "paletteFamily": "",
-          "restExpressionBaseline": "neutral resting affect",
+          "restExpressionBaseline": "neutral, composed resting affect",
           "carriesTrustedPriorIdentity": false,
           "carriesTrustedPriorStyling": false
         },
-        "restExpressionBaseline": "neutral resting affect",
+        "restExpressionBaseline": "neutral, composed resting affect",
         "castContrastProfile": {
-          "minimumDistinctAxes": 2,
+          "minimumDistinctAxes": 3,
           "axes": {
-            "faceStructure": "",
-            "featurePlacement": "",
+            "faceStructure": "oval face",
+            "featurePlacement": "open_spaced_cluster",
             "featureOverlapSlots": {
               "faceAspectRatio": "",
               "jawCheekbonePlacement": "",
               "skullWidthPlacement": "",
-              "eyeSize": "",
-              "eyeSpacing": "",
+              "eyeSize": "larger_eye_read",
+              "eyeSpacing": "wide_spaced",
               "eyeTilt": "",
-              "noseLength": "",
-              "noseWidthProjection": "",
-              "mouthWidthLipRatio": "",
-              "browSpacingThicknessPlacement": ""
+              "noseLength": "short_nose",
+              "noseWidthProjection": "small_low_projection",
+              "mouthWidthLipRatio": "narrow_firm_mouth",
+              "browSpacingThicknessPlacement": "fine_understated_brow"
             },
-            "maturity": "child",
-            "bodyFrame": "",
+            "maturity": "young adult",
+            "bodyFrame": "compact_delicate",
             "silhouette": "a_line_dress",
-            "relativeScale": "",
+            "relativeScale": "smaller compact impression",
             "hairMassShape": "",
             "palette": "warm_pink",
             "restExpressionBaseline": "neutral resting affect"
@@ -883,15 +997,13 @@
               ],
               "overlap": 0,
               "semanticOverlap": 0,
-              "differentiatingAxes": 1,
+              "differentiatingAxes": 0,
               "castDifferentiatingAxes": [
-                "maturity",
-                "silhouette",
                 "restExpressionBaseline"
               ],
               "sharedCastAxes": [],
               "requiredDistinctAxes": 2,
-              "siblingResemblanceAllowed": true,
+              "siblingResemblanceAllowed": false,
               "sameFaceRisk": false
             }
           ]
@@ -919,9 +1031,9 @@
           "proseCompositionCarryOver": false
         },
         "userFacing": {
-          "preferredBiometricSummary": "Her supporting biometric anchors include child.",
+          "preferredBiometricSummary": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build. compact head-to-body proportions with a light, delicate build, a stable dress silhouette. neutral, composed resting affect.",
           "preferredStylingBase": "",
-          "preferredStylingSummary": "sleeveless dress. Primary removable layer: light pink cardigan"
+          "preferredStylingSummary": "a sleeveless dress. Primary removable layer: light pink cardigan"
         }
       },
       "characterSceneIds": [
@@ -937,19 +1049,19 @@
       },
       "biometric2rInfluence": {
         "status": "available",
-        "route": "biometric_recovery+contrastive_biometric_recovery",
-        "recoveredBiometric": "Her facial construction reads as oval face structure, large forward-facing eyes with clear iris definition and sparse lashes, soft, lightly defined brows, and tiny nose and small, softly defined mouth. Her supporting biometric anchors include a compact head-to-body ratio.",
+        "route": "contrastive_biometric_recovery",
+        "peerName": "언니",
+        "recoveredBiometric": "She has tiny nose and small neutral mouth. She has compact head-to-body proportions, light delicate build.",
         "recoveredSlots": {
-          "faceStructureHintEn": "Oval face structure with soft, unformed planes",
-          "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
-          "browHintEn": "soft, lightly defined brows",
-          "noseMouthHintEn": "tiny nose and small, softly defined mouth",
-          "bodyFrameHintEn": "Childlike proportions with a compact head-to-body ratio.",
+          "faceStructureHintEn": "",
+          "eyeConstructionHintEn": "",
+          "browHintEn": "",
+          "noseMouthHintEn": "tiny nose and small neutral mouth",
+          "bodyFrameHintEn": "compact head-to-body proportions, light delicate build",
           "ageBandHintEn": "",
           "skinToneHintEn": "",
           "distinctiveMarkers": []
-        },
-        "peerName": "언니"
+        }
       },
       "biometric2rInfluenceMode": "enrichment_only"
     }
@@ -961,7 +1073,10 @@
       "description": "Quiet interior room where the letter and childhood photo memory are handled.",
       "semantic_note_en": "Quiet interior room where the letter and childhood photo memory are handled.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     },
     {
       "id": "loc_1",
@@ -969,7 +1084,10 @@
       "description": "Interior room centered on a window-side table holding the photo and letter context.",
       "semantic_note_en": "Interior room centered on a window-side table holding the photo and letter context.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     },
     {
       "id": "loc_2",
@@ -977,7 +1095,10 @@
       "description": "A narrow alley outside the house.",
       "semantic_note_en": "A narrow alley outside the house.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     },
     {
       "id": "loc_3",
@@ -985,7 +1106,10 @@
       "description": "A path leading toward the riverside.",
       "semantic_note_en": "A path leading toward the riverside.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     },
     {
       "id": "loc_4",
@@ -993,7 +1117,10 @@
       "description": "Small dock or pier anchoring the waterside transition and boat access.",
       "semantic_note_en": "Small dock or pier anchoring the waterside transition and boat access.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     },
     {
       "id": "loc_5",
@@ -1001,7 +1128,10 @@
       "description": "Waterside edge near the dock, visually linking the river approach and boat departure.",
       "semantic_note_en": "Waterside edge near the dock, visually linking the river approach and boat departure.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     },
     {
       "id": "loc_6",
@@ -1009,7 +1139,10 @@
       "description": "Deck area of the small boat used for the later waterside scene.",
       "semantic_note_en": "Deck area of the small boat used for the later waterside scene.",
       "referencedPropIds": [],
-      "referencedCharacterIds": []
+      "referencedCharacterIds": [
+        "언니",
+        "엘라"
+      ]
     }
   ],
   "inferredLocations": [],
@@ -1072,7 +1205,7 @@
     "passOutputs": {
       "pass_0_character_index": {
         "__global__": {
-          "cacheKey": "step3-scalable-v2:pass_0_character_index:47fe394b:58560f69:v2",
+          "cacheKey": "step3-scalable-v2:pass_0_character_index:47fe394b:9ca7b81d:v2",
           "payload": {
             "characters": [
               {
@@ -1081,7 +1214,7 @@
                   "엘라"
                 ],
                 "firstAppearanceBlockId": 2,
-                "lastAppearanceBlockId": 43,
+                "lastAppearanceBlockId": 16,
                 "sceneIds": [
                   "step3_scene_1"
                 ],
@@ -1105,12 +1238,12 @@
               }
             ]
           },
-          "updatedAt": "2026-04-21T11:46:13.212Z"
+          "updatedAt": "2026-04-22T07:29:50.253Z"
         }
       },
       "pass_1a_character_evidence": {
         "언니": {
-          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:58560f69:a2552eb2",
+          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:9ca7b81d:971d55",
           "payload": {
             "characters": [
               {
@@ -1129,14 +1262,19 @@
                 ],
                 "ambiguousIdentityBlockIds": [],
                 "coreferenceClusterHints": [
-                  "어린 시절의 언니",
+                  "어린 시절의 엘라와 언니",
                   "배 위의 언니",
-                  "갑판 위의 언니"
+                  "갑판 위에 서서 엘라를 내려다보고 있는 언니",
+                  "갑판 위에서 몸을 숙이며 엘라 쪽으로 다가오는 언니"
                 ],
                 "sceneIds": [
                   "step3_scene_1"
                 ],
-                "referencedPropIds": [],
+                "referencedPropIds": [
+                  "사진",
+                  "배",
+                  "갑판"
+                ],
                 "biometric_hint_en": "",
                 "faceStructureHintEn": "",
                 "faceStructureEvidenceBlockIds": [],
@@ -1150,8 +1288,10 @@
                 "facialFeatureEvidenceBlockIds": [],
                 "bodyFrameHintEn": "",
                 "bodyFrameEvidenceBlockIds": [],
-                "ageBandHintEn": "",
-                "ageBandEvidenceBlockIds": [],
+                "ageBandHintEn": "adult",
+                "ageBandEvidenceBlockIds": [
+                  9
+                ],
                 "skinToneHintEn": "",
                 "skinToneEvidenceBlockIds": [],
                 "distinctiveMarkers": [],
@@ -1169,10 +1309,10 @@
               }
             ]
           },
-          "updatedAt": "2026-04-21T11:46:35.162Z"
+          "updatedAt": "2026-04-22T07:29:59.130Z"
         },
         "엘라": {
-          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:58560f69:5a793d66",
+          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:9ca7b81d:11679b60",
           "payload": {
             "characters": [
               {
@@ -1185,46 +1325,52 @@
                   2,
                   3,
                   5,
-                  8,
-                  9,
-                  10,
-                  36,
-                  37
+                  6,
+                  12,
+                  15,
+                  16,
+                  20
                 ],
                 "ambiguousIdentityBlockIds": [],
                 "coreferenceClusterHints": [
                   "엘라",
-                  "그녀",
-                  "입고 있다",
-                  "두 사람"
+                  "그녀"
                 ],
                 "sceneIds": [
+                  "scene_001",
                   "step3_scene_1"
                 ],
                 "referencedPropIds": [
                   "편지",
                   "사진",
-                  "수국"
+                  "카디건",
+                  "자전거"
                 ],
-                "biometric_hint_en": "",
-                "faceStructureHintEn": "",
-                "faceStructureEvidenceBlockIds": [],
-                "eyeConstructionHintEn": "",
-                "eyeConstructionEvidenceBlockIds": [],
+                "biometric_hint_en": "A character with a sleepy face, whose gaze is fixed on an object, and takes deep breaths.",
+                "faceStructureHintEn": "sleepy face",
+                "faceStructureEvidenceBlockIds": [
+                  2
+                ],
+                "eyeConstructionHintEn": "gaze fixed on the photo",
+                "eyeConstructionEvidenceBlockIds": [
+                  15
+                ],
                 "browHintEn": "",
                 "browEvidenceBlockIds": [],
-                "noseMouthHintEn": "",
-                "noseMouthEvidenceBlockIds": [],
-                "facialFeatureHintEn": "just woken up face",
+                "noseMouthHintEn": "takes a deep breath",
+                "noseMouthEvidenceBlockIds": [
+                  20
+                ],
+                "facialFeatureHintEn": "sleepy face, with a gaze fixed on an object, and takes deep breaths",
                 "facialFeatureEvidenceBlockIds": [
-                  2
+                  2,
+                  15,
+                  20
                 ],
                 "bodyFrameHintEn": "",
                 "bodyFrameEvidenceBlockIds": [],
-                "ageBandHintEn": "childhood (in photo)",
-                "ageBandEvidenceBlockIds": [
-                  9
-                ],
+                "ageBandHintEn": "",
+                "ageBandEvidenceBlockIds": [],
                 "skinToneHintEn": "",
                 "skinToneEvidenceBlockIds": [],
                 "distinctiveMarkers": [],
@@ -1238,111 +1384,142 @@
                 "firstAppearanceBlockId": 2,
                 "recurringDefaultCandidates": [
                   {
-                    "candidate_id": "ella_default_sleeveless_dress",
-                    "description_en": "sleeveless dress",
+                    "candidate_id": "sleeveless_dress_001",
+                    "description_en": "a sleeveless dress",
                     "evidenceBlockIds": [
                       3
                     ],
                     "sceneIds": [
+                      "scene_001",
                       "step3_scene_1"
                     ]
                   }
                 ],
                 "removableLayerCandidates": [
                   {
-                    "layer_id": "ella_cardigan",
-                    "description_en": "cardigan",
+                    "layer_id": "light_pink_cardigan_001",
+                    "description_en": "a light pink cardigan",
                     "category": "outerwear",
                     "evidenceBlockIds": [
-                      3
+                      3,
+                      20,
+                      24
                     ],
                     "sceneIds": [
+                      "scene_001",
                       "step3_scene_1"
                     ]
                   }
                 ],
                 "activationStateCandidates": [
                   {
-                    "state_id": "ella_cardigan_not_worn",
-                    "state_label": "not_worn",
-                    "description_en": "not wearing a cardigan",
-                    "related_layer_id": "ella_cardigan",
-                    "state_type": "removable_layer_state",
+                    "state_id": "cardigan_off_001",
+                    "state_label": "cardigan_off",
+                    "description_en": "not wearing the light pink cardigan",
+                    "related_layer_id": "light_pink_cardigan_001",
+                    "state_type": "absence",
                     "transitionBlockIds": [],
                     "carryBlockIds": [
-                      3
+                      2,
+                      3,
+                      5,
+                      6,
+                      12,
+                      15,
+                      16
                     ],
                     "sceneIds": [
+                      "scene_001",
                       "step3_scene_1"
                     ],
-                    "ownerStatus": "owner"
+                    "ownerStatus": "owned"
+                  },
+                  {
+                    "state_id": "cardigan_on_001",
+                    "state_label": "cardigan_on",
+                    "description_en": "wearing the light pink cardigan",
+                    "related_layer_id": "light_pink_cardigan_001",
+                    "state_type": "presence",
+                    "transitionBlockIds": [
+                      20
+                    ],
+                    "carryBlockIds": [
+                      20,
+                      21,
+                      24,
+                      25
+                    ],
+                    "sceneIds": [
+                      "scene_001",
+                      "step3_scene_1"
+                    ],
+                    "ownerStatus": "owned"
                   }
                 ]
               }
             ]
           },
-          "updatedAt": "2026-04-21T11:46:41.088Z"
+          "updatedAt": "2026-04-22T07:29:59.130Z"
         }
       },
       "pass_2_character_synthesis": {
         "언니": {
-          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:58560f69:b73f621",
+          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:9ca7b81d:faa191fa",
           "payload": {
-            "biometric_description_en": "Adult female. Specific facial features and body proportions are not described.",
-            "base_styling_core_en": "Hair and clothing details are not provided in the script.",
-            "styling_description_en": "Hair and clothing details are not provided in the script.",
+            "biometric_description_en": "An adult woman with unobserved facial features and body proportions.",
+            "base_styling_core_en": "Styling unobserved.",
+            "styling_description_en": "Styling unobserved.",
             "removable_layers": [],
             "generated_variants": []
           },
-          "updatedAt": "2026-04-21T11:46:50.714Z"
+          "updatedAt": "2026-04-22T07:29:59.147Z"
         },
         "엘라": {
-          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:58560f69:4ee3b78f",
+          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:9ca7b81d:dc29ddc6",
           "payload": {
-            "biometric_description_en": "",
-            "base_styling_core_en": "A sleeveless dress.",
-            "styling_description_en": "A sleeveless dress.",
+            "biometric_description_en": "A young adult with an oval face that has a naturally sleepy cast, large wide-set eyes with clean outlines and minimal internal detail, and thin understated brows. She has compact head-to-body proportions with a light, delicate build.",
+            "base_styling_core_en": "A sleeveless midi dress with a soft silhouette.",
+            "styling_description_en": "A sleeveless midi dress with a soft silhouette.",
             "removable_layers": [
               {
-                "layer_id": "cardigan_01",
+                "layer_id": "light_pink_cardigan",
                 "description_en": "A light pink cardigan.",
                 "category": "outerwear",
                 "evidenceScenes": [
-                  "엘라는 잠에서 막 깬 얼굴로 창가 앞에 서서 편지를 내려다본다. 아직 카디건을 걸치지 않은 채 민소매 원피스를 입고 있다.",
-                  "엘라는 깊게 숨을 내쉰 뒤, 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다."
+                  "initial_scene_state",
+                  "later_scene_state"
                 ]
               }
             ],
             "generated_variants": [
               {
-                "variant_id": "ella_cardigan_on",
-                "variant_name": "With Cardigan",
-                "description_en": "Wearing a light pink cardigan over her sleeveless dress.",
+                "variant_id": "ella_with_cardigan",
+                "variant_name": "Ella with Cardigan",
+                "description_en": "Wearing a light pink cardigan over her sleeveless midi dress.",
                 "activationEvidence": {
-                  "locationIds": [
-                    "room"
-                  ],
+                  "locationIds": [],
                   "timeOfDay": [
-                    "dawn"
+                    "morning"
                   ],
                   "keywords": [
                     "puts on cardigan",
-                    "cardigan"
+                    "cool",
+                    "comfort"
                   ],
                   "continuityModes": [
-                    "transition"
+                    "transition_to_state"
                   ],
                   "priority": 1
                 },
                 "evidenceScenes": [
-                  "엘라는 깊게 숨을 내쉰 뒤, 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다."
+                  "scene_end"
                 ],
                 "generatedBy": "pipeline",
                 "generationConfidence": 1
               }
             ]
           },
-          "updatedAt": "2026-04-21T11:46:56.859Z"
+          "updatedAt": "2026-04-22T07:30:19.061Z"
         }
       },
       "pass_2r_biometric_recovery": {
@@ -1354,27 +1531,27 @@
           "updatedAt": "2026-04-21T11:47:00.785Z"
         },
         "엘라:biometric_recovery:eyeConstructionHintEn+browHintEn": {
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:7c5052af",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:de296741",
           "payload": {
-            "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
-            "browHintEn": "thin understated eyebrows"
+            "eyeConstructionHintEn": "gaze fixed on the photo",
+            "browHintEn": ""
           },
-          "updatedAt": "2026-04-21T11:47:06.616Z"
+          "updatedAt": "2026-04-22T05:05:53.055Z"
         },
         "엘라:biometric_recovery:noseMouthHintEn": {
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:5fec4d4d",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:edd520ab",
           "payload": {
-            "noseMouthHintEn": "tiny nose and small neutral mouth"
+            "noseMouthHintEn": "takes a deep breath"
           },
-          "updatedAt": "2026-04-21T11:47:10.155Z"
+          "updatedAt": "2026-04-22T05:05:57.897Z"
         },
         "엘라:biometric_recovery:bodyFrameHintEn+ageBandHintEn": {
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:24fb6c34",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:67586896",
           "payload": {
             "bodyFrameHintEn": "",
-            "ageBandHintEn": "child"
+            "ageBandHintEn": "adult"
           },
-          "updatedAt": "2026-04-21T11:47:14.328Z"
+          "updatedAt": "2026-04-22T05:06:04.000Z"
         },
         "엘라:contrastive:contrastive_biometric_recovery:faceStructureHintEn": {
           "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:9715e40d",
@@ -1398,18 +1575,216 @@
           "updatedAt": "2026-04-21T11:47:39.074Z"
         },
         "엘라:contrastive:contrastive_biometric_recovery:noseMouthHintEn": {
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:2a8afdb5",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:16e9b499",
           "payload": {
-            "noseMouthHintEn": "tiny nose and small, softly defined mouth"
+            "noseMouthHintEn": "tiny nose and small neutral mouth"
           },
-          "updatedAt": "2026-04-21T11:47:45.322Z"
+          "updatedAt": "2026-04-22T07:30:25.573Z"
         },
         "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn": {
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:c9331236",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:ba7fdf1a",
           "payload": {
-            "bodyFrameHintEn": "Childlike proportions with a compact head-to-body ratio."
+            "bodyFrameHintEn": "compact head-to-body proportions, light delicate build"
           },
-          "updatedAt": "2026-04-21T11:47:51.830Z"
+          "updatedAt": "2026-04-22T07:30:31.294Z"
+        },
+        "언니:biometric_recovery:faceStructureHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:829e2707",
+          "payload": {
+            "faceStructureHintEn": "simplified oval-to-round face"
+          },
+          "updatedAt": "2026-04-22T07:30:05.108Z"
+        },
+        "언니:biometric_recovery_split:eyeConstructionHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:f925afc6",
+          "payload": {
+            "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes"
+          },
+          "updatedAt": "2026-04-22T05:06:10.216Z"
+        },
+        "언니:biometric_recovery_split:browHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:667103fa",
+          "payload": {
+            "browHintEn": "thin understated eyebrows"
+          },
+          "updatedAt": "2026-04-22T05:06:16.265Z"
+        },
+        "언니:biometric_recovery:noseMouthHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:e589a27",
+          "payload": {
+            "noseMouthHintEn": "tiny nose and small neutral mouth"
+          },
+          "updatedAt": "2026-04-22T07:30:18.111Z"
+        },
+        "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:98c10e8b",
+          "payload": {
+            "faceStructureHintEn": "round face"
+          },
+          "updatedAt": "2026-04-22T07:30:25.289Z"
+        },
+        "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:77f51f11",
+          "payload": {
+            "eyeConstructionHintEn": "almond-shaped eyes with defined lids",
+            "browHintEn": "fuller, gently arched brows"
+          },
+          "updatedAt": "2026-04-22T07:30:31.112Z"
+        },
+        "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:cdf4685b",
+          "payload": {
+            "noseMouthHintEn": "straight nose with a slightly wider mouth"
+          },
+          "updatedAt": "2026-04-22T07:30:37.080Z"
+        },
+        "언니:biometric_recovery:eyeConstructionHintEn+browHintEn": {
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:559389d",
+          "payload": {
+            "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition",
+            "browHintEn": "thin understated eyebrows"
+          },
+          "updatedAt": "2026-04-22T07:30:12.564Z"
+        }
+      },
+      "pass_1b_world_evidence": {
+        "__global__": {
+          "cacheKey": "step3-scalable-v2:pass_1b_world_evidence:47fe394b:9ca7b81d:v4",
+          "payload": {
+            "places": [
+              {
+                "name": "Quiet Room",
+                "description_en": "A quiet interior room.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              },
+              {
+                "name": "Window-side Room",
+                "description_en": "An interior room centered around a window-side table.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              },
+              {
+                "name": "Alley",
+                "description_en": "A narrow alley outside the house.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              },
+              {
+                "name": "Riverside Path",
+                "description_en": "A path leading toward the riverside.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              },
+              {
+                "name": "Dock",
+                "description_en": "A small dock or pier at the water.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              },
+              {
+                "name": "Waterside",
+                "description_en": "The waterside edge near the dock.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              },
+              {
+                "name": "Boat Deck",
+                "description_en": "The deck area of a small boat.",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "referencedPropIds": []
+              }
+            ],
+            "props": [
+              {
+                "prop_id": "prop_letter",
+                "name": "Letter",
+                "description_en": "A letter that appears in the scene.",
+                "asset_type": "prop",
+                "visual_content": "A letter that appears in the scene.",
+                "semantic_note_en": "",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "ownerName": ""
+              },
+              {
+                "prop_id": "prop_photo",
+                "name": "Photo",
+                "description_en": "A small printed photograph handled in the scene.",
+                "asset_type": "prop",
+                "visual_content": "A small printed photograph handled in the scene.",
+                "semantic_note_en": "",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "ownerName": ""
+              },
+              {
+                "prop_id": "prop_bicycle",
+                "name": "Bicycle",
+                "description_en": "A bicycle used for movement in the scene.",
+                "asset_type": "prop",
+                "visual_content": "A bicycle used for movement in the scene.",
+                "semantic_note_en": "",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "ownerName": ""
+              },
+              {
+                "prop_id": "prop_hydrangea",
+                "name": "Hydrangea Bouquet",
+                "description_en": "A bouquet of blue hydrangea flowers.",
+                "asset_type": "prop",
+                "visual_content": "A bouquet of blue hydrangea flowers.",
+                "semantic_note_en": "",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "ownerName": ""
+              },
+              {
+                "prop_id": "prop_boat",
+                "name": "Small Boat",
+                "description_en": "A small boat near the dock.",
+                "asset_type": "vehicle",
+                "visual_content": "A small boat near the dock.",
+                "semantic_note_en": "",
+                "sceneIds": [
+                  "step3_scene_1"
+                ],
+                "referencedCharacterIds": [],
+                "ownerName": ""
+              }
+            ]
+          },
+          "updatedAt": "2026-04-22T07:29:59.127Z"
         }
       }
     },
@@ -1418,37 +1793,35 @@
         "__global__": {
           "pass_id": "pass_0_character_index",
           "itemKey": "__global__",
-          "cacheKey": "step3-scalable-v2:pass_0_character_index:47fe394b:58560f69:v2",
-          "status": "completed",
-          "finishReason": "STOP",
+          "cacheKey": "step3-scalable-v2:pass_0_character_index:47fe394b:9ca7b81d:v2",
+          "status": "cached",
+          "finishReason": "CACHE_HIT",
           "tokenBudget": 1536,
           "truncated": false,
           "retryable": false,
-          "promptChars": 1731
+          "promptChars": 1730
         }
       },
       "pass_1b_world_evidence": {
         "__global__": {
           "pass_id": "pass_1b_world_evidence",
           "itemKey": "__global__",
-          "cacheKey": "step3-scalable-v2:pass_1b_world_evidence:47fe394b:58560f69:v4",
-          "status": "failed",
-          "finishReason": "MAX_TOKENS",
+          "cacheKey": "step3-scalable-v2:pass_1b_world_evidence:47fe394b:9ca7b81d:v4",
+          "status": "completed",
+          "finishReason": "STOP",
           "tokenBudget": 2048,
-          "truncated": true,
-          "retryable": true,
-          "error": "JSON 파싱 실패 — finishReason: MAX_TOKENS, 응답 미리보기: \"{\n  \"places\": [\n    {\n      \"name\": \"Quiet Room\",\n      \"description_en\": \"A qui\"",
-          "promptChars": 2935,
-          "responseShapePreview": "{\n  "
+          "truncated": false,
+          "retryable": false,
+          "promptChars": 2935
         }
       },
       "pass_1a_character_evidence": {
         "언니": {
           "pass_id": "pass_1a_character_evidence",
           "itemKey": "언니",
-          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:58560f69:a2552eb2",
-          "status": "completed",
-          "finishReason": "STOP",
+          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:9ca7b81d:971d55",
+          "status": "cached",
+          "finishReason": "CACHE_HIT",
           "tokenBudget": 6144,
           "truncated": false,
           "retryable": false,
@@ -1457,195 +1830,123 @@
         "엘라": {
           "pass_id": "pass_1a_character_evidence",
           "itemKey": "엘라",
-          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:58560f69:5a793d66",
-          "status": "completed",
-          "finishReason": "STOP",
+          "cacheKey": "step3-scalable-v2:pass_1a_character_evidence:47fe394b:9ca7b81d:11679b60",
+          "status": "cached",
+          "finishReason": "CACHE_HIT",
           "tokenBudget": 6144,
           "truncated": false,
           "retryable": false,
-          "promptChars": 2483
+          "promptChars": 2671
         }
       },
       "pass_2_character_synthesis": {
         "언니": {
           "pass_id": "pass_2_character_synthesis",
           "itemKey": "언니",
-          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:58560f69:b73f621",
-          "status": "completed",
-          "finishReason": "STOP",
+          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:9ca7b81d:faa191fa",
+          "status": "cached",
+          "finishReason": "CACHE_HIT",
           "tokenBudget": 4096,
           "truncated": false,
           "retryable": false,
-          "promptChars": 10329,
+          "promptChars": 11287,
           "route": "character_synthesis",
           "characterName": "언니"
         },
         "엘라": {
           "pass_id": "pass_2_character_synthesis",
           "itemKey": "엘라",
-          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:58560f69:4ee3b78f",
+          "cacheKey": "step3-scalable-v2:pass_2_character_synthesis:47fe394b:9ca7b81d:dc29ddc6",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 4096,
           "truncated": false,
           "retryable": false,
-          "promptChars": 10022,
+          "promptChars": 11791,
           "route": "character_synthesis",
           "characterName": "엘라"
         }
       },
       "pass_2r_biometric_recovery": {
-        "엘라:biometric_recovery:faceStructureHintEn": {
+        "언니:biometric_recovery:faceStructureHintEn": {
           "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:biometric_recovery:faceStructureHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:d3a386f5",
+          "itemKey": "언니:biometric_recovery:faceStructureHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:829e2707",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 1024,
           "truncated": false,
           "retryable": false,
-          "promptChars": 4319,
+          "promptChars": 5203,
           "route": "biometric_recovery",
-          "characterName": "엘라",
+          "characterName": "언니",
           "retryCount": 0,
           "recoveryTargets": [
             "faceStructureHintEn"
           ]
         },
-        "엘라:biometric_recovery:eyeConstructionHintEn+browHintEn": {
+        "언니:biometric_recovery:eyeConstructionHintEn+browHintEn": {
           "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:biometric_recovery:eyeConstructionHintEn+browHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:7c5052af",
+          "itemKey": "언니:biometric_recovery:eyeConstructionHintEn+browHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:559389d",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 1024,
           "truncated": false,
           "retryable": false,
-          "promptChars": 4374,
+          "promptChars": 5258,
           "route": "biometric_recovery",
-          "characterName": "엘라",
+          "characterName": "언니",
           "retryCount": 0,
           "recoveryTargets": [
             "eyeConstructionHintEn",
             "browHintEn"
           ]
         },
-        "엘라:biometric_recovery:noseMouthHintEn": {
+        "언니:biometric_recovery:noseMouthHintEn": {
           "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:biometric_recovery:noseMouthHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:5fec4d4d",
+          "itemKey": "언니:biometric_recovery:noseMouthHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:e589a27",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 1024,
           "truncated": false,
           "retryable": false,
-          "promptChars": 4322,
+          "promptChars": 5206,
           "route": "biometric_recovery",
-          "characterName": "엘라",
+          "characterName": "언니",
           "retryCount": 0,
           "recoveryTargets": [
             "noseMouthHintEn"
           ]
         },
-        "엘라:biometric_recovery:bodyFrameHintEn+ageBandHintEn": {
+        "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn": {
           "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:biometric_recovery:bodyFrameHintEn+ageBandHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:24fb6c34",
+          "itemKey": "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:98c10e8b",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 1024,
           "truncated": false,
           "retryable": false,
-          "promptChars": 4444,
-          "route": "biometric_recovery",
-          "characterName": "엘라",
-          "retryCount": 0,
-          "recoveryTargets": [
-            "bodyFrameHintEn",
-            "ageBandHintEn"
-          ]
-        },
-        "엘라:contrastive:contrastive_biometric_recovery:faceStructureHintEn": {
-          "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:contrastive:contrastive_biometric_recovery:faceStructureHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:9715e40d",
-          "status": "completed",
-          "finishReason": "STOP",
-          "tokenBudget": 1024,
-          "truncated": false,
-          "retryable": false,
-          "promptChars": 4552,
+          "promptChars": 4889,
           "route": "contrastive_biometric_recovery",
-          "characterName": "엘라",
+          "characterName": "언니",
           "retryCount": 0,
           "recoveryTargets": [
             "faceStructureHintEn"
-          ]
-        },
-        "엘라:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn": {
-          "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:ed5db597",
-          "status": "failed",
-          "finishReason": "MAX_TOKENS",
-          "tokenBudget": 1024,
-          "truncated": true,
-          "retryable": true,
-          "error": "JSON 파싱 실패 — finishReason: MAX_TOKENS, 응답 미리보기: \"{\"eyeConstructionHintEn\": \"large forward-facing eyes with clear iris definition \"",
-          "promptChars": 4607,
-          "responseShapePreview": "{",
-          "route": "contrastive_biometric_recovery",
-          "characterName": "엘라",
-          "retryCount": 0,
-          "recoveryTargets": [
-            "eyeConstructionHintEn",
-            "browHintEn"
-          ]
-        },
-        "엘라:contrastive:contrastive_biometric_recovery_split:eyeConstructionHintEn": {
-          "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:contrastive:contrastive_biometric_recovery_split:eyeConstructionHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:add2fb26",
-          "status": "completed",
-          "finishReason": "STOP",
-          "tokenBudget": 1024,
-          "truncated": false,
-          "retryable": false,
-          "promptChars": 4559,
-          "route": "contrastive_biometric_recovery_split",
-          "characterName": "엘라",
-          "retryCount": 1,
-          "recoveryTargets": [
-            "eyeConstructionHintEn"
-          ]
-        },
-        "엘라:contrastive:contrastive_biometric_recovery_split:browHintEn": {
-          "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:contrastive:contrastive_biometric_recovery_split:browHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:27aab89a",
-          "status": "completed",
-          "finishReason": "STOP",
-          "tokenBudget": 1024,
-          "truncated": false,
-          "retryable": false,
-          "promptChars": 4537,
-          "route": "contrastive_biometric_recovery_split",
-          "characterName": "엘라",
-          "retryCount": 1,
-          "recoveryTargets": [
-            "browHintEn"
           ]
         },
         "엘라:contrastive:contrastive_biometric_recovery:noseMouthHintEn": {
           "pass_id": "pass_2r_biometric_recovery",
           "itemKey": "엘라:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:2a8afdb5",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:16e9b499",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 1024,
           "truncated": false,
           "retryable": false,
-          "promptChars": 4555,
+          "promptChars": 5515,
           "route": "contrastive_biometric_recovery",
           "characterName": "엘라",
           "retryCount": 0,
@@ -1653,26 +1954,71 @@
             "noseMouthHintEn"
           ]
         },
-        "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn": {
+        "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn": {
           "pass_id": "pass_2r_biometric_recovery",
-          "itemKey": "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn",
-          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:58560f69:c9331236",
+          "itemKey": "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:77f51f11",
           "status": "completed",
           "finishReason": "STOP",
           "tokenBudget": 1024,
           "truncated": false,
           "retryable": false,
-          "promptChars": 4553,
+          "promptChars": 4944,
+          "route": "contrastive_biometric_recovery",
+          "characterName": "언니",
+          "retryCount": 0,
+          "recoveryTargets": [
+            "eyeConstructionHintEn",
+            "browHintEn"
+          ]
+        },
+        "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn": {
+          "pass_id": "pass_2r_biometric_recovery",
+          "itemKey": "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:ba7fdf1a",
+          "status": "completed",
+          "finishReason": "STOP",
+          "tokenBudget": 1024,
+          "truncated": false,
+          "retryable": false,
+          "promptChars": 5513,
           "route": "contrastive_biometric_recovery",
           "characterName": "엘라",
           "retryCount": 0,
           "recoveryTargets": [
             "bodyFrameHintEn"
           ]
+        },
+        "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn": {
+          "pass_id": "pass_2r_biometric_recovery",
+          "itemKey": "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+          "cacheKey": "step3-scalable-v2:pass_2r_biometric_recovery:47fe394b:9ca7b81d:cdf4685b",
+          "status": "completed",
+          "finishReason": "STOP",
+          "tokenBudget": 1024,
+          "truncated": false,
+          "retryable": false,
+          "promptChars": 4892,
+          "route": "contrastive_biometric_recovery",
+          "characterName": "언니",
+          "retryCount": 0,
+          "recoveryTargets": [
+            "noseMouthHintEn"
+          ]
         }
       }
     },
-    "proposalStateByCharacter": {},
+    "proposalStateByCharacter": {
+      "엘라": {
+        "eligibility": "not_eligible",
+        "reason": "usable_prior_or_not_sparse",
+        "options": [],
+        "selectedOptionId": null,
+        "approvalStatus": "unapproved",
+        "passStatus": "not_required",
+        "characterName": "엘라"
+      }
+    },
     "candidateDiagnostics": {
       "characterIndex": {
         "accepted": [
@@ -1685,17 +2031,20 @@
             "mentionBlockIds": [
               2,
               5,
+              6,
               9,
+              10,
+              12,
               14,
-              34,
-              37,
-              38,
-              43
+              16
             ],
-            "explicitWardrobeBlockIds": [],
+            "explicitWardrobeBlockIds": [
+              20,
+              24
+            ],
             "mentionCount": 8,
             "firstAppearanceBlockId": 2,
-            "lastAppearanceBlockId": 43,
+            "lastAppearanceBlockId": 16,
             "sceneIds": [
               "step3_scene_1"
             ],
@@ -1704,11 +2053,12 @@
               "엘라는 손을 대지 못한 채 한동안 편지를 바라본다."
             ],
             "sourceTypes": [
+              "approved_prior_match",
               "hangul_token"
             ],
             "entityType": "character",
             "rejectReason": "",
-            "promotionReason": "hangul_name_surface"
+            "promotionReason": "approved_prior_match"
           },
           {
             "label": "언니",
@@ -1735,12 +2085,13 @@
               "시선은 오직 배 위의 언니에게 고정되어 있다."
             ],
             "sourceTypes": [
+              "approved_prior_match",
               "hangul_token",
               "recurring_role_label"
             ],
             "entityType": "character",
             "rejectReason": "",
-            "promotionReason": "recurring_role_label"
+            "promotionReason": "approved_prior_match"
           }
         ],
         "rejected": [
@@ -1839,6 +2190,119 @@
             "distinctiveMarkers": []
           },
           "peerName": "언니"
+        },
+        {
+          "source": "pass_2r_biometric_recovery",
+          "influenceMode": "enrichment_only",
+          "appliedToAuthority": false,
+          "status": "available",
+          "route": "biometric_recovery",
+          "recoveredBiometric": "Her supporting biometric anchors include adult.",
+          "recoveredSlots": {
+            "faceStructureHintEn": "",
+            "eyeConstructionHintEn": "gaze fixed on the photo",
+            "browHintEn": "",
+            "noseMouthHintEn": "takes a deep breath",
+            "bodyFrameHintEn": "",
+            "ageBandHintEn": "adult",
+            "skinToneHintEn": "",
+            "distinctiveMarkers": []
+          }
+        },
+        {
+          "source": "pass_2r_biometric_recovery",
+          "influenceMode": "enrichment_only",
+          "appliedToAuthority": false,
+          "status": "available",
+          "route": "contrastive_biometric_recovery",
+          "peerName": "언니",
+          "recoveredBiometric": "She has tiny nose and small neutral mouth. She has compact head-to-body proportions, light delicate build.",
+          "recoveredSlots": {
+            "faceStructureHintEn": "",
+            "eyeConstructionHintEn": "",
+            "browHintEn": "",
+            "noseMouthHintEn": "tiny nose and small neutral mouth",
+            "bodyFrameHintEn": "compact head-to-body proportions, light delicate build",
+            "ageBandHintEn": "",
+            "skinToneHintEn": "",
+            "distinctiveMarkers": []
+          }
+        }
+      ],
+      "언니": [
+        {
+          "source": "pass_2r_biometric_recovery",
+          "influenceMode": "enrichment_only",
+          "appliedToAuthority": false,
+          "status": "available",
+          "route": "biometric_recovery",
+          "recoveredBiometric": "Her facial construction reads as simplified oval-to-round face structure, large forward-facing eyes with clear iris definition and sparse lashes, and thin understated eyebrows.",
+          "recoveredSlots": {
+            "faceStructureHintEn": "simplified oval-to-round face structure",
+            "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+            "browHintEn": "thin understated eyebrows",
+            "noseMouthHintEn": "",
+            "bodyFrameHintEn": "",
+            "ageBandHintEn": "",
+            "skinToneHintEn": "",
+            "distinctiveMarkers": []
+          }
+        },
+        {
+          "source": "pass_2r_biometric_recovery",
+          "influenceMode": "enrichment_only",
+          "appliedToAuthority": false,
+          "status": "available",
+          "route": "biometric_recovery+contrastive_biometric_recovery",
+          "recoveredBiometric": "Her facial construction reads as round face, almond-shaped eyes with distinct, defined lids, and full, gently arched brows.",
+          "recoveredSlots": {
+            "faceStructureHintEn": "round face with soft jawline",
+            "eyeConstructionHintEn": "Almond-shaped eyes with distinct, defined lids",
+            "browHintEn": "Full, gently arched brows",
+            "noseMouthHintEn": "",
+            "bodyFrameHintEn": "",
+            "ageBandHintEn": "",
+            "skinToneHintEn": "",
+            "distinctiveMarkers": []
+          },
+          "peerName": "엘라"
+        },
+        {
+          "source": "pass_2r_biometric_recovery",
+          "influenceMode": "enrichment_only",
+          "appliedToAuthority": false,
+          "status": "available",
+          "route": "biometric_recovery",
+          "recoveredBiometric": "Her facial construction reads as simplified oval-to-round face, large forward-facing eyes with clear iris definition, thin understated eyebrows, and tiny nose and small neutral mouth.",
+          "recoveredSlots": {
+            "faceStructureHintEn": "simplified oval-to-round face",
+            "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition",
+            "browHintEn": "thin understated eyebrows",
+            "noseMouthHintEn": "tiny nose and small neutral mouth",
+            "bodyFrameHintEn": "",
+            "ageBandHintEn": "",
+            "skinToneHintEn": "",
+            "distinctiveMarkers": []
+          }
+        },
+        {
+          "source": "pass_2r_biometric_recovery",
+          "influenceMode": "enrichment_only",
+          "appliedToAuthority": false,
+          "status": "available",
+          "route": "biometric_recovery+contrastive_biometric_recovery",
+          "recoveredBiometric": "Her facial construction reads as round face, almond-shaped eyes with defined lids, fuller, gently arched brows, and straight nose with a slightly wider mouth.",
+          "recoveredSlots": {
+            "faceStructureHintEn": "round face",
+            "eyeConstructionHintEn": "almond-shaped eyes with defined lids",
+            "browHintEn": "fuller, gently arched brows",
+            "noseMouthHintEn": "straight nose with a slightly wider mouth",
+            "bodyFrameHintEn": "",
+            "ageBandHintEn": "",
+            "skinToneHintEn": "",
+            "distinctiveMarkers": []
+          },
+          "peerName": "엘라"
         }
       ]
     },
@@ -2410,15 +2874,1585 @@
             "responseShapePreview": ""
           }
         ]
+      },
+      {
+        "runId": "step3_run_1776834291896_spw7qu",
+        "scriptHash": "47fe394b",
+        "trigger": "app_ui",
+        "status": "success",
+        "startedAt": "2026-04-22T05:04:51.896Z",
+        "completedAt": "2026-04-22T05:06:40.547Z",
+        "finishedAt": "2026-04-22T05:06:40.547Z",
+        "errorMessage": "",
+        "warningMessage": "언니의 생김새 보강 패스가 생략되어 기본 분석 결과로 계속 진행했습니다. | Authority quality review required for principal cast: 언니, 엘라 | Authority diagnostics: failures=2, affected=언니, 엘라, unresolvedA=언니, 엘라",
+        "blockingReason": "",
+        "counts": {
+          "characters": 2,
+          "locations": 7,
+          "props": 5
+        },
+        "finalCharacterCount": 2,
+        "finalLocationCount": 7,
+        "finalPropCount": 5,
+        "recallSanityGate": "passed",
+        "precisionSanityGate": "passed",
+        "recallGate": "passed",
+        "precisionGate": "passed",
+        "maxTokensFailures": 1,
+        "nonBlockingMaxTokensFailures": 1,
+        "passDiagnosticsSummary": [
+          {
+            "passId": "pass_0_character_index",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 1536,
+            "promptChars": 1730,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_1b_world_evidence",
+            "status": "failed",
+            "finishReason": "MAX_TOKENS",
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 2048,
+            "promptChars": 2935,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2407,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2671,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라",
+            "route": "character_synthesis",
+            "characterName": "엘라",
+            "tokenBudget": 4096,
+            "promptChars": 11556,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니",
+            "route": "character_synthesis",
+            "characterName": "언니",
+            "tokenBudget": 4096,
+            "promptChars": 11148,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라:biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5527,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라:biometric_recovery:noseMouthHintEn",
+            "route": "biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5475,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery:faceStructureHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5064,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라:biometric_recovery:bodyFrameHintEn+ageBandHintEn",
+            "route": "biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5597,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "failed",
+            "finishReason": "MAX_TOKENS",
+            "itemKey": "언니:biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5119,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery_split:eyeConstructionHintEn",
+            "route": "biometric_recovery_split",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5071,
+            "retryCount": 1
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery_split:browHintEn",
+            "route": "biometric_recovery_split",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5049,
+            "retryCount": 1
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery:noseMouthHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5067,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4954,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5009,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4957,
+            "retryCount": 0
+          }
+        ],
+        "enrichmentDiagnostics": {
+          "엘라": [
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as large forward-facing eyes with clear iris definition and sparse lashes, thin understated eyebrows, and tiny nose and small neutral mouth. Her supporting biometric anchors include child.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+                "browHintEn": "thin understated eyebrows",
+                "noseMouthHintEn": "tiny nose and small neutral mouth",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "child",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery+contrastive_biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as oval face structure, large forward-facing eyes with clear iris definition and sparse lashes, soft, lightly defined brows, and tiny nose and small, softly defined mouth. Her supporting biometric anchors include a compact head-to-body ratio.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "Oval face structure with soft, unformed planes",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+                "browHintEn": "soft, lightly defined brows",
+                "noseMouthHintEn": "tiny nose and small, softly defined mouth",
+                "bodyFrameHintEn": "Childlike proportions with a compact head-to-body ratio.",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              },
+              "peerName": "언니"
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her supporting biometric anchors include adult.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "",
+                "eyeConstructionHintEn": "gaze fixed on the photo",
+                "browHintEn": "",
+                "noseMouthHintEn": "takes a deep breath",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "adult",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            }
+          ],
+          "언니": [
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as simplified oval-to-round face structure, large forward-facing eyes with clear iris definition and sparse lashes, and thin understated eyebrows.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "simplified oval-to-round face structure",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+                "browHintEn": "thin understated eyebrows",
+                "noseMouthHintEn": "",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery+contrastive_biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as round face, almond-shaped eyes with distinct, defined lids, and full, gently arched brows.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "round face with soft jawline",
+                "eyeConstructionHintEn": "Almond-shaped eyes with distinct, defined lids",
+                "browHintEn": "Full, gently arched brows",
+                "noseMouthHintEn": "",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              },
+              "peerName": "엘라"
+            }
+          ]
+        },
+        "characterAuthorityDiagnostics": [
+          {
+            "name": "언니",
+            "detailTier": "A",
+            "rawState": {
+              "biometric_description_en": "",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": ""
+            },
+            "getterDisplay": {
+              "biometric": "",
+              "styling": ""
+            },
+            "selectedAuthority": {
+              "biometric": {
+                "selectedSource": "detected_state",
+                "selectedValue": "",
+                "lifecycle": "needs_review",
+                "selectedDispositionLegacy": "needs_review"
+              },
+              "styling": {
+                "selectedSource": "detected_state",
+                "selectedValue": "",
+                "lifecycle": "needs_review",
+                "selectedDispositionLegacy": "needs_review"
+              }
+            },
+            "rerunPriorInput": {
+              "biometric_description_en": "",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": "",
+              "authorityMeta": {
+                "projectionDerived": true,
+                "biometricSource": "detected_state",
+                "stylingSource": "detected_state",
+                "biometricFromManualOrAuthorIntent": false,
+                "stylingFromManualOrAuthorIntent": false,
+                "trustedPriorBiometric": false,
+                "trustedPriorStyling": false,
+                "biometricLifecycle": "approved",
+                "stylingLifecycle": "needs_review",
+                "hybridBiometricPrior": false,
+                "hybridStylingPrior": false,
+                "ignoredProjectedBiometric": true,
+                "ignoredProjectedStyling": true
+              }
+            },
+            "biometricQualityScore": 0,
+            "stylingQualityScore": 0,
+            "biometricLowInfo": true,
+            "stylingLowInfo": true,
+            "biometricAgeOnly": false,
+            "stylingSingleAxisOnly": true,
+            "roleTextInBiometric": false,
+            "sourceLabelMismatch": false,
+            "selectedAuthorityRejected": true,
+            "requiresReview": true,
+            "unresolvedRequiredFields": [
+              "face_structure_axis",
+              "feature_placement_axis",
+              "body_proportion_axis",
+              "hair_axis",
+              "garment_or_silhouette_axis",
+              "palette_or_invariant_axis"
+            ],
+            "qualityEvaluation": {
+              "biometric": {
+                "score": 0,
+                "lowInfo": true,
+                "ageOnly": false,
+                "roleTextInBiometric": false,
+                "lifecycle": "needs_review",
+                "unresolvedRequiredFields": [
+                  "face_structure_axis",
+                  "feature_placement_axis",
+                  "body_proportion_axis"
+                ]
+              },
+              "styling": {
+                "score": 0,
+                "lowInfo": true,
+                "singleAxisOnly": true,
+                "lifecycle": "needs_review",
+                "unresolvedRequiredFields": [
+                  "hair_axis",
+                  "garment_or_silhouette_axis",
+                  "palette_or_invariant_axis"
+                ]
+              },
+              "finalAuthorityLifecycle": "needs_review",
+              "finalAuthorityDisposition": "needs_review"
+            },
+            "mismatch": {
+              "biometric": false,
+              "styling": false
+            }
+          },
+          {
+            "name": "엘라",
+            "detailTier": "A",
+            "rawState": {
+              "biometric_description_en": "She has oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions with a light, delicate build. Distinctive markers include oval face with a and slightly heavy eyelids",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": ""
+            },
+            "getterDisplay": {
+              "biometric": "She has oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions with a light, delicate build. Distinctive markers include oval face with a and slightly heavy eyelids",
+              "styling": ""
+            },
+            "selectedAuthority": {
+              "biometric": {
+                "selectedSource": "detected_state",
+                "selectedValue": "She has oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions with a light, delicate build. Distinctive markers include oval face with a and slightly heavy eyelids",
+                "lifecycle": "approved",
+                "selectedDispositionLegacy": "accepted"
+              },
+              "styling": {
+                "selectedSource": "projected",
+                "selectedValue": "",
+                "lifecycle": "needs_review",
+                "selectedDispositionLegacy": "needs_review"
+              }
+            },
+            "rerunPriorInput": {
+              "biometric_description_en": "",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": "",
+              "authorityMeta": {
+                "projectionDerived": true,
+                "biometricSource": "detected_state",
+                "stylingSource": "detected_state",
+                "biometricFromManualOrAuthorIntent": false,
+                "stylingFromManualOrAuthorIntent": false,
+                "trustedPriorBiometric": false,
+                "trustedPriorStyling": false,
+                "biometricLifecycle": "needs_review",
+                "stylingLifecycle": "needs_review",
+                "hybridBiometricPrior": false,
+                "hybridStylingPrior": false,
+                "ignoredProjectedBiometric": true,
+                "ignoredProjectedStyling": true
+              }
+            },
+            "biometricQualityScore": 7,
+            "stylingQualityScore": 2,
+            "biometricLowInfo": false,
+            "stylingLowInfo": true,
+            "biometricAgeOnly": false,
+            "stylingSingleAxisOnly": false,
+            "roleTextInBiometric": false,
+            "sourceLabelMismatch": false,
+            "selectedAuthorityRejected": true,
+            "requiresReview": true,
+            "unresolvedRequiredFields": [
+              "palette_or_invariant_axis"
+            ],
+            "qualityEvaluation": {
+              "biometric": {
+                "score": 7,
+                "lowInfo": false,
+                "ageOnly": false,
+                "roleTextInBiometric": false,
+                "lifecycle": "approved",
+                "unresolvedRequiredFields": []
+              },
+              "styling": {
+                "score": 2,
+                "lowInfo": true,
+                "singleAxisOnly": false,
+                "lifecycle": "needs_review",
+                "unresolvedRequiredFields": [
+                  "palette_or_invariant_axis"
+                ]
+              },
+              "finalAuthorityLifecycle": "needs_review",
+              "finalAuthorityDisposition": "needs_review"
+            },
+            "mismatch": {
+              "biometric": false,
+              "styling": false
+            }
+          }
+        ],
+        "authorityFailureCount": 2,
+        "affectedCharacters": [
+          "언니",
+          "엘라"
+        ],
+        "unresolvedATierCharacters": [
+          "언니",
+          "엘라"
+        ],
+        "usedConservativeFloorCharacters": [
+          "엘라"
+        ],
+        "requiresReviewCharacters": [
+          "언니",
+          "엘라"
+        ],
+        "diagnostics": [
+          {
+            "passId": "pass_0_character_index",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 1536,
+            "promptChars": 1730,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_1b_world_evidence",
+            "status": "failed",
+            "finishReason": "MAX_TOKENS",
+            "truncated": true,
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 2048,
+            "promptChars": 2935,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": "{\n  "
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2407,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2671,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라",
+            "route": "character_synthesis",
+            "characterName": "엘라",
+            "tokenBudget": 4096,
+            "promptChars": 11556,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니",
+            "route": "character_synthesis",
+            "characterName": "언니",
+            "tokenBudget": 4096,
+            "promptChars": 11148,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라:biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5527,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "eyeConstructionHintEn",
+              "browHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라:biometric_recovery:noseMouthHintEn",
+            "route": "biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5475,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "noseMouthHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery:faceStructureHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5064,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "faceStructureHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라:biometric_recovery:bodyFrameHintEn+ageBandHintEn",
+            "route": "biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5597,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "bodyFrameHintEn",
+              "ageBandHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "failed",
+            "finishReason": "MAX_TOKENS",
+            "truncated": true,
+            "itemKey": "언니:biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5119,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "eyeConstructionHintEn",
+              "browHintEn"
+            ],
+            "responseShapePreview": "{"
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery_split:eyeConstructionHintEn",
+            "route": "biometric_recovery_split",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5071,
+            "cache": "miss",
+            "retryCount": 1,
+            "recoveryTargets": [
+              "eyeConstructionHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery_split:browHintEn",
+            "route": "biometric_recovery_split",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5049,
+            "cache": "miss",
+            "retryCount": 1,
+            "recoveryTargets": [
+              "browHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery:noseMouthHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5067,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "noseMouthHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4954,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "faceStructureHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5009,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "eyeConstructionHintEn",
+              "browHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4957,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "noseMouthHintEn"
+            ],
+            "responseShapePreview": ""
+          }
+        ]
+      },
+      {
+        "runId": "step3_run_1776842990248_3i3h6z",
+        "scriptHash": "47fe394b",
+        "trigger": "app_ui",
+        "status": "success",
+        "startedAt": "2026-04-22T07:29:50.248Z",
+        "completedAt": "2026-04-22T07:30:37.097Z",
+        "finishedAt": "2026-04-22T07:30:37.097Z",
+        "errorMessage": "",
+        "warningMessage": "Authority quality review required for principal cast: 언니, 엘라 | Authority diagnostics: failures=2, affected=언니, 엘라, unresolvedA=언니, 엘라",
+        "blockingReason": "",
+        "counts": {
+          "characters": 2,
+          "locations": 7,
+          "props": 5
+        },
+        "finalCharacterCount": 2,
+        "finalLocationCount": 7,
+        "finalPropCount": 5,
+        "recallSanityGate": "passed",
+        "precisionSanityGate": "passed",
+        "recallGate": "passed",
+        "precisionGate": "passed",
+        "maxTokensFailures": 0,
+        "nonBlockingMaxTokensFailures": 0,
+        "passDiagnosticsSummary": [
+          {
+            "passId": "pass_0_character_index",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 1536,
+            "promptChars": 1730,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_1b_world_evidence",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 2048,
+            "promptChars": 2935,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "itemKey": "언니",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2407,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "itemKey": "엘라",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2671,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "itemKey": "언니",
+            "route": "character_synthesis",
+            "characterName": "언니",
+            "tokenBudget": 4096,
+            "promptChars": 11287,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라",
+            "route": "character_synthesis",
+            "characterName": "엘라",
+            "tokenBudget": 4096,
+            "promptChars": 11791,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery:faceStructureHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5203,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5258,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:biometric_recovery:noseMouthHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5206,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4889,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5515,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4944,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5513,
+            "retryCount": 0
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4892,
+            "retryCount": 0
+          }
+        ],
+        "enrichmentDiagnostics": {
+          "엘라": [
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as large forward-facing eyes with clear iris definition and sparse lashes, thin understated eyebrows, and tiny nose and small neutral mouth. Her supporting biometric anchors include child.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+                "browHintEn": "thin understated eyebrows",
+                "noseMouthHintEn": "tiny nose and small neutral mouth",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "child",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery+contrastive_biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as oval face structure, large forward-facing eyes with clear iris definition and sparse lashes, soft, lightly defined brows, and tiny nose and small, softly defined mouth. Her supporting biometric anchors include a compact head-to-body ratio.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "Oval face structure with soft, unformed planes",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+                "browHintEn": "soft, lightly defined brows",
+                "noseMouthHintEn": "tiny nose and small, softly defined mouth",
+                "bodyFrameHintEn": "Childlike proportions with a compact head-to-body ratio.",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              },
+              "peerName": "언니"
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her supporting biometric anchors include adult.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "",
+                "eyeConstructionHintEn": "gaze fixed on the photo",
+                "browHintEn": "",
+                "noseMouthHintEn": "takes a deep breath",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "adult",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "contrastive_biometric_recovery",
+              "peerName": "언니",
+              "recoveredBiometric": "She has tiny nose and small neutral mouth. She has compact head-to-body proportions, light delicate build.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "",
+                "eyeConstructionHintEn": "",
+                "browHintEn": "",
+                "noseMouthHintEn": "tiny nose and small neutral mouth",
+                "bodyFrameHintEn": "compact head-to-body proportions, light delicate build",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            }
+          ],
+          "언니": [
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as simplified oval-to-round face structure, large forward-facing eyes with clear iris definition and sparse lashes, and thin understated eyebrows.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "simplified oval-to-round face structure",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition and sparse lashes",
+                "browHintEn": "thin understated eyebrows",
+                "noseMouthHintEn": "",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery+contrastive_biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as round face, almond-shaped eyes with distinct, defined lids, and full, gently arched brows.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "round face with soft jawline",
+                "eyeConstructionHintEn": "Almond-shaped eyes with distinct, defined lids",
+                "browHintEn": "Full, gently arched brows",
+                "noseMouthHintEn": "",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              },
+              "peerName": "엘라"
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as simplified oval-to-round face, large forward-facing eyes with clear iris definition, thin understated eyebrows, and tiny nose and small neutral mouth.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "simplified oval-to-round face",
+                "eyeConstructionHintEn": "large forward-facing eyes with clear iris definition",
+                "browHintEn": "thin understated eyebrows",
+                "noseMouthHintEn": "tiny nose and small neutral mouth",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              }
+            },
+            {
+              "source": "pass_2r_biometric_recovery",
+              "influenceMode": "enrichment_only",
+              "appliedToAuthority": false,
+              "status": "available",
+              "route": "biometric_recovery+contrastive_biometric_recovery",
+              "recoveredBiometric": "Her facial construction reads as round face, almond-shaped eyes with defined lids, fuller, gently arched brows, and straight nose with a slightly wider mouth.",
+              "recoveredSlots": {
+                "faceStructureHintEn": "round face",
+                "eyeConstructionHintEn": "almond-shaped eyes with defined lids",
+                "browHintEn": "fuller, gently arched brows",
+                "noseMouthHintEn": "straight nose with a slightly wider mouth",
+                "bodyFrameHintEn": "",
+                "ageBandHintEn": "",
+                "skinToneHintEn": "",
+                "distinctiveMarkers": []
+              },
+              "peerName": "엘라"
+            }
+          ]
+        },
+        "characterAuthorityDiagnostics": [
+          {
+            "name": "언니",
+            "detailTier": "A",
+            "rawState": {
+              "biometric_description_en": "",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": ""
+            },
+            "getterDisplay": {
+              "biometric": "",
+              "styling": ""
+            },
+            "selectedAuthority": {
+              "biometric": {
+                "selectedSource": "detected_state",
+                "selectedValue": "",
+                "lifecycle": "needs_review",
+                "selectedDispositionLegacy": "needs_review"
+              },
+              "styling": {
+                "selectedSource": "detected_state",
+                "selectedValue": "",
+                "lifecycle": "needs_review",
+                "selectedDispositionLegacy": "needs_review"
+              }
+            },
+            "rerunPriorInput": {
+              "biometric_description_en": "",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": "",
+              "authorityMeta": {
+                "projectionDerived": true,
+                "biometricSource": "detected_state",
+                "stylingSource": "detected_state",
+                "biometricFromManualOrAuthorIntent": false,
+                "stylingFromManualOrAuthorIntent": false,
+                "trustedPriorBiometric": false,
+                "trustedPriorStyling": false,
+                "biometricLifecycle": "needs_review",
+                "stylingLifecycle": "needs_review",
+                "hybridBiometricPrior": false,
+                "hybridStylingPrior": false,
+                "ignoredProjectedBiometric": true,
+                "ignoredProjectedStyling": true
+              }
+            },
+            "biometricQualityScore": 0,
+            "stylingQualityScore": 0,
+            "biometricLowInfo": true,
+            "stylingLowInfo": true,
+            "biometricAgeOnly": false,
+            "stylingSingleAxisOnly": true,
+            "roleTextInBiometric": false,
+            "sourceLabelMismatch": false,
+            "selectedAuthorityRejected": true,
+            "requiresReview": true,
+            "unresolvedRequiredFields": [
+              "face_structure_axis",
+              "feature_placement_axis",
+              "body_proportion_axis",
+              "hair_axis",
+              "garment_or_silhouette_axis",
+              "palette_or_invariant_axis"
+            ],
+            "qualityEvaluation": {
+              "biometric": {
+                "score": 0,
+                "lowInfo": true,
+                "ageOnly": false,
+                "roleTextInBiometric": false,
+                "lifecycle": "needs_review",
+                "unresolvedRequiredFields": [
+                  "face_structure_axis",
+                  "feature_placement_axis",
+                  "body_proportion_axis"
+                ]
+              },
+              "styling": {
+                "score": 0,
+                "lowInfo": true,
+                "singleAxisOnly": true,
+                "lifecycle": "needs_review",
+                "unresolvedRequiredFields": [
+                  "hair_axis",
+                  "garment_or_silhouette_axis",
+                  "palette_or_invariant_axis"
+                ]
+              },
+              "finalAuthorityLifecycle": "needs_review",
+              "finalAuthorityDisposition": "needs_review"
+            },
+            "mismatch": {
+              "biometric": false,
+              "styling": false
+            }
+          },
+          {
+            "name": "엘라",
+            "detailTier": "A",
+            "rawState": {
+              "biometric_description_en": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build. compact head-to-body proportions with a light, delicate build",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": ""
+            },
+            "getterDisplay": {
+              "biometric": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build",
+              "styling": ""
+            },
+            "selectedAuthority": {
+              "biometric": {
+                "selectedSource": "detected_state",
+                "selectedValue": "oval face, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. smaller compact impression, young adult, compact head-to-body proportions with a light, delicate build. compact head-to-body proportions with a light, delicate build",
+                "lifecycle": "approved",
+                "selectedDispositionLegacy": "accepted"
+              },
+              "styling": {
+                "selectedSource": "detected_state",
+                "selectedValue": "",
+                "lifecycle": "needs_review",
+                "selectedDispositionLegacy": "needs_review"
+              }
+            },
+            "rerunPriorInput": {
+              "biometric_description_en": "",
+              "base_styling_core_en": "",
+              "styling_description_en": "",
+              "sheet_styling_summary_en": "",
+              "authorityMeta": {
+                "projectionDerived": true,
+                "biometricSource": "detected_state",
+                "stylingSource": "projected",
+                "biometricFromManualOrAuthorIntent": false,
+                "stylingFromManualOrAuthorIntent": false,
+                "trustedPriorBiometric": false,
+                "trustedPriorStyling": false,
+                "biometricLifecycle": "approved",
+                "stylingLifecycle": "needs_review",
+                "hybridBiometricPrior": false,
+                "hybridStylingPrior": false,
+                "ignoredProjectedBiometric": true,
+                "ignoredProjectedStyling": true
+              }
+            },
+            "biometricQualityScore": 7,
+            "stylingQualityScore": 0,
+            "biometricLowInfo": false,
+            "stylingLowInfo": true,
+            "biometricAgeOnly": false,
+            "stylingSingleAxisOnly": true,
+            "roleTextInBiometric": false,
+            "sourceLabelMismatch": false,
+            "selectedAuthorityRejected": true,
+            "requiresReview": true,
+            "unresolvedRequiredFields": [
+              "hair_axis",
+              "garment_or_silhouette_axis",
+              "palette_or_invariant_axis"
+            ],
+            "qualityEvaluation": {
+              "biometric": {
+                "score": 7,
+                "lowInfo": false,
+                "ageOnly": false,
+                "roleTextInBiometric": false,
+                "lifecycle": "approved",
+                "unresolvedRequiredFields": []
+              },
+              "styling": {
+                "score": 0,
+                "lowInfo": true,
+                "singleAxisOnly": true,
+                "lifecycle": "needs_review",
+                "unresolvedRequiredFields": [
+                  "hair_axis",
+                  "garment_or_silhouette_axis",
+                  "palette_or_invariant_axis"
+                ]
+              },
+              "finalAuthorityLifecycle": "needs_review",
+              "finalAuthorityDisposition": "needs_review"
+            },
+            "mismatch": {
+              "biometric": true,
+              "styling": false
+            }
+          }
+        ],
+        "authorityFailureCount": 2,
+        "affectedCharacters": [
+          "언니",
+          "엘라"
+        ],
+        "unresolvedATierCharacters": [
+          "언니",
+          "엘라"
+        ],
+        "usedConservativeFloorCharacters": [],
+        "requiresReviewCharacters": [
+          "언니",
+          "엘라"
+        ],
+        "diagnostics": [
+          {
+            "passId": "pass_0_character_index",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "truncated": false,
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 1536,
+            "promptChars": 1730,
+            "cache": "hit",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_1b_world_evidence",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "__global__",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 2048,
+            "promptChars": 2935,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "truncated": false,
+            "itemKey": "언니",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2407,
+            "cache": "hit",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_1a_character_evidence",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "truncated": false,
+            "itemKey": "엘라",
+            "route": "",
+            "characterName": "",
+            "tokenBudget": 6144,
+            "promptChars": 2671,
+            "cache": "hit",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "cached",
+            "finishReason": "CACHE_HIT",
+            "truncated": false,
+            "itemKey": "언니",
+            "route": "character_synthesis",
+            "characterName": "언니",
+            "tokenBudget": 4096,
+            "promptChars": 11287,
+            "cache": "hit",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2_character_synthesis",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라",
+            "route": "character_synthesis",
+            "characterName": "엘라",
+            "tokenBudget": 4096,
+            "promptChars": 11791,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery:faceStructureHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5203,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "faceStructureHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5258,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "eyeConstructionHintEn",
+              "browHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:biometric_recovery:noseMouthHintEn",
+            "route": "biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 5206,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "noseMouthHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:faceStructureHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4889,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "faceStructureHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5515,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "noseMouthHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:eyeConstructionHintEn+browHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4944,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "eyeConstructionHintEn",
+              "browHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "엘라:contrastive:contrastive_biometric_recovery:bodyFrameHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "엘라",
+            "tokenBudget": 1024,
+            "promptChars": 5513,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "bodyFrameHintEn"
+            ],
+            "responseShapePreview": ""
+          },
+          {
+            "passId": "pass_2r_biometric_recovery",
+            "status": "completed",
+            "finishReason": "STOP",
+            "truncated": false,
+            "itemKey": "언니:contrastive:contrastive_biometric_recovery:noseMouthHintEn",
+            "route": "contrastive_biometric_recovery",
+            "characterName": "언니",
+            "tokenBudget": 1024,
+            "promptChars": 4892,
+            "cache": "miss",
+            "retryCount": 0,
+            "recoveryTargets": [
+              "noseMouthHintEn"
+            ],
+            "responseShapePreview": ""
+          }
+        ]
       }
     ],
     "cacheMetadata": {
       "scriptHash": "47fe394b",
-      "settingsHash": "58560f69",
+      "settingsHash": "9ca7b81d",
       "pipelineVersion": "step3-scalable-v2",
-      "updatedAt": "2026-04-21T11:46:08.145Z"
+      "updatedAt": "2026-04-22T07:29:50.252Z"
     }
   },
-  "_savedAt": "2026-04-21T12:01:20.120Z",
+  "_savedAt": "2026-04-22T07:34:05.834Z",
   "_savedStep": 3
 }

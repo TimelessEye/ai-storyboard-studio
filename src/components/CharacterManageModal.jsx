@@ -2,13 +2,12 @@ import { useState, useRef } from 'react'
 import { generateStructuredText, generateImage, buildDescriptionPrompt, buildSheetPrompt, CHARACTER_DESCRIPTION_SCHEMA } from '../utils/gemini'
 import { splitImageHorizontally, fileToDataUrl } from '../utils/imageUtils'
 import {
-  buildCharacterBiometricProjectionState,
-  buildCharacterStylingProjectionState,
+  applyMaterializedCharacterSheetAuthorityStateful,
   getActiveEmotionSelection,
-  getCharacterSheetApprovedBiometricProse,
-  getCharacterSheetApprovedStylingProse,
-  getCharacterSheetDisplayBiometric,
-  getCharacterSheetDisplayStyling,
+  getCharacterSheetEditBiometricInitialValue,
+  getCharacterSheetEditStylingInitialValue,
+  getCharacterSheetReviewBiometricDisplay,
+  getCharacterSheetReviewStylingDisplay,
   withCharacterEmotionAuthorIntent,
 } from '../utils/characterSheetStabilizer'
 
@@ -26,77 +25,47 @@ function buildCanonicalCharacterUpdate(character, patch = {}) {
   return { ...character, ...patch }
 }
 
+function applyMaterializedCharacterSheetAuthority(character = {}, context = {}) {
+  return applyMaterializedCharacterSheetAuthorityStateful(character, context)
+}
+
 function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '') {
   const manualValue = (nextBiometric || '').trim()
-  const projectionSeed = {
-    ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
-      ? character.characterSheetBiometricProjection
-      : {}),
-    selectedSource: 'manual_override',
-    selectedValue: manualValue,
-    userFacingDetailView: manualValue,
-  }
-  const projection = buildCharacterBiometricProjectionState({
+  return applyMaterializedCharacterSheetAuthority({
     ...character,
     biometric_description_en: manualValue,
-    characterSheetBiometricProjection: projectionSeed,
-  })
-  const selected = (projection?.selectedValue || manualValue || '').trim()
-  return {
-    ...character,
-    biometric_description_en: selected,
-    sheet_biometric_description_en: '',
-    sheet_grounded_biometric_en: '',
-    sheet_style_default_biometric_en: '',
-    sheet_unknown_biometric_en: '',
-    sheet_biometric_summary_en: '',
-    sheet_identity_summary_en: '',
     characterSheetBiometricProjection: {
-      ...projection,
+      ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
+        ? character.characterSheetBiometricProjection
+        : {}),
       selectedSource: 'manual_override',
-      selectedValue: selected,
-      userFacingDetailView: selected,
+      selectedValue: manualValue,
+      userFacingDetailView: manualValue,
     },
-  }
+  }, {
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    manualOverride: { biometric: manualValue },
+  })
 }
 
 function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
   const manualValue = (nextStyling || '').trim()
-  const projectionSeed = {
-    ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
-      ? character.characterSheetVariantProjection
-      : {}),
-    selectedSource: 'manual_override',
-    selectedValue: manualValue,
-    userFacingDetailView: manualValue,
-    activeVariantId: '',
-  }
-  const projection = buildCharacterStylingProjectionState({
+  return applyMaterializedCharacterSheetAuthority({
     ...character,
     base_styling_core_en: manualValue,
-    styling_description_en: '',
-    sheet_base_styling_en: '',
-    sheet_styling_summary_en: '',
-    characterSheetVariantProjection: projectionSeed,
-  })
-  const selected = (projection?.selectedValue || manualValue || '').trim()
-  return {
-    ...character,
-    base_styling_core_en: selected,
-    styling_description_en: '',
-    sheet_base_styling_en: '',
-    sheet_grounded_styling_en: '',
-    sheet_style_default_styling_en: '',
-    sheet_unknown_styling_en: '',
-    sheet_styling_summary_en: '',
     characterSheetVariantProjection: {
-      ...projection,
+      ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+        ? character.characterSheetVariantProjection
+        : {}),
       selectedSource: 'manual_override',
-      selectedValue: selected,
-      userFacingDetailView: selected,
+      selectedValue: manualValue,
+      userFacingDetailView: manualValue,
       activeVariantId: '',
     },
-  }
+  }, {
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    manualOverride: { styling: manualValue },
+  })
 }
 
 function getCharacterEmotionSelectionState(character) {
@@ -142,16 +111,16 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   const [editingBiometric, setEditingBiometric] = useState(false)
   const [editingStyling,   setEditingStyling]   = useState(false)
   const [nameVal,          setNameVal]          = useState(character.name)
-  const [bioVal,           setBioVal]           = useState(getCharacterSheetApprovedBiometricProse(character))
-  const [stylingVal,       setStylingVal]       = useState(getCharacterSheetApprovedStylingProse(character))
+  const [bioVal,           setBioVal]           = useState(getCharacterSheetEditBiometricInitialValue(character))
+  const [stylingVal,       setStylingVal]       = useState(getCharacterSheetEditStylingInitialValue(character))
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
   const [variantsExpanded, setVariantsExpanded] = useState(false)
   const [generatingVariantId, setGeneratingVariantId] = useState(null)
   const [variantGenError, setVariantGenError] = useState(null)
   const activeEmotions = getCharacterEmotionSelectionState(character)
-  const displayBiometric = getCharacterSheetDisplayBiometric(character)
-  const displayStyling = getCharacterSheetDisplayStyling(character)
+  const displayBiometric = getCharacterSheetReviewBiometricDisplay(character)
+  const displayStyling = getCharacterSheetReviewStylingDisplay(character)
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
@@ -263,7 +232,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
               ) : (
                 <div className="flex items-start gap-1.5 group">
                   <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || '(없음)'}</p>
-                  <button onClick={() => { setBioVal(getCharacterSheetApprovedBiometricProse(character)); setEditingBiometric(true) }}
+                  <button onClick={() => { setBioVal(getCharacterSheetEditBiometricInitialValue(character)); setEditingBiometric(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>
@@ -284,7 +253,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
               ) : (
                 <div className="flex items-start gap-1.5 group">
                   <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || '(없음)'}</p>
-                  <button onClick={() => { setStylingVal(getCharacterSheetApprovedStylingProse(character)); setEditingStyling(true) }}
+                  <button onClick={() => { setStylingVal(getCharacterSheetEditStylingInitialValue(character)); setEditingStyling(true) }}
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
                   </button>

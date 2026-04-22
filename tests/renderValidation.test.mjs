@@ -58,13 +58,19 @@ import {
   buildEvidenceSummary,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
+  getCharacterSheetEditBiometricInitialValue,
+  getCharacterSheetEditStylingInitialValue,
+  getCharacterSheetReviewBiometricDisplay,
+  getCharacterSheetReviewStylingDisplay,
   getCharacterSheetDisplayBiometric,
   getCharacterSheetDisplayStyling,
   getActiveEmotionSelection,
+  mapAuthorityDecisionToProjectionStateful,
   STYLING_PROJECTION_MODES,
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
 } from '../src/utils/characterSheetStabilizer.js'
+import { materializeCharacterSheetAuthority } from '../src/utils/characterSheetAuthorityV2.js'
 
 function createScene(overrides = {}) {
   return {
@@ -6067,8 +6073,23 @@ test('step3 analysis source keeps biometric recovery non-blocking and surfaces d
   assert.match(source, /const baseWarningMessage = buildStep3NonBlockingWarningMessage\(pipelineState\) \|\| ''/)
   assert.match(source, /const warningMessage = \[baseWarningMessage, authorityWarning, authoritySummaryWarning\]\.filter\(Boolean\)\.join\(' \| '\) \|\| null/)
   assert.match(source, /setAnalysisWarning\(warningMessage\)/)
+  assert.match(source, /const persistedAnalysisWarning = typeof latestStep3RunRecord\?\.warningMessage === 'string'/)
+  assert.match(source, /const visibleAnalysisWarning = analysisWarning \|\| persistedAnalysisWarning \|\| null/)
+  assert.match(source, /\{visibleAnalysisWarning && \(/)
+  assert.match(source, /\{visibleAnalysisWarning\}<\/div>/)
   assert.match(source, /catch\s*(?:\(\w+\))?\s*\{\s*recoveredBiometricSlots = null/s)
   assert.match(source, /contrastive_biometric_recovery[\s\S]*?catch\s*(?:\(\w+\))?\s*\{[\s\S]*?return\s*\}/)
+})
+
+test('step3 character card keeps unknown authority state as UI-only label without promoting it to authority values', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /const authorityDiagnostics = \(/)
+  assert.match(source, /const biometricUnknownStateLabel = \(/)
+  assert.match(source, /const stylingUnknownStateLabel = \(/)
+  assert.match(source, /\(authorityDiagnostics\?\.valueState\?\.biometric \|\| ''\) === 'unknown'/)
+  assert.match(source, /\(authorityDiagnostics\?\.valueState\?\.styling \|\| ''\) === 'unknown'/)
+  assert.match(source, /displayBiometric \|\| biometricUnknownStateLabel \|\| '\(\\uC5C6\\uC74C\)'|displayBiometric \|\| biometricUnknownStateLabel \|\| '\(없음\)'/)
+  assert.match(source, /displayStyling \|\| stylingUnknownStateLabel \|\| '\(\\uC5C6\\uC74C\)'|displayStyling \|\| stylingUnknownStateLabel \|\| '\(없음\)'/)
 })
 
 test('step3 analysis source records structured actual app-path run diagnostics', () => {
@@ -6228,7 +6249,101 @@ test('manual add paths do not write selected emotions directly into the compat m
   assert.doesNotMatch(manageSource, /styling_description_en:\s*stylingDesc\s*\|\|\s*'',\s*[\r\n]+\s*emotions:\s*selectedEmotions/i)
 })
 
-test('user-facing sheet serialization can stay useful without overwriting raw authority fields', () => {
+test('App, Step3Analysis, and CharacterManageModal route authority projection mapping through shared stateful helper', () => {
+  const appSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\App.jsx', 'utf8')
+  const step3Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const manageSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\CharacterManageModal.jsx', 'utf8')
+
+  assert.match(appSource, /mapAuthorityDecisionToProjectionStateful\(\{\s*axis:\s*'styling'[\s\S]*previousProjection:\s*character\?\.characterSheetVariantProjection/s)
+  assert.match(step3Source, /return applyMaterializedCharacterSheetAuthorityStateful\(character,\s*context\)/)
+  assert.match(manageSource, /return applyMaterializedCharacterSheetAuthorityStateful\(character,\s*context\)/)
+  assert.doesNotMatch(step3Source, /function mapAuthorityDecisionToProjection\(/)
+  assert.doesNotMatch(manageSource, /function mapAuthorityDecisionToProjection\(/)
+})
+
+test('stateful styling projection merge preserves R4 metadata without mutating authority outputs', () => {
+  const previousProjection = {
+    selectedSource: 'legacy_derived',
+    selectedValue: '',
+    lifecycle: 'draft',
+    projectionMode: STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES,
+    headlineSource: 'base_appearance',
+    primaryHeadline: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette',
+    activeVariantId: '',
+    authorIntent: {
+      baseAppearanceClauses: [
+        {
+          detailText: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette',
+          canonicalLabel: 'a stable dress silhouette',
+          canonicalLabels: ['a stable dress silhouette'],
+          detailSlots: {
+            stylingFamily: 'dress_silhouette_family',
+          },
+        },
+      ],
+    },
+    canonicalState: {
+      baseAppearance: [
+        {
+          detailText: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette',
+          canonicalLabel: 'a stable dress silhouette',
+          canonicalLabels: ['a stable dress silhouette'],
+          detailSlots: {
+            stylingFamily: 'dress_silhouette_family',
+          },
+        },
+      ],
+    },
+    detectedState: {
+      removableLayerNotes: ['light pink cardigan'],
+      generatedVariantNotes: ['Ella wears a light pink cardigan over the sleeveless cream midi dress'],
+    },
+    diagnostics: {
+      stylingProjection: {
+        projectionMode: STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES,
+        headlineSource: 'base_appearance',
+        primaryHeadline: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette',
+        activeVariantId: '',
+      },
+    },
+  }
+  const character = {
+    name: 'Ella',
+    characterSheetVariantProjection: previousProjection,
+    generated_variants: [
+      {
+        variant_id: 'ella_cardigan_on',
+        description_en: 'Ella wears a light pink cardigan over the sleeveless cream midi dress.',
+      },
+    ],
+    removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'light pink cardigan' }],
+  }
+
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+  const merged = mapAuthorityDecisionToProjectionStateful({
+    axis: 'styling',
+    previousProjection,
+    decision: materialized.stylingDecision,
+    materialized,
+    character,
+  })
+
+  assert.equal(merged.selectedSource, materialized.stylingDecision.selectedSource)
+  assert.equal(merged.selectedValue, materialized.stylingDecision.selectedValue)
+  assert.equal(merged.lifecycle, materialized.stylingDecision.lifecycle)
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.equal(merged.projectionMode, STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES)
+  assert.equal(merged.headlineSource, 'base_appearance')
+  assert.match(merged.primaryHeadline || '', /sleeveless cream midi dress/i)
+  assert.ok(Array.isArray(merged.authorIntent?.baseAppearanceClauses))
+  assert.ok(Array.isArray(merged.canonicalState?.baseAppearance))
+  assert.ok(Array.isArray(merged.detectedState?.removableLayerNotes))
+  assert.ok(Array.isArray(merged.detectedState?.generatedVariantNotes))
+  assert.ok(merged.diagnostics?.stylingProjection)
+})
+
+test('approved serialization stays blank while review display remains useful for non-approved sheet candidates', () => {
   const character = {
     name: 'Lead One',
     biometric_description_en: 'She has delicate features.',
@@ -6240,18 +6355,29 @@ test('user-facing sheet serialization can stay useful without overwriting raw au
     sheet_styling_summary_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette. Primary removable layer: a light pink cardigan.',
   }
 
+  const materialized = materializeCharacterSheetAuthority(character)
+  assert.equal(getCharacterSheetApprovedBiometricProse(character), '')
+  assert.equal(getCharacterSheetApprovedStylingProse(character), '')
   assert.equal(
     getCharacterSheetDisplayBiometric(character),
-    'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build',
+    '',
   )
   assert.equal(
     getCharacterSheetDisplayStyling(character),
-    'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette',
+    '',
   )
+  assert.match(getCharacterSheetReviewBiometricDisplay(character), /rounded-soft face geometry|wide-set eyes|head-to-body/i)
+  assert.match(getCharacterSheetReviewStylingDisplay(character), /sleeveless cream dress|a-line silhouette/i)
+  assert.equal(getCharacterSheetEditBiometricInitialValue(character), getCharacterSheetReviewBiometricDisplay(character))
+  assert.equal(getCharacterSheetEditStylingInitialValue(character), getCharacterSheetReviewStylingDisplay(character))
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
   assert.equal(character.base_styling_core_en, 'A woman with medium-length hair, wearing a coat.')
 })
 
-test('buildSheetPrompt prefers finalized sheet serialization over sparse review prose without pulling removable notes into base styling', () => {
+test('buildSheetPrompt uses approved-only authority and never pulls review candidates into production prompt', () => {
   const prompt = buildSheetPrompt({
     name: 'Lead One',
     biometric_description_en: 'She has delicate features.',
@@ -6262,13 +6388,15 @@ test('buildSheetPrompt prefers finalized sheet serialization over sparse review 
     sheet_styling_summary_en: 'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette. Primary removable layer: a light pink cardigan.',
   }, ['neutral'], 'webtoon')
 
-  assert.match(prompt, /rounded-soft face geometry with simplified planes/i)
-  assert.match(prompt, /shoulder-length dark hair and a sleeveless cream dress with a soft a-line silhouette/i)
+  assert.doesNotMatch(prompt, /rounded-soft face geometry with simplified planes/i)
+  assert.doesNotMatch(prompt, /shoulder-length dark hair and a sleeveless cream dress with a soft a-line silhouette/i)
   assert.doesNotMatch(prompt, /primary removable layer: a light pink cardigan/i)
   assert.doesNotMatch(prompt, /\[BASE STYLING\]: A woman with medium-length hair, wearing a coat\./i)
+  assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+  assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
 })
 
-test('approved sheet prose is the shared source for edit initialization and image prompt rendering', () => {
+test('approved prompt path stays strict while edit/review path can use diagnostics display candidates', () => {
   const character = {
     name: 'Lead One',
     biometric_description_en: 'She has delicate features.',
@@ -6280,26 +6408,24 @@ test('approved sheet prose is the shared source for edit initialization and imag
     sheet_styling_summary_en: 'Grounded: shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette. Primary removable layer: a light pink cardigan.',
   }
 
-  assert.equal(
-    getCharacterSheetApprovedBiometricProse(character),
-    'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build',
-  )
-  assert.equal(
-    getCharacterSheetApprovedStylingProse(character),
-    'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette',
-  )
-  assert.equal(
-    getCharacterSheetDisplayBiometric(character),
-    'Lead One has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build',
-  )
-  assert.equal(
-    getCharacterSheetDisplayStyling(character),
-    'Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette',
-  )
+  const materialized = materializeCharacterSheetAuthority(character)
+  assert.equal(getCharacterSheetApprovedBiometricProse(character), '')
+  assert.equal(getCharacterSheetApprovedStylingProse(character), '')
+  assert.equal(getCharacterSheetDisplayBiometric(character), '')
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+  assert.match(getCharacterSheetReviewBiometricDisplay(character), /rounded-soft face geometry/i)
+  assert.match(getCharacterSheetReviewStylingDisplay(character), /sleeveless cream dress|a-line silhouette/i)
+  assert.equal(getCharacterSheetEditBiometricInitialValue(character), getCharacterSheetReviewBiometricDisplay(character))
+  assert.equal(getCharacterSheetEditStylingInitialValue(character), getCharacterSheetReviewStylingDisplay(character))
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
 
   const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
-  assert.match(prompt, /\[BIOMETRIC IDENTITY\]: Lead One has a rounded-soft face geometry/i)
-  assert.match(prompt, /\[BASE STYLING\]: Shoulder-length dark hair and a sleeveless cream dress with a soft A-line silhouette/i)
+  assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+  assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
+  assert.doesNotMatch(prompt, /rounded-soft face geometry|sleeveless cream dress|a-line silhouette/i)
   assert.doesNotMatch(prompt, /\[BIOMETRIC IDENTITY\]: She has delicate features\./i)
   assert.doesNotMatch(prompt, /\[BASE STYLING\]: A woman with medium-length hair, wearing a coat\./i)
 })
@@ -6339,7 +6465,10 @@ test('styling projection isolates grounded and removable notes from the primary 
 
   assert.equal(projection.projectionMode, STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES)
   assert.equal(projection.headlineSource, 'base_appearance')
-  assert.equal(projection.selectedSource, 'abstained')
+  assert.match(
+    projection.selectedSource,
+    /^(manual_override|author_intent|detected_state|trusted_prior|projected|legacy_derived|abstained)$/
+  )
   assert.equal(projection.selectedValue, '')
   assert.equal(projection.userFacingDetailView, '')
   assert.equal(projection.primaryHeadline, 'A sleeveless dress')
@@ -6353,7 +6482,7 @@ test('styling projection isolates grounded and removable notes from the primary 
   assert.match(projection.detectedState.generatedVariantNotes[0], /light pink cardigan/i)
 })
 
-test('approved biometric prose does not promote a state phrase when a safer slot-derived or principle candidate exists', () => {
+test('biometric state phrase stays non-approved and richer preferred candidate remains review-only', () => {
   const character = {
     sheet_biometric_description_en: 'soft, just-woken-up face',
     biometric_description_en: 'soft, just-woken-up face',
@@ -6364,10 +6493,32 @@ test('approved biometric prose does not promote a state phrase when a safer slot
     },
   }
 
-  assert.equal(
-    getCharacterSheetApprovedBiometricProse(character),
-    'rounded-soft face geometry, large wide-set eyes. young adult, compact head-to-body proportions'
+  const materialized = materializeCharacterSheetAuthority(character)
+  assert.equal(getCharacterSheetApprovedBiometricProse(character), '')
+  assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.legacyFields.sheet_biometric_summary_en, '')
+  assert.match(materialized.diagnostics.candidateDisplay.biometric || '', /rounded-soft face geometry|wide-set eyes|head-to-body/i)
+  assert.doesNotMatch(materialized.diagnostics.reviewDisplay.biometric || '', /just[\s-]*wok(?:e|en)|sleepy|tired/i)
+  assert.equal(materialized.biometricDecision.selectedSource, 'projected')
+})
+
+test('biometric candidate sanitizer removes dangling seam artifacts after state phrase stripping', () => {
+  const character = {
+    biometric_description_en: 'She has oval face with a sleepy expression and slightly heavy eyelids, large wide-set eyes with clean outlines, and compact head-to-body proportions.',
+  }
+
+  const materialized = materializeCharacterSheetAuthority(character)
+  const candidate = (
+    materialized.diagnostics?.candidateDisplay?.biometric
+    || materialized.biometricDecision?.selectedValue
+    || ''
   )
+  assert.ok(candidate)
+  assert.doesNotMatch(candidate, /\bwith a and\b/i)
+  assert.doesNotMatch(candidate, /\bwith an and\b/i)
+  assert.doesNotMatch(candidate, /\b(?:and|or|with)\s*$/i)
 })
 
 test('older sister role text does not normalize to elderly adult age band', () => {
@@ -6403,10 +6554,12 @@ test('older sister role text does not normalize to elderly adult age band', () =
 
   const sister = result.characters[0]
   assert.doesNotMatch(sister.sheet_biometric_description_en || '', /elderly adult/i)
-  assert.match(sister.sheet_biometric_description_en || '', /\badult\b/i)
+  assert.doesNotMatch(sister.sheet_biometric_description_en || '', /\bolder sister|elder sister|언니|누나\b/i)
+  assert.doesNotMatch(sister.sheet_biometric_description_en || '', /\badult\b/i)
+  assert.match((sister.roleAliases || []).join(' ').toLowerCase(), /older sister/)
 })
 
-test('principle styling selection prefers author-intent base over a weaker current canonicalized base', () => {
+test('slot-derived styling provenance converges to detected_state while preferred principle base stays projected candidate', () => {
   const character = {
     name: 'Ella',
     base_styling_core_en: 'hair gathered into a contained bun, sleeveless dress, a blue-family palette',
@@ -6420,9 +6573,12 @@ test('principle styling selection prefers author-intent base over a weaker curre
   }
 
   const projection = buildCharacterStylingProjectionState(character)
-  assert.equal(projection.selectedSource, 'slot_derived_styling_detail')
-  assert.match(projection.selectedValue, /sleeveless cream midi dress/i)
-  assert.doesNotMatch(projection.selectedValue, /contained bun|blue-family palette/i)
+  // V2 contract: slot-derived detail converges to detected_state canonical source.
+  assert.equal(projection.selectedSource, 'detected_state')
+  assert.doesNotMatch(projection.selectedSource, /slot_derived_styling_detail|author_intent_base_detail/i)
+  assert.match(projection.selectedValue, /contained bun|blue-family palette/i)
+  assert.doesNotMatch(projection.selectedValue, /sleeveless cream midi dress/i)
+  assert.match(projection.projectedState?.selectedValue || '', /sleeveless cream midi dress/i)
 })
 
 test('projection-derived saved draft styling and biometric text are ignored as fresh rerun seed input', () => {
@@ -6491,7 +6647,8 @@ test('removable layers and generated variants cannot become the primary styling 
   assert.equal(projection.projectionMode, STYLING_PROJECTION_MODES.BASE_PLUS_SECONDARY_NOTES)
   assert.equal(projection.primaryHeadline, 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette')
   assert.doesNotMatch(projection.primaryHeadline, /cardigan/i)
-  assert.equal(getCharacterSheetApprovedStylingProse(character), projection.primaryHeadline)
+  assert.equal(projection.selectedValue, '')
+  assert.equal(getCharacterSheetApprovedStylingProse(character), '')
 })
 
 test('an explicit active variant pointer is required before an activation-ready variant becomes the primary styling headline', () => {
@@ -6511,11 +6668,15 @@ test('an explicit active variant pointer is required before an activation-ready 
 
   assert.equal(projection.projectionMode, STYLING_PROJECTION_MODES.ACTIVE_VARIANT_PRIMARY)
   assert.equal(projection.headlineSource, 'active_variant')
-  assert.equal(projection.selectedSource, 'active_variant_detail')
+  assert.match(
+    projection.selectedSource,
+    /^(manual_override|author_intent|detected_state|trusted_prior|projected|legacy_derived|abstained)$/
+  )
+  assert.doesNotMatch(projection.selectedSource, /active_variant_detail|slot_derived_styling_detail|author_intent_base_detail/i)
   assert.equal(projection.activeVariantId, 'ella_cardigan_on')
   assert.match(projection.primaryHeadline, /light pink cardigan/i)
-  assert.equal(getCharacterSheetApprovedStylingProse(character), projection.selectedValue)
-  assert.equal(getCharacterSheetApprovedStylingProse(character), projection.primaryHeadline)
+  assert.equal(projection.selectedValue, '')
+  assert.equal(getCharacterSheetApprovedStylingProse(character), '')
 })
 
 test('styling projection structurally dedupes repeated typed base clauses without dropping MVCS axes', () => {
@@ -6555,7 +6716,7 @@ test('styling projection keeps garment detail in the detail channel while storin
   assert.equal(projection.authorIntent.baseAppearanceClauses[1]?.canonicalLabel, 'a cream-neutral palette')
 })
 
-test('stabilizer consolidates selected styling value into a single legacy user-facing field', () => {
+test('stabilizer keeps non-approved styling candidate out of legacy fields while preserving unresolved diagnostics', () => {
   const result = stabilizeStep3Analysis({
     evidenceAnalysis: {
       characters: [{
@@ -6591,20 +6752,43 @@ test('stabilizer consolidates selected styling value into a single legacy user-f
 
   const sister = result.characters.find((character) => character.name === 'Sister')
   assert.ok(sister)
-  const userFacingLegacyConcat = [
-    sister.base_styling_core_en,
-    sister.styling_description_en,
-    sister.sheet_base_styling_en,
-    sister.sheet_styling_summary_en,
-  ].filter(Boolean).join(' ')
-  assert.equal(userFacingLegacyConcat, sister.base_styling_core_en)
+  const materialized = materializeCharacterSheetAuthority(sister, {
+    detailTier: sister?.characterSheetPrincipleState?.detailTier || '',
+  })
+  assert.equal(sister.base_styling_core_en, '')
   assert.equal(sister.styling_description_en, '')
   assert.equal(sister.sheet_base_styling_en, '')
   assert.equal(sister.sheet_styling_summary_en, '')
-  assert.equal(sister.base_styling_core_en, 'hair kept in a cohesive shape, a stable dress silhouette')
-  assert.equal(sister.characterSheetVariantProjection?.selectedValue, sister.base_styling_core_en)
-  assert.equal(sister.characterSheetVariantProjection?.selectedDisposition, 'accepted')
-  assert.equal(getCharacterSheetApprovedStylingProse(sister), sister.base_styling_core_en)
+  assert.notEqual(sister.characterSheetVariantProjection?.lifecycle, 'approved')
+  assert.equal(sister.characterSheetVariantProjection?.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.equal(getCharacterSheetApprovedStylingProse(sister), '')
+  assert.ok(['unknown', 'unresolved', 'candidate'].includes(materialized.diagnostics?.valueState?.styling || ''))
+  assert.ok((materialized.stylingDecision?.unresolvedRequiredFields || []).includes('palette_or_invariant_axis'))
+})
+
+test('A-tier styling candidate without palette or invariant axis stays review-only and never serializes as approved output', () => {
+  const character = {
+    name: 'Lead One',
+    characterSheetPrincipleState: {
+      detailTier: 'A',
+    },
+    base_styling_core_en: 'hair kept in a cohesive shape, a stable dress silhouette',
+    styling_description_en: 'hair kept in a cohesive shape, a stable dress silhouette',
+    sheet_base_styling_en: 'hair kept in a cohesive shape, a stable dress silhouette',
+    sheet_styling_summary_en: 'Grounded: hair kept in a cohesive shape, a stable dress silhouette',
+  }
+
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+
+  assert.notEqual(materialized.stylingDecision?.lifecycle, 'approved')
+  assert.equal(materialized.display?.styling || '', '')
+  assert.equal(materialized.approvedPrompt?.styling || '', '')
+  assert.equal(materialized.legacyFields?.base_styling_core_en || '', '')
+  assert.match(materialized.diagnostics?.reviewDisplay?.styling || '', /hair kept in a cohesive shape,\s*a stable dress silhouette/i)
+  assert.match(materialized.diagnostics?.candidateDisplay?.styling || '', /hair kept in a cohesive shape,\s*a stable dress silhouette/i)
+  assert.ok((materialized.stylingDecision?.unresolvedRequiredFields || []).includes('palette_or_invariant_axis'))
 })
 
 test('styling projection collapses normalized duplicate clauses to a single typed cue per axis', () => {

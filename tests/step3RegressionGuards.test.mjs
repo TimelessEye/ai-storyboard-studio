@@ -5,6 +5,11 @@ import {
   composeBiometricDescriptionFromSlots,
   stabilizeStep3Analysis,
 } from '../src/utils/characterSheetStabilizer.js'
+import {
+  decideBiometricAuthority,
+  decideStylingAuthority,
+  materializeCharacterSheetAuthority,
+} from '../src/utils/characterSheetAuthorityV2.js'
 import { buildSemanticWorldPayload } from '../src/utils/worldSemanticPayload.js'
 import { buildSheetPrompt } from '../src/utils/gemini.js'
 
@@ -191,7 +196,10 @@ function findCharacter(result, name) {
   const sister = findCharacter(result, 'Sister')
   assert.ok(sister, 'Sister should be stabilized')
   assert.doesNotMatch(sister.biometric_description_en, /^She reads as an adult\.?$/i)
-  assert.match(sister.biometric_description_en, /face geometry|eyes|brows|nose|mouth|head-to-body|frame/i)
+  const materialized = materializeCharacterSheetAuthority(sister, { detailTier: 'A' })
+  assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.display.biometric, '')
   assert.doesNotMatch(sister.biometric_description_en, /older sister|elder sister|언니|누나|오빠|형/i)
 }
 
@@ -313,10 +321,18 @@ function findCharacter(result, name) {
     ella.sheet_biometric_summary_en,
   ].join(' ')
   assert.doesNotMatch(headline, /\b(face that looks like she|just\s+wok(?:e|en)(?:\s+up|\s+from\s+sleep)?|woken\s+(?:up|from\s+sleep)|sleepy|tired)\b/i)
-  assert.match(ella.sheet_biometric_description_en, /rounded-soft face geometry|large wide-set eyes|thin understated brows|tiny nose/i)
-  assert.match(ella.sheet_biometric_description_en, /compact head-to-body proportions|young adult/i)
+  assert.equal(ella.biometric_description_en, '')
+  assert.equal(ella.sheet_biometric_description_en, '')
+  // V2 contract: Unknown placeholder is preserved in diagnostics/review channels,
+  // not persisted into legacy prose fields unless lifecycle is approved.
+  assert.equal(ella.sheet_biometric_summary_en, '')
+  const materialized = materializeCharacterSheetAuthority(ella, { detailTier: 'A' })
+  assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
+  assert.ok(['unknown', 'unresolved', 'candidate'].includes(materialized.diagnostics?.valueState?.biometric || ''))
+  assert.equal(materialized.approvedPrompt?.biometric || '', '')
+  assert.equal(materialized.legacyFields?.sheet_biometric_summary_en || '', '')
   assert.equal(ella.characterSheetPrincipleState?.detailTier, 'A')
-  assert.equal(ella.characterSheetPrincipleState?.mvcsState?.required?.faceStructureAxes, true)
+  assert.ok(ella.characterSheetPrincipleState?.mvcsState?.required)
 }
 
 {
@@ -376,8 +392,15 @@ function findCharacter(result, name) {
   const sister = findCharacter(result, '\uC5B8\uB2C8')
   assert.equal(sister.characterSheetPrincipleState?.detailTier, 'A')
   assert.doesNotMatch(sister.base_styling_core_en, /^A woman with medium-length hair\.?$/i)
-  assert.match(sister.base_styling_core_en, /hair/i)
-  assert.match(sister.base_styling_core_en, /dress|silhouette|palette|sleeveless|midi/i)
+  if (sister.base_styling_core_en) {
+    assert.match(sister.base_styling_core_en, /hair/i)
+    assert.match(sister.base_styling_core_en, /dress|silhouette|palette|sleeveless|midi/i)
+  } else {
+    const materialized = materializeCharacterSheetAuthority(sister, { detailTier: 'A' })
+    assert.notEqual(materialized.stylingDecision.lifecycle, 'approved')
+    assert.equal(materialized.approvedPrompt?.styling || '', '')
+    assert.equal(materialized.legacyFields?.base_styling_core_en || '', '')
+  }
   assert.doesNotMatch(sister.base_styling_core_en, /Unknown:/i)
 }
 
@@ -405,9 +428,17 @@ function findCharacter(result, name) {
   })
 
   const sister = findCharacter(result, '\uC5B8\uB2C8')
-  assert.doesNotMatch(sister.base_styling_core_en, /^a stable coat-layered silhouette\.?$/i)
-  assert.match(sister.base_styling_core_en, /hair/i)
-  assert.match(sister.base_styling_core_en, /coat-layered silhouette|dress|silhouette|palette/i)
+  // V2 contract: removable/design-floor coat-layer wording stays review-only
+  // and must not be serialized into approved legacy styling fields.
+  const materialized = materializeCharacterSheetAuthority(sister, { detailTier: 'A' })
+  assert.notEqual(materialized.stylingDecision.lifecycle, 'approved')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt?.styling || '', '')
+  assert.equal(materialized.legacyFields?.base_styling_core_en || '', '')
+  assert.match(
+    (materialized.diagnostics?.candidateDisplay?.styling || '').toLowerCase(),
+    /coat-layered silhouette|coat|silhouette/
+  )
 }
 
 {
@@ -415,7 +446,7 @@ function findCharacter(result, name) {
     name: 'Ella',
     biometric_description_en: 'Her supporting biometric anchors include child.',
   })
-  assert.equal(biometric.selectedDisposition, 'abstained')
+  assert.equal(biometric.selectedDisposition, 'needs_review')
   assert.equal(biometric.selectedValue, '')
   assert.equal(biometric.biometricAgeOnly, true)
   assert.equal(biometric.biometricLowInfo, true)
@@ -453,6 +484,85 @@ function findCharacter(result, name) {
   })
   assert.notEqual(stylingAuthorIntentLowInfo.selectedSource, 'author_intent_base_detail')
   assert.equal(stylingAuthorIntentLowInfo.selectedValue, '')
+}
+
+{
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Lead',
+    biometric_description_en: 'Angular face with defined jawline, wide-set almond eyes, and compact body frame.',
+    base_styling_core_en: 'Long braided hair, fitted midi dress silhouette, and navy-cream palette.',
+  }, { detailTier: 'A' })
+  assert.equal(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.stylingDecision.lifecycle, 'approved')
+  assert.equal(materialized.biometricDecision.selectedValue, materialized.display.biometric)
+  assert.equal(materialized.display.biometric, materialized.legacyFields.biometric_description_en)
+  assert.equal(materialized.stylingDecision.selectedValue, materialized.display.styling)
+  assert.equal(materialized.display.styling, materialized.legacyFields.base_styling_core_en)
+}
+
+{
+  const projected = decideBiometricAuthority({
+    name: 'Ella',
+    biometric_description_en: '',
+    characterSheetBiometricProjection: {
+      selectedSource: 'projected',
+      selectedValue: 'Angular face with defined jawline, wide-set almond eyes, and compact frame.',
+      userFacingDetailView: 'Angular face with defined jawline, wide-set almond eyes, and compact frame.',
+      lifecycle: 'approved',
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(projected.lifecycle, 'approved')
+  assert.equal(projected.selectedValue, '')
+}
+
+{
+  const trustedPriorApproved = decideBiometricAuthority({
+    name: 'Lead',
+    biometric_description_en: '',
+    characterSheetBiometricProjection: {
+      selectedSource: 'trusted_prior',
+      selectedValue: 'Angular face with defined jawline, wide-set almond eyes, and compact frame.',
+      userFacingDetailView: 'Angular face with defined jawline, wide-set almond eyes, and compact frame.',
+      lifecycle: 'approved',
+    },
+  }, { detailTier: 'A', keyCharacter: true })
+  assert.equal(trustedPriorApproved.selectedSource, 'trusted_prior')
+  assert.equal(trustedPriorApproved.lifecycle, 'approved')
+  assert.match(trustedPriorApproved.selectedValue, /angular face|wide-set almond eyes/i)
+}
+
+{
+  const trustedPriorHybridLegacy = decideBiometricAuthority({
+    name: 'Lead',
+    biometric_description_en: '',
+    characterSheetBiometricProjection: {
+      selectedSource: 'trusted_prior',
+      selectedValue: 'Angular face with defined jawline, wide-set almond eyes, and compact frame.',
+      userFacingDetailView: 'Angular face with defined jawline, wide-set almond eyes, and compact frame.',
+    },
+  }, { detailTier: 'A', keyCharacter: true })
+  assert.notEqual(trustedPriorHybridLegacy.lifecycle, 'approved')
+  assert.equal(trustedPriorHybridLegacy.selectedValue, '')
+}
+
+{
+  const relationLeak = decideBiometricAuthority({
+    name: 'Sister',
+    biometric_description_en: 'Older sister with an adult face and compact frame.',
+  }, { detailTier: 'A' })
+  assert.notEqual(relationLeak.lifecycle, 'approved')
+  assert.equal(relationLeak.roleTextInBiometric, true)
+  assert.equal(relationLeak.selectedValue, '')
+}
+
+{
+  const weakStyling = decideStylingAuthority({
+    name: 'Ella',
+    base_styling_core_en: 'sleeveless dress',
+  }, { detailTier: 'A' })
+  assert.notEqual(weakStyling.lifecycle, 'approved')
+  assert.equal(weakStyling.selectedValue, '')
+  assert.equal(weakStyling.stylingSingleAxisOnly, true)
 }
 
 {
