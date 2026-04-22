@@ -204,7 +204,7 @@ Creative Draft 후보의 상태 축이다. V2 authority의 `lifecycle`과 이름
 draft -> review_only        정리/랭킹 후 UI 표시 후보가 됨
 draft -> retired            수집 단계에서 필터 탈락
 review_only -> promoted     사용자 승인 시, V2 manual_override 쓰기와 함께 발생
-review_only -> retired      사용자 거부, TTL 만료, 대본 변경으로 stale 처리, dedupe 탈락
+review_only -> retired      사용자 거부, TTL 만료, 대본 변경으로 stale 처리(retiredReason = source_script_changed), dedupe 탈락
 promoted -> retired         Creative Draft 스냅샷만 retire. V2 authority를 retire하지 않음
 retired -> terminal         되살리지 않음. 필요하면 새 candidate를 생성
 ```
@@ -519,6 +519,12 @@ Step3 카드 렌더링 우선순위:
 5. 동일 canonical label 중복은 최신/고품질 후보 하나만 우선
 6. 그래도 동률이면 최신 후보 우선
 
+`fullCharacter` 후보의 `primaryReviewCandidateId` 선정:
+
+- biometric slot 채움 수와 styling slot 채움 수를 합산한 detail score를 우선 사용한다.
+- 그 다음 `strength`, `eligibleForApproval`, 최신성 순으로 정렬한다.
+- 이 규칙은 UI 표시 우선순위일 뿐 authority 승격 기준이 아니다.
+
 이 값은 UI 우선 표시용이며 authority 선택이 아니다.
 
 ## 승격 규칙
@@ -571,6 +577,7 @@ Step3 카드 렌더링 우선순위:
 - biometric과 styling 둘 다 승인
 - 시스템은 선택된 projection에만 각각 V2 `manual_override`를 기록한다.
 - 부분 승인 시 선택되지 않은 projection은 변경하지 않는다.
+- 부분 승인도 해당 projection 쓰기와 Creative Draft 상태 업데이트를 원자적으로 처리한다.
 - 둘 다 승인하는 경우 두 projection 쓰기와 Creative Draft 상태 업데이트를 원자적으로 처리한다.
 
 ## Manual Edit / Render Override Boundary
