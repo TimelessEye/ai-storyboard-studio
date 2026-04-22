@@ -29,6 +29,10 @@ import {
 } from './utils/sceneWorkflow'
 import { materializeCharacterSheetAuthority } from './utils/characterSheetAuthorityV2'
 import { mapAuthorityDecisionToProjectionStateful } from './utils/characterSheetStabilizer'
+import {
+  createCreativeDraftSourceScriptHash,
+  mergeCharacterSheetCreativeDrafts,
+} from './utils/characterSheetCreativeDrafts'
 
 const STEP_NAMES = ['스타일 선택', '대본 입력', '인물장소 분석', '대본 편집', '스튜디오']
 const VALID_STEP_NUMBERS = new Set([1, 2, 3, 4, 5])
@@ -66,7 +70,7 @@ function normalizeDiagnosticText(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function cleanMigratedCharacterSheet(character = {}) {
+function cleanMigratedCharacterSheet(character = {}, context = {}) {
   const materialized = materializeCharacterSheetAuthority(character, {
     detailTier: character?.characterSheetPrincipleState?.detailTier || '',
   })
@@ -114,6 +118,17 @@ function cleanMigratedCharacterSheet(character = {}) {
     reviewDisplay,
     candidateDisplay,
   }
+  const creativeDrafts = mergeCharacterSheetCreativeDrafts(
+    character?.characterSheetCreativeDrafts || null,
+    null,
+    {
+      character,
+      characterId: character?.id || '',
+      characterName: character?.name || '',
+      sourceScriptHash: normalizeDiagnosticText(context?.sourceScriptHash || ''),
+      detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    }
+  )
   return {
     ...character,
     biometric_description_en: approvedBiometric || '',
@@ -143,6 +158,7 @@ function cleanMigratedCharacterSheet(character = {}) {
       diagnostics,
       runFlags: materialized.runFlags,
     },
+    characterSheetCreativeDrafts: creativeDrafts,
   }
 }
 
@@ -374,6 +390,7 @@ export function migrateProjectData(data) {
   if (!data || typeof data !== 'object') return initialProjectData
   const migrated = { ...initialProjectData, ...data }
   migrated.schema_version = '1.9.0'
+  const sourceScriptHash = createCreativeDraftSourceScriptHash(migrated.script || '')
   const rawScenes = Array.isArray(data.scenes) ? data.scenes : []
 
   // ── Props: visual_content 신규 필드 ───────────────────────────────────────
@@ -454,6 +471,8 @@ export function migrateProjectData(data) {
         aliases: normalizeAliases(c.aliases),
         variants: authoritativeVariants,
         variantSuggestions: dedupedSuggestions,
+      }, {
+        sourceScriptHash,
       })
     })(),
   }))

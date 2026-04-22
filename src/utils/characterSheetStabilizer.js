@@ -8,6 +8,7 @@ import {
   materializeCharacterSheetAuthority,
   normalizeAuthoritySourceV2,
 } from './characterSheetAuthorityV2.js'
+import { sanitizeCreativeDraftsForAuthorityInput } from './characterSheetCreativeDrafts.js'
 
 const OUTERWEAR_RE = /\b(cardigan|coat|jacket|scarf|shawl|apron|hoodie|blazer|vest|cloak|parka|sweater)\b/i
 const FOOTWEAR_RE = /\b(shoes?|boots?|sandals?|sneakers?|heels?|loafers?|flats?|slippers?)\b/i
@@ -268,7 +269,11 @@ function buildAuthorityContext(character = {}, context = {}) {
 }
 
 function materializeAuthority(character = {}, context = {}) {
-  return materializeCharacterSheetAuthority(character, buildAuthorityContext(character, context))
+  const sanitizedCharacter = sanitizeCreativeDraftsForAuthorityInput(character)
+  return materializeCharacterSheetAuthority(
+    sanitizedCharacter,
+    buildAuthorityContext(sanitizedCharacter, context)
+  )
 }
 
 function toBiometricProjection(decision = {}, materialized = {}) {

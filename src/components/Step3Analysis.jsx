@@ -55,6 +55,13 @@ import {
   materializeCharacterSheetAuthority,
   normalizeAuthoritySourceV2,
 } from '../utils/characterSheetAuthorityV2'
+import {
+  collectCreativeDraftCandidates,
+  createCreativeDraftSourceScriptHash,
+  getCreativeDraftPrimaryReviewCandidate,
+  mergeCharacterSheetCreativeDrafts,
+  sanitizeCreativeDraftsForAuthorityInput,
+} from '../utils/characterSheetCreativeDrafts'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -1753,6 +1760,7 @@ function buildStep3RunRecord({
   finalLocationCount = 0,
   finalPropCount = 0,
   characterAuthorityDiagnostics = [],
+  creativeDraftDiagnostics = [],
   authorityFailureCount = 0,
   affectedCharacters = [],
   unresolvedATierCharacters = [],
@@ -1813,6 +1821,11 @@ function buildStep3RunRecord({
     characterAuthorityDiagnostics: Array.isArray(characterAuthorityDiagnostics)
       ? characterAuthorityDiagnostics
       : [],
+    creativeDraftDiagnostics: Array.isArray(creativeDraftDiagnostics)
+      ? creativeDraftDiagnostics
+      : [],
+    creativeDraftCandidateCount: (Array.isArray(creativeDraftDiagnostics) ? creativeDraftDiagnostics : [])
+      .reduce((sum, entry) => sum + (Number.isFinite(entry?.candidateCount) ? entry.candidateCount : 0), 0),
     authorityFailureCount: Number.isFinite(authorityFailureCount) ? authorityFailureCount : 0,
     affectedCharacters: Array.isArray(affectedCharacters) ? affectedCharacters : [],
     unresolvedATierCharacters: Array.isArray(unresolvedATierCharacters) ? unresolvedATierCharacters : [],
@@ -2102,7 +2115,7 @@ function sanitizeAuthorityInputCharacter(character = {}) {
     hybridLegacyPrior: Boolean(stylingLifecycle.hybridLegacyPrior),
   }
 
-  return {
+  return sanitizeCreativeDraftsForAuthorityInput({
     ...character,
     biometric_description_en: biometricAuthorityValue,
     sheet_biometric_description_en: '',
@@ -2129,7 +2142,7 @@ function sanitizeAuthorityInputCharacter(character = {}) {
       ignoredProjectedBiometric: projectionDerived && !biometricFromManualOrAuthorIntent,
       ignoredProjectedStyling: projectionDerived && !stylingFromManualOrAuthorIntent,
     },
-  }
+  })
 }
 
 function buildAuthorityInputCharacters(existingCharacters = []) {
@@ -2717,6 +2730,7 @@ function buildCharacterRecord({
   emotions_detected = [],
   emotionMetadata = null,
   combinedSheet = null,
+  characterSheetCreativeDrafts = null,
 }) {
   const canonicalBase = (base_styling_core_en || styling_description_en || '').trim()
   const emotionState = buildCharacterEmotionState({
@@ -2767,7 +2781,44 @@ function buildCharacterRecord({
   return {
     ...materialized,
     sheet_unknown_styling_en: lowInfoStylingUnknown ? '' : record.sheet_unknown_styling_en,
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      characterSheetCreativeDrafts,
+      null,
+      {
+        characterId: id,
+        characterName: name,
+        detailTier: materialized?.characterSheetPrincipleState?.detailTier || '',
+      }
+    ),
   }
+}
+
+function buildCharacterCreativeDrafts(character = {}, existingCharacter = {}, context = {}) {
+  const toText = (value) => (typeof value === 'string' ? value.trim() : '')
+  const sourceScriptHash = toText(
+    context?.sourceScriptHash
+    || createCreativeDraftSourceScriptHash(context?.script || '')
+  )
+  const nextDrafts = collectCreativeDraftCandidates(character, {
+    pipelineState: context?.pipelineState || {},
+    runId: context?.runId || '',
+    sourceScriptHash,
+    sourceModel: context?.sourceModel || '',
+    characterName: character?.name || '',
+    characterId: character?.id || '',
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+  })
+  return mergeCharacterSheetCreativeDrafts(
+    existingCharacter?.characterSheetCreativeDrafts || null,
+    nextDrafts,
+    {
+      runId: context?.runId || '',
+      sourceScriptHash,
+      characterName: character?.name || '',
+      characterId: character?.id || '',
+      detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+    }
+  )
 }
 
 function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '') {
@@ -2916,6 +2967,47 @@ function EmotionSlot({ emotion, imageUrl, onUpload }) {
 }
 
 // ─── 캐릭터 카드 ─────────────────────────────────────────────────────────────
+function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
+  const entry = draft && typeof draft === 'object' ? draft : {}
+  const blockers = Array.isArray(entry.approvalBlockers) ? entry.approvalBlockers.filter(Boolean) : []
+  return (
+    <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-2">
+      <div className="flex flex-wrap items-center gap-1 text-[10px] text-amber-200/90">
+        <span className="font-medium">{slotLabel} AI draft</span>
+        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/30">review-only</span>
+        <span className="px-1.5 py-0.5 rounded bg-gray-800/70 border border-gray-700">not official authority</span>
+      </div>
+      {entry.hasUsefulPrimaryCandidate ? (
+        <>
+          <p className="mt-1 text-xs text-amber-100/90 leading-relaxed line-clamp-3">
+            {entry.reviewSummary || '(no review summary)'}
+          </p>
+          <div className="mt-1 text-[10px] text-amber-200/70 flex flex-wrap gap-x-2 gap-y-1">
+            <span>badge: {entry.uiBadge || 'AI draft'}</span>
+            <span>source_pass: {entry.sourcePass || 'n/a'}</span>
+            <span>status: {entry.candidateStatus || 'review_only'}</span>
+            <span>authority_level: {entry.authorityLevel || 'non_canonical'}</span>
+          </div>
+          {blockers.length > 0 && (
+            <div className="mt-1 text-[10px] text-amber-300/80">
+              blockers: {blockers.join(', ')}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="mt-1 text-xs text-amber-200/70 leading-relaxed">
+          <div>No useful creative draft candidate for this slot.</div>
+          {Number.isFinite(entry.candidateCount) && entry.candidateCount > 0 && (
+            <div className="text-[10px] text-amber-300/70 mt-0.5">
+              retained for diagnostics: {entry.candidateCount} candidate(s)
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customImagePreviews = [], customStyleDescription = '', customPalette = [], backgrounds = [], scenes = [] }) {
   const [editingName,      setEditingName]      = useState(false)
   const [editingBiometric, setEditingBiometric] = useState(false)
@@ -2947,6 +3039,8 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     && !(authorityDiagnostics?.candidateDisplay?.styling || '').trim()
     && (authorityDiagnostics?.valueState?.styling || '') === 'unknown'
   ) ? '\uD655\uC815 \uAC00\uB2A5\uD55C \uC678\uD615 \uADFC\uAC70 \uBD80\uC871' : ''
+  const biometricCreativeDraft = getCreativeDraftPrimaryReviewCandidate(character, 'biometric')
+  const stylingCreativeDraft = getCreativeDraftPrimaryReviewCandidate(character, 'styling')
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
@@ -3046,6 +3140,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   </button>
                 </div>
               )}
+              <CreativeDraftReadOnlyPanel slotLabel="Biometric" draft={biometricCreativeDraft} />
             </div>
             {/* 스타일링 (Styling) */}
             <div className="mt-1">
@@ -3067,6 +3162,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   </button>
                 </div>
               )}
+              <CreativeDraftReadOnlyPanel slotLabel="Styling" draft={stylingCreativeDraft} />
             </div>
           </div>
           <button onClick={onDelete}
@@ -3987,6 +4083,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const localIndexCandidates = localCharacterCandidateBundle.accepted
       const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, analysisScenes, authorityInputCharacters)
       scriptHash = simpleHash(script)
+      const creativeDraftScriptHash = createCreativeDraftSourceScriptHash(script)
       const settingsHash = simpleHash({
         customStyleDescription: data.customStyleDescription || '',
         backgrounds: (data.backgrounds || []).map((background) => ({
@@ -4660,6 +4757,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         }
       })
       pipelineState.proposalStateByCharacter = nextProposalState
+      const existingCharacterByName = new Map(
+        (Array.isArray(data.characters) ? data.characters : [])
+          .map((character) => [normalizeNameToken(character?.name), character])
+      )
       let chars = (stabilized.characters || []).map((c, i) => ({
         ...buildCharacterRecord({
           id: `char_${i}`,
@@ -4706,6 +4807,23 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         },
         biometric2rInfluence: biometric2rInfluenceByName.get(normalizeNameToken(c.name)) || null,
         biometric2rInfluenceMode: biometric2rInfluenceByName.has(normalizeNameToken(c.name)) ? STEP3_2R_INFLUENCE_MODE : 'none',
+        characterSheetCreativeDrafts: buildCharacterCreativeDrafts(
+          {
+            ...c,
+            id: `char_${i}`,
+            name: c.name,
+            biometric2rInfluence: biometric2rInfluenceByName.get(normalizeNameToken(c.name)) || null,
+            biometric2rInfluenceMode: biometric2rInfluenceByName.has(normalizeNameToken(c.name)) ? STEP3_2R_INFLUENCE_MODE : 'none',
+          },
+          existingCharacterByName.get(normalizeNameToken(c.name)) || {},
+          {
+            pipelineState,
+            runId,
+            scriptHash: script,
+            sourceScriptHash: creativeDraftScriptHash,
+            sourceModel: 'gemini-2.5-flash',
+          }
+        ),
       }))
       chars = projectFinalCharacterRecordsForPrecision(chars, authorityInputCharacters, pipelineState)
       const admissionInvariantError = buildStep3AdmissionInvariantErrorMessage({
@@ -4896,6 +5014,41 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           },
         }
       })
+      const creativeDraftDiagnostics = chars.map((character) => {
+        const drafts = character?.characterSheetCreativeDrafts && typeof character.characterSheetCreativeDrafts === 'object'
+          ? character.characterSheetCreativeDrafts
+          : {}
+        const biometricCount = Array.isArray(drafts?.biometric?.candidates) ? drafts.biometric.candidates.length : 0
+        const stylingCount = Array.isArray(drafts?.styling?.candidates) ? drafts.styling.candidates.length : 0
+        const fullCharacterCount = Array.isArray(drafts?.fullCharacter?.candidates) ? drafts.fullCharacter.candidates.length : 0
+        const biometricPrimary = getCreativeDraftPrimaryReviewCandidate(character, 'biometric')
+        const stylingPrimary = getCreativeDraftPrimaryReviewCandidate(character, 'styling')
+        const fullCharacterPrimary = getCreativeDraftPrimaryReviewCandidate(character, 'fullCharacter')
+        const usefulCandidateCount = (
+          (Number.isFinite(biometricPrimary?.usefulCandidateCount) ? biometricPrimary.usefulCandidateCount : 0)
+          + (Number.isFinite(stylingPrimary?.usefulCandidateCount) ? stylingPrimary.usefulCandidateCount : 0)
+          + (Number.isFinite(fullCharacterPrimary?.usefulCandidateCount) ? fullCharacterPrimary.usefulCandidateCount : 0)
+        )
+        return {
+          name: character?.name || '',
+          candidateCount: biometricCount + stylingCount + fullCharacterCount,
+          usefulCandidateCount,
+          biometricCount,
+          stylingCount,
+          fullCharacterCount,
+          sourceScriptHash: drafts?.sourceScriptHash || '',
+          biometricPrimaryReviewCandidateId: biometricPrimary.primaryReviewCandidateId || '',
+          stylingPrimaryReviewCandidateId: stylingPrimary.primaryReviewCandidateId || '',
+          biometricPrimaryReviewSummary: biometricPrimary.reviewSummary || '',
+          stylingPrimaryReviewSummary: stylingPrimary.reviewSummary || '',
+          biometricPrimarySourcePass: biometricPrimary.sourcePass || '',
+          stylingPrimarySourcePass: stylingPrimary.sourcePass || '',
+          biometricHasCreativeDraft: Boolean(biometricPrimary.hasCreativeDraft),
+          stylingHasCreativeDraft: Boolean(stylingPrimary.hasCreativeDraft),
+          biometricHasUsefulPrimaryCandidate: Boolean(biometricPrimary.hasUsefulPrimaryCandidate),
+          stylingHasUsefulPrimaryCandidate: Boolean(stylingPrimary.hasUsefulPrimaryCandidate),
+        }
+      })
       const lowInfoAuthorityFailures = characterAuthorityDiagnostics
         .filter((entry) => (
           entry?.detailTier === 'A'
@@ -4963,6 +5116,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         finalLocationCount,
         finalPropCount,
         characterAuthorityDiagnostics,
+        creativeDraftDiagnostics,
         authorityFailureCount: authorityFailureEntries.length,
         affectedCharacters,
         unresolvedATierCharacters,
@@ -5520,6 +5674,43 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                         <td className="py-1 pr-3">{entry.cache}</td>
                         <td className="py-1 pr-3">{entry.retryCount}</td>
                         <td className="py-1 pr-3">{entry.characterName || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-3 overflow-x-auto">
+                <div className="text-xs text-gray-400 mb-2">creative draft diagnostics by character</div>
+                <table className="min-w-full text-xs text-left">
+                  <thead className="text-gray-500">
+                    <tr>
+                      <th className="py-1 pr-3">character</th>
+                      <th className="py-1 pr-3">bio_count</th>
+                      <th className="py-1 pr-3">sty_count</th>
+                      <th className="py-1 pr-3">useful_count</th>
+                      <th className="py-1 pr-3">bio_primary</th>
+                      <th className="py-1 pr-3">sty_primary</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-gray-300">
+                    {(latestStep3RunRecord.creativeDraftDiagnostics || []).map((entry, index) => (
+                      <tr key={`creative_draft_${entry?.name || 'unknown'}_${index}`} className="border-t border-gray-900">
+                        <td className="py-1 pr-3">{entry?.name || '-'}</td>
+                        <td className="py-1 pr-3">{entry?.biometricCount ?? 0}</td>
+                        <td className="py-1 pr-3">{entry?.stylingCount ?? 0}</td>
+                        <td className="py-1 pr-3">{entry?.usefulCandidateCount ?? 0}</td>
+                        <td className="py-1 pr-3">
+                          <div className="text-gray-300">{entry?.biometricPrimaryReviewCandidateId || '-'}</div>
+                          <div className="text-gray-500">useful_primary: {entry?.biometricHasUsefulPrimaryCandidate ? 'yes' : 'no'}</div>
+                          <div className="text-gray-500 line-clamp-2">{entry?.biometricPrimaryReviewSummary || '-'}</div>
+                          <div className="text-gray-500">{entry?.biometricPrimarySourcePass || '-'}</div>
+                        </td>
+                        <td className="py-1 pr-3">
+                          <div className="text-gray-300">{entry?.stylingPrimaryReviewCandidateId || '-'}</div>
+                          <div className="text-gray-500">useful_primary: {entry?.stylingHasUsefulPrimaryCandidate ? 'yes' : 'no'}</div>
+                          <div className="text-gray-500 line-clamp-2">{entry?.stylingPrimaryReviewSummary || '-'}</div>
+                          <div className="text-gray-500">{entry?.stylingPrimarySourcePass || '-'}</div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

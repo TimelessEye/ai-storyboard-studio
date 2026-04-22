@@ -71,6 +71,14 @@ import {
   withCharacterEmotionAuthorIntent,
 } from '../src/utils/characterSheetStabilizer.js'
 import { materializeCharacterSheetAuthority } from '../src/utils/characterSheetAuthorityV2.js'
+import {
+  collectCreativeDraftCandidates,
+  createEmptyCharacterSheetCreativeDrafts,
+  getCreativeDraftPrimaryReviewCandidate,
+  mergeCharacterSheetCreativeDrafts,
+  normalizeCreativeDraftCandidate,
+  hasCreativeDraftAuthorityLeak,
+} from '../src/utils/characterSheetCreativeDrafts.js'
 
 function createScene(overrides = {}) {
   return {
@@ -7556,6 +7564,478 @@ test('recurring main prior default does not absorb removable activation-ready ou
   assert.match(ella.removable_layers[0].description_en, /light pink cardigan/i)
   assert.equal(ella.generated_variants.length, 1)
   assert.match(ella.generated_variants[0].description_en, /light pink cardigan/i)
+})
+
+test('creative drafts only never populate approvedPrompt', () => {
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'styling',
+            candidateKind: 'weak_hint_candidate',
+            sourceKind: 'pass_synthesis',
+            sourcePass: 'pass_2_character_synthesis',
+            value: { detailText: 'A sleeveless midi dress with a soft silhouette.' },
+            evidenceLabels: ['review_only'],
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a', detailTier: 'A' }
+  )
+  const character = {
+    name: 'Ella',
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+})
+
+test('creative drafts only never populate legacyFields', () => {
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_sister', name: 'Sister' }, { sourceScriptHash: 'script_a' }),
+      biometric: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'biometric',
+            candidateKind: 'enrichment_only_candidate',
+            sourceKind: 'pass_2r_recovery',
+            sourcePass: 'pass_2r_biometric_recovery',
+            value: { detailText: 'round face, almond-shaped eyes with defined lids' },
+            evidenceLabels: ['review_only', 'enrichment_only'],
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a', detailTier: 'A' }
+  )
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Sister',
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }, { detailTier: 'A' })
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+})
+
+test('creative drafts are excluded from buildSheetPrompt production path', () => {
+  const draftText = 'A sleeveless midi dress with a soft silhouette.'
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'styling',
+            sourceKind: 'pass_synthesis',
+            sourcePass: 'pass_2_character_synthesis',
+            value: { detailText: draftText },
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a' }
+  )
+  const character = {
+    name: 'Ella',
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    styling_description_en: '',
+    sheet_base_styling_en: '',
+    sheet_styling_summary_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }
+  const prompt = buildSheetPrompt(character, ['neutral'], 'custom', '', [])
+  assert.doesNotMatch(prompt, /sleeveless midi dress with a soft silhouette/i)
+})
+
+test('sleeveless dress is retained as weak creative draft and does not become approved styling', () => {
+  const pipelineState = {
+    passOutputs: {
+      pass_1a_character_evidence: {
+        Ella: {
+          payload: {
+            characters: [{
+              name: 'Ella',
+              recurringDefaultCandidates: [{
+                candidate_id: 'sleeveless_dress_001',
+                description_en: 'sleeveless dress',
+                evidenceBlockIds: [3],
+              }],
+              removableLayerCandidates: [],
+              activationStateCandidates: [],
+            }],
+          },
+        },
+      },
+    },
+  }
+  const drafts = collectCreativeDraftCandidates({ name: 'Ella' }, {
+    pipelineState,
+    characterName: 'Ella',
+    characterId: 'char_ella',
+    runId: 'run_a',
+    sourceScriptHash: 'script_a',
+    detailTier: 'A',
+  })
+  const stylingTexts = (drafts?.styling?.candidates || []).map((candidate) => candidate?.value?.detailText || '')
+  assert.ok(stylingTexts.some((value) => /sleeveless dress/i.test(value)))
+  assert.ok((drafts?.styling?.candidates || []).some((candidate) => candidate?.strength === 'weak'))
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Ella',
+    base_styling_core_en: '',
+    styling_description_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }, { detailTier: 'A' })
+  assert.equal(materialized.display.styling, '')
+  assert.equal(materialized.stylingDecision.lifecycle, 'needs_review')
+})
+
+test('pass_2r recovery candidates remain creative drafts and never become biometric facts', () => {
+  const pipelineState = {
+    passOutputs: {
+      pass_2r_biometric_recovery: {
+        'Sister:biometric_recovery:faceStructureHintEn': {
+          itemKey: 'Sister:biometric_recovery:faceStructureHintEn',
+          payload: {
+            faceStructureHintEn: 'round face',
+            eyeConstructionHintEn: 'almond-shaped eyes with defined lids',
+            browHintEn: 'fuller, gently arched brows',
+            noseMouthHintEn: 'straight nose with a slightly wider mouth',
+          },
+        },
+      },
+    },
+  }
+  const drafts = collectCreativeDraftCandidates({ name: 'Sister' }, {
+    pipelineState,
+    characterName: 'Sister',
+    sourceScriptHash: 'script_a',
+    runId: 'run_a',
+  })
+  assert.ok((drafts?.biometric?.candidates || []).some((candidate) => candidate?.candidateKind === 'enrichment_only_candidate'))
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Sister',
+    biometric_description_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }, { detailTier: 'A' })
+  assert.equal(materialized.display.biometric, '')
+  assert.equal(materialized.biometricDecision.lifecycle, 'needs_review')
+})
+
+test('relation hint candidate is labeled non_factual_context', () => {
+  const candidate = normalizeCreativeDraftCandidate({
+    slot: 'biometric',
+    candidateKind: 'concept_draft',
+    sourceKind: 'context_hint',
+    sourcePass: 'pass_1a_character_evidence',
+    value: { detailText: 'older sister with calm eyes' },
+    basedOn: {
+      contextHintKeys: ['narrative_role_hint:older_sister'],
+    },
+  })
+  assert.equal(candidate.authorityLevel, 'non_canonical')
+  assert.ok((candidate.evidenceLabels || []).includes('non_factual_context'))
+  assert.ok((candidate.evidenceLabels || []).includes('relation_hint_used'))
+  assert.ok((candidate.prohibitedUsage || []).includes('age_classification'))
+  assert.ok((candidate.prohibitedUsage || []).includes('authority_seed'))
+})
+
+test('relation hint candidate does not create age or maturity selectedValue', () => {
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_sister', name: 'Sister' }, { sourceScriptHash: 'script_a' }),
+      biometric: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'biometric',
+            sourceKind: 'context_hint',
+            sourcePass: 'pass_1a_character_evidence',
+            value: { detailText: 'older sister' },
+            basedOn: { contextHintKeys: ['narrative_role_hint:older_sister'] },
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a', detailTier: 'A' }
+  )
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Sister',
+    biometric_description_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }, { detailTier: 'A' })
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.display.biometric, '')
+})
+
+test('normalized creative draft authorityLevel stays within allowed catalog', () => {
+  const normalized = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    authorityLevel: 'non_factual_context',
+    sourceKind: 'context_hint',
+    sourcePass: 'pass_1a_character_evidence',
+    value: { detailText: 'older sister in a calm dress silhouette' },
+    basedOn: { contextHintKeys: ['narrative_role_hint:older_sister'] },
+  })
+  assert.ok(['non_canonical', 'promoted_snapshot'].includes(normalized.authorityLevel))
+  assert.equal(normalized.authorityLevel, 'non_canonical')
+  assert.ok((normalized.evidenceLabels || []).includes('non_factual_context'))
+})
+
+test('selectedSource user_approved_ai_draft is treated as leak', () => {
+  const character = {
+    name: 'Ella',
+    characterSheetBiometricProjection: {
+      selectedSource: 'user_approved_ai_draft',
+      selectedValue: 'oval face',
+    },
+    characterSheetCreativeDrafts: createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+  }
+  assert.equal(hasCreativeDraftAuthorityLeak(character), true)
+})
+
+test('creative draft merge dedupes repeated candidates and caps growth', () => {
+  const nextDrafts = createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' })
+  nextDrafts.styling.candidates = new Array(24).fill(null).map((_, index) => normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateId: `dup_${index}`,
+    sourceKind: 'pass_synthesis',
+    sourcePass: 'pass_2_character_synthesis',
+    value: { detailText: 'sleeveless dress' },
+  }))
+  const merged = mergeCharacterSheetCreativeDrafts(null, nextDrafts, {
+    sourceScriptHash: 'script_a',
+    detailTier: 'A',
+  })
+  assert.ok((merged.styling.candidates || []).length <= 30)
+  const active = (merged.styling.candidates || []).filter((candidate) => candidate.candidateStatus !== 'retired')
+  assert.ok(active.length <= 10)
+})
+
+test('render-only override does not mutate selectedValue legacy fields or creative drafts', () => {
+  const creativeDrafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'styling',
+            sourceKind: 'pass_synthesis',
+            sourcePass: 'pass_2_character_synthesis',
+            value: { detailText: 'A sleeveless midi dress with a soft silhouette.' },
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a' }
+  )
+  const character = {
+    id: 'char_ella',
+    name: 'Ella',
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    sheet_base_styling_en: '',
+    characterSheetVariantProjection: {
+      selectedSource: 'detected_state',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+    },
+    characterSheetCreativeDrafts: creativeDrafts,
+    variants: [{ variant_id: 'ella_cardigan', description_en: 'Ella with cardigan' }],
+  }
+  const project = createProject({
+    characters: [character],
+    scenes: [
+      createScene({
+        id: 'scene_1',
+        characters: ['Ella'],
+        manualOverrides: {
+          characters: {
+            Ella: {
+              activeVariantId: 'ella_cardigan',
+            },
+          },
+        },
+      }),
+    ],
+  })
+  const recomputed = recomputeProjectRenderStates(project)
+  assert.equal(recomputed.characters[0].characterSheetVariantProjection.selectedValue, '')
+  assert.equal(recomputed.characters[0].base_styling_core_en, '')
+  assert.deepEqual(recomputed.characters[0].characterSheetCreativeDrafts, creativeDrafts)
+})
+
+test('sourceScriptHash mismatch retires non-promoted creative drafts', () => {
+  const previous = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_old' }),
+      styling: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'styling',
+            candidateStatus: 'review_only',
+            eligibleForApproval: true,
+            sourceKind: 'pass_synthesis',
+            sourcePass: 'pass_2_character_synthesis',
+            value: { detailText: 'A sleeveless midi dress with a soft silhouette.' },
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_old' }
+  )
+  const merged = mergeCharacterSheetCreativeDrafts(previous, null, {
+    sourceScriptHash: 'script_new',
+  })
+  const candidate = merged.styling.candidates[0]
+  assert.equal(candidate.eligibleForApproval, false)
+  assert.equal(candidate.retiredReason, 'source_script_changed')
+})
+
+test('creative draft read helper resolves slot primary review candidate only', () => {
+  const primary = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateId: 'styling_primary_candidate',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    sourceKind: 'pass_synthesis',
+    sourcePass: 'pass_2_character_synthesis',
+    approvalBlockers: ['review_required'],
+    value: { detailText: 'A sleeveless midi dress with a soft silhouette.' },
+    views: { reviewSummary: 'A sleeveless midi dress with a soft silhouette.', uiBadge: 'AI draft' },
+  })
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'styling',
+            sourceKind: 'pass_evidence',
+            sourcePass: 'pass_1a_character_evidence',
+            value: { detailText: 'sleeveless dress' },
+          }),
+          primary,
+        ],
+        primaryReviewCandidateId: primary.candidateId,
+      },
+    },
+    { sourceScriptHash: 'script_a' }
+  )
+  const view = getCreativeDraftPrimaryReviewCandidate({
+    id: 'char_ella',
+    name: 'Ella',
+    characterSheetCreativeDrafts: drafts,
+  }, 'styling')
+  assert.equal(view.hasCreativeDraft, true)
+  assert.equal(view.hasUsefulPrimaryCandidate, true)
+  assert.equal(view.usefulCandidateCount, 2)
+  assert.equal(view.primaryReviewCandidateId, 'styling_primary_candidate')
+  assert.equal(view.reviewSummary, 'A sleeveless midi dress with a soft silhouette.')
+  assert.equal(view.sourcePass, 'pass_2_character_synthesis')
+  assert.equal(view.authorityLevel, 'non_canonical')
+  assert.ok(Array.isArray(view.approvalBlockers))
+  assert.ok(view.approvalBlockers.includes('review_required'))
+})
+
+test('creative draft read helper returns empty slot snapshot when candidate is missing', () => {
+  const view = getCreativeDraftPrimaryReviewCandidate({
+    id: 'char_sister',
+    name: 'Sister',
+    characterSheetCreativeDrafts: createEmptyCharacterSheetCreativeDrafts(
+      { id: 'char_sister', name: 'Sister' },
+      { sourceScriptHash: 'script_a' }
+    ),
+  }, 'biometric')
+  assert.equal(view.hasCreativeDraft, false)
+  assert.equal(view.hasUsefulPrimaryCandidate, false)
+  assert.equal(view.usefulCandidateCount, 0)
+  assert.equal(view.primaryReviewCandidateId, '')
+  assert.equal(view.reviewSummary, '')
+  assert.equal(view.sourcePass, '')
+})
+
+test('placeholder-only styling draft is never selected as primary useful candidate', () => {
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_sister', name: 'Sister' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [
+          normalizeCreativeDraftCandidate({
+            slot: 'styling',
+            sourceKind: 'pass_synthesis',
+            sourcePass: 'pass_2_character_synthesis',
+            value: { detailText: 'Styling unobserved.' },
+          }),
+        ],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a' }
+  )
+  const view = getCreativeDraftPrimaryReviewCandidate({
+    id: 'char_sister',
+    name: 'Sister',
+    characterSheetCreativeDrafts: drafts,
+  }, 'styling')
+  assert.equal(view.hasCreativeDraft, true)
+  assert.equal(view.hasUsefulPrimaryCandidate, false)
+  assert.equal(view.usefulCandidateCount, 0)
+  assert.equal(view.primaryReviewCandidateId, '')
+  assert.equal(view.reviewSummary, '')
+})
+
+test('creative draft diagnostics tracks usefulCandidateCount and useful primary flags', () => {
+  const useful = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    sourceKind: 'pass_synthesis',
+    sourcePass: 'pass_2_character_synthesis',
+    value: { detailText: 'A sleeveless midi dress with a soft silhouette.' },
+  })
+  const placeholder = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    sourceKind: 'pass_synthesis',
+    sourcePass: 'pass_2_character_synthesis',
+    value: { detailText: 'Styling unobserved.' },
+  })
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [placeholder, useful],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a' }
+  )
+  assert.equal(drafts?.diagnostics?.candidateCount, 2)
+  assert.equal(drafts?.diagnostics?.usefulCandidateCount, 1)
+  assert.equal(drafts?.diagnostics?.usefulCandidateCountBySlot?.styling, 1)
+  assert.equal(drafts?.diagnostics?.primaryReviewCandidateIdBySlot?.styling, drafts?.styling?.primaryReviewCandidateId || '')
+  assert.equal(drafts?.diagnostics?.hasUsefulPrimaryCandidateBySlot?.styling, true)
 })
 
 let failures = 0
