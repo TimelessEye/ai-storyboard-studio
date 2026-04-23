@@ -42,6 +42,7 @@ import { assessVariantAuthority } from '../src/utils/variantPolicy.js'
 import {
   buildBiometricRecoveryPrompt,
   buildCharacterSheetSynthesisPrompt,
+  buildCreativeStylingGenerationPrompt,
   buildSheetPrompt,
   buildContrastiveBiometricRecoveryPrompt,
   buildDescriptionPrompt,
@@ -51,6 +52,7 @@ import {
   buildStep3EvidencePrompt,
   buildStep3WorldEvidencePrompt,
   buildScriptAnalysisPrompt,
+  STEP3_PASS_VERSIONS,
 } from '../src/utils/gemini.js'
 import {
   buildCharacterEmotionState,
@@ -72,8 +74,12 @@ import {
 } from '../src/utils/characterSheetStabilizer.js'
 import { materializeCharacterSheetAuthority } from '../src/utils/characterSheetAuthorityV2.js'
 import {
+  CREATIVE_STYLING_LANE_PASS_ID,
+  buildCreativeStylingGenerationContext,
+  buildCreativeDraftContrastWarnings,
   collectCreativeDraftCandidates,
   createEmptyCharacterSheetCreativeDrafts,
+  generateCreativeStylingDraftCandidates,
   getCreativeDraftPrimaryReviewCandidate,
   mergeCharacterSheetCreativeDrafts,
   normalizeCreativeDraftCandidate,
@@ -122,6 +128,22 @@ function createProject(overrides = {}) {
     scenes: [],
     ...overrides,
   }
+}
+
+function stableStringifyForTest(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringifyForTest(item)).join(',')}]`
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringifyForTest(value[key])}`).join(',')}}`
+}
+
+function simpleHashForTest(value = '') {
+  const text = typeof value === 'string' ? value : stableStringifyForTest(value)
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16)
 }
 
 function assertBiometricSlotCoverage(text) {
@@ -8036,6 +8058,569 @@ test('creative draft diagnostics tracks usefulCandidateCount and useful primary 
   assert.equal(drafts?.diagnostics?.usefulCandidateCountBySlot?.styling, 1)
   assert.equal(drafts?.diagnostics?.primaryReviewCandidateIdBySlot?.styling, drafts?.styling?.primaryReviewCandidateId || '')
   assert.equal(drafts?.diagnostics?.hasUsefulPrimaryCandidateBySlot?.styling, true)
+})
+
+test('creative draft diagnostics can emit simple same-face or same-style warnings', () => {
+  const left = {
+    id: 'char_a',
+    name: 'Alpha',
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      null,
+      {
+        ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_a', name: 'Alpha' }, { sourceScriptHash: 'script_a' }),
+        biometric: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'biometric',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: { detailText: 'oval face, almond eye shape, compact proportions' },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+        styling: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'styling',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: { detailText: 'soft tailored silhouette with cream palette notes' },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+      },
+      { sourceScriptHash: 'script_a' }
+    ),
+  }
+  const right = {
+    id: 'char_b',
+    name: 'Beta',
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      null,
+      {
+        ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_b', name: 'Beta' }, { sourceScriptHash: 'script_a' }),
+        biometric: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'biometric',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: { detailText: 'oval face, almond eye shape, compact proportions' },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+        styling: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'styling',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: { detailText: 'soft tailored silhouette with cream palette notes' },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+      },
+      { sourceScriptHash: 'script_a' }
+    ),
+  }
+  const warnings = buildCreativeDraftContrastWarnings([left, right], { detailTier: 'A' })
+  assert.ok(warnings.length >= 1)
+  assert.ok(warnings.some((warning) => warning.type === 'same_face_risk' || warning.type === 'same_style_risk'))
+})
+
+test('creative styling generation context marks sparse styling slots as unknown', () => {
+  const context = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_sister',
+      name: 'Sister',
+      base_styling_core_en: '',
+      styling_description_en: '',
+      removable_layers: [],
+      generated_variants: [],
+    },
+    {
+      characterName: 'Sister',
+      characterId: 'char_sister',
+      detailTier: 'A',
+      characterEvidence: {
+        roleAliases: ['older sister'],
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+      },
+      customStyleDescription: 'quiet contemporary memory story',
+      backgrounds: [{ description: 'riverside memory' }],
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+      sourceModel: 'gemini-2.5-flash',
+      promptVersion: 'v1',
+    }
+  )
+  assert.equal(context.character.tier, 'A')
+  assert.ok(Array.isArray(context.unknownStylingSlots))
+  assert.ok(context.unknownStylingSlots.includes('hair_axis'))
+  assert.ok(context.unknownStylingSlots.includes('garment_silhouette_axis'))
+  assert.ok(context.unknownStylingSlots.includes('palette_family'))
+  assert.ok(context.unknownStylingSlots.includes('invariant_design_notes'))
+})
+
+test('non-approved pass2 or legacy styling prose becomes hint-only and does not lock knownSlots', () => {
+  const nonApprovedDraftText = 'A sleeveless midi dress with a soft silhouette.'
+  const context = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: nonApprovedDraftText,
+      styling_description_en: nonApprovedDraftText,
+      sheet_base_styling_en: nonApprovedDraftText,
+      characterSheetVariantProjection: {
+        selectedSource: 'projected',
+        selectedValue: '',
+        lifecycle: 'needs_review',
+      },
+    },
+    {
+      characterName: 'Ella',
+      characterId: 'char_ella',
+      detailTier: 'A',
+      characterEvidence: {
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+      },
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+    }
+  )
+  assert.equal(context.knownSlots.garment_silhouette_axis, '')
+  assert.ok(context.unknownStylingSlots.includes('garment_silhouette_axis'))
+  assert.ok((context.lockedKnownFacts || []).every((entry) => entry !== nonApprovedDraftText))
+  assert.ok((context.priorDraftHints || []).includes(nonApprovedDraftText))
+})
+
+test('approved or manual styling authority remains in locked knownSlots', () => {
+  const approvedValue = 'Hair gathered in a tidy shape, cream midi silhouette, muted rose palette.'
+  const approvedContext = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_ella',
+      name: 'Ella',
+      characterSheetVariantProjection: {
+        selectedSource: 'detected_state',
+        selectedValue: approvedValue,
+        lifecycle: 'approved',
+      },
+    },
+    {
+      characterName: 'Ella',
+      characterId: 'char_ella',
+      detailTier: 'A',
+      characterEvidence: {},
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+    }
+  )
+  assert.ok((approvedContext.lockedKnownFacts || []).includes(approvedValue))
+  assert.equal(approvedContext.knownSlots.hair_axis, approvedValue)
+  assert.equal(approvedContext.knownSlots.garment_silhouette_axis, approvedValue)
+  assert.equal(approvedContext.knownSlots.palette_family, approvedValue)
+
+  const manualValue = 'Low bun hair, tailored dress silhouette, navy palette.'
+  const manualContext = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_ella',
+      name: 'Ella',
+      characterSheetVariantProjection: {
+        selectedSource: 'manual_override',
+        selectedValue: manualValue,
+        lifecycle: 'needs_review',
+      },
+    },
+    {
+      characterName: 'Ella',
+      characterId: 'char_ella',
+      detailTier: 'A',
+      characterEvidence: {},
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+    }
+  )
+  assert.ok((manualContext.lockedKnownFacts || []).includes(manualValue))
+  assert.equal(manualContext.knownSlots.hair_axis, manualValue)
+})
+
+test('draft and context hints appear in creative lane prompt payload but never become authority output', () => {
+  const draftHintText = 'A sleeveless midi dress with a soft silhouette.'
+  const context = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_ella',
+      name: 'Ella',
+      base_styling_core_en: draftHintText,
+      styling_description_en: draftHintText,
+      characterSheetVariantProjection: {
+        selectedSource: 'projected',
+        selectedValue: '',
+        lifecycle: 'needs_review',
+      },
+    },
+    {
+      characterName: 'Ella',
+      characterId: 'char_ella',
+      detailTier: 'A',
+      characterEvidence: {
+        recurringDefaultCandidates: [{ description_en: 'light cotton dress baseline' }],
+        removableLayerCandidates: [{ description_en: 'light pink cardigan' }],
+      },
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+      sourceModel: 'gemini-2.5-flash',
+      promptVersion: 'v1',
+    }
+  )
+  const prompt = buildCreativeStylingGenerationPrompt(context)
+  assert.match(prompt, /"hints":/)
+  assert.match(prompt, /draftHints/)
+  assert.match(prompt, /priorDraftHints/)
+  assert.match(prompt, /contextHints/)
+  assert.match(prompt, /candidateHints/)
+  assert.match(prompt, /used, revised, or ignored/i)
+
+  const materialized = materializeCharacterSheetAuthority({
+    id: 'char_ella',
+    name: 'Ella',
+    base_styling_core_en: draftHintText,
+    styling_description_en: draftHintText,
+    characterSheetVariantProjection: {
+      selectedSource: 'projected',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+    },
+  }, { detailTier: 'A' })
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+})
+
+test('creative styling generation candidate normalization enforces review-only non-canonical boundary', () => {
+  const candidates = generateCreativeStylingDraftCandidates({
+    sourceScriptHash: 'script_a',
+    sourceRunId: 'run_a',
+    sourceModel: 'gemini-2.5-flash',
+    promptVersion: 'v1',
+    designBrief: {
+      styleFamily: 'soft everyday realism',
+    },
+    generatedOutput: {
+      candidates: [{
+        proposal_id: 'proposal_1',
+        candidateKind: 'style_default_candidate',
+        reviewSummary: 'Soft gathered hair with a cream midi silhouette and muted rose accents.',
+        detailText: 'Softly gathered hair, a cream midi dress with a gentle waist break, and muted rose trim accents.',
+        hairAxis: 'softly gathered hair with tidy contour',
+        garmentSilhouetteAxis: 'cream midi dress with gentle waist break',
+        paletteFamily: 'warm cream and muted rose',
+        invariantDesignNotes: 'keeps a soft uncluttered line',
+        removableLayerNotes: ['light pink cardigan'],
+        variantNotes: [],
+        rationaleEn: 'review-only design default proposal',
+        age_impression: 'adult',
+      }],
+    },
+  })
+  assert.equal(candidates.length, 1)
+  const candidate = candidates[0]
+  assert.equal(candidate.sourcePass, CREATIVE_STYLING_LANE_PASS_ID)
+  assert.equal(candidate.sourceKind, 'creative_generation')
+  assert.equal(candidate.authorityLevel, 'non_canonical')
+  assert.equal(candidate.eligibleForApproval, false)
+  assert.ok((candidate.approvalBlockers || []).includes('review_required'))
+  assert.ok((candidate.prohibitedUsage || []).includes('authority_input'))
+  assert.ok((candidate.prohibitedUsage || []).includes('approved_prompt'))
+  assert.ok((candidate.prohibitedUsage || []).includes('legacy_field_derivation'))
+  assert.ok((candidate.prohibitedUsage || []).includes('production_prompt'))
+  assert.equal(candidate?.value?.age_impression, undefined)
+  assert.equal(candidate?.value?.stylingSlots?.hairAxis, 'softly gathered hair with tidy contour')
+})
+
+test('creative styling lane pass output is collected into creative drafts only', () => {
+  const laneCandidate = {
+    proposal_id: 'lane_ella_01',
+    candidateKind: 'concept_draft',
+    reviewSummary: 'Soft gathered hair, cream midi silhouette, and muted rose accents.',
+    detailText: 'Soft gathered hair with a clean contour, a cream midi silhouette, and muted rose accent trims.',
+    hairAxis: 'soft gathered hair with clean contour',
+    garmentSilhouetteAxis: 'cream midi dress with a soft A-line silhouette',
+    paletteFamily: 'warm cream and muted rose',
+    invariantDesignNotes: 'minimal trim motif',
+    removableLayerNotes: ['light pink cardigan'],
+    variantNotes: [],
+    rationaleEn: 'review-only creative styling proposal',
+  }
+  const pipelineState = {
+    passOutputs: {
+      [CREATIVE_STYLING_LANE_PASS_ID]: {
+        Ella: {
+          payload: {
+            generated: { candidates: [laneCandidate] },
+            sourceRunId: 'run_lane',
+            sourceModel: 'gemini-2.5-flash',
+            promptVersion: 'v1',
+          },
+        },
+      },
+    },
+  }
+  const drafts = collectCreativeDraftCandidates({
+    id: 'char_ella',
+    name: 'Ella',
+    base_styling_core_en: '',
+    styling_description_en: '',
+  }, {
+    pipelineState,
+    characterName: 'Ella',
+    characterId: 'char_ella',
+    runId: 'run_lane',
+    sourceScriptHash: 'script_lane',
+    detailTier: 'A',
+  })
+  const laneDraft = (drafts?.styling?.candidates || []).find((candidate) => candidate?.sourcePass === CREATIVE_STYLING_LANE_PASS_ID)
+  assert.ok(laneDraft)
+  assert.equal(laneDraft?.authorityLevel, 'non_canonical')
+  const materialized = materializeCharacterSheetAuthority({
+    id: 'char_ella',
+    name: 'Ella',
+    base_styling_core_en: '',
+    styling_description_en: '',
+    characterSheetCreativeDrafts: drafts,
+  }, { detailTier: 'A' })
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+})
+
+test('pass_3 recurring proposal output is not auto-merged into creative drafts without adapter', () => {
+  const pass3Styling = 'style-default silhouette from proposal pass'
+  const pipelineState = {
+    passOutputs: {
+      pass_3_recurring_main_proposal: {
+        Ella: {
+          payload: {
+            options: [{
+              proposal_id: 'proposal_1',
+              styleDefaultStylingEn: pass3Styling,
+            }],
+          },
+        },
+      },
+    },
+  }
+  const drafts = collectCreativeDraftCandidates({
+    id: 'char_ella',
+    name: 'Ella',
+  }, {
+    pipelineState,
+    characterName: 'Ella',
+    characterId: 'char_ella',
+    runId: 'run_no_merge',
+    sourceScriptHash: 'script_no_merge',
+  })
+  const stylingTexts = (drafts?.styling?.candidates || []).map((candidate) => (candidate?.value?.detailText || '').toLowerCase())
+  assert.equal(stylingTexts.some((value) => value.includes(pass3Styling)), false)
+})
+
+test('creative styling lane placeholder remains diagnostics-only and never useful primary', () => {
+  const pipelineState = {
+    passOutputs: {
+      [CREATIVE_STYLING_LANE_PASS_ID]: {
+        Sister: {
+          payload: {
+            generated: {
+              candidates: [{
+                proposal_id: 'lane_sister_placeholder',
+                candidateKind: 'concept_draft',
+                reviewSummary: 'Styling unobserved.',
+                detailText: 'Styling unobserved.',
+                hairAxis: '',
+                garmentSilhouetteAxis: '',
+                paletteFamily: '',
+                invariantDesignNotes: '',
+                removableLayerNotes: [],
+                variantNotes: [],
+                rationaleEn: 'insufficient evidence',
+              }],
+            },
+            sourceRunId: 'run_lane',
+            sourceModel: 'gemini-2.5-flash',
+            promptVersion: 'v1',
+          },
+        },
+      },
+    },
+  }
+  const drafts = collectCreativeDraftCandidates({ id: 'char_sister', name: 'Sister' }, {
+    pipelineState,
+    characterName: 'Sister',
+    characterId: 'char_sister',
+    runId: 'run_lane',
+    sourceScriptHash: 'script_lane',
+    detailTier: 'A',
+  })
+  const view = getCreativeDraftPrimaryReviewCandidate({
+    id: 'char_sister',
+    name: 'Sister',
+    characterSheetCreativeDrafts: drafts,
+  }, 'styling')
+  assert.equal(view.hasCreativeDraft, true)
+  assert.equal(view.hasUsefulPrimaryCandidate, false)
+  assert.equal(view.primaryReviewCandidateId, '')
+  assert.equal(view.reviewSummary, '')
+})
+
+test('creative styling prompt contract includes review-only and anti-authority constraints', () => {
+  const prompt = buildCreativeStylingGenerationPrompt({
+    character: {
+      id: 'char_ella',
+      name: 'Ella',
+      tier: 'A',
+      knownSlots: {},
+      unknownStylingSlots: ['hair_axis', 'garment_silhouette_axis', 'palette_family'],
+    },
+    designBrief: {
+      genreWorldTone: 'quiet contemporary memory story',
+      rolePersonalityHints: ['younger sister'],
+      sceneContextHints: ['riverside'],
+      styleFamily: 'soft everyday realism',
+    },
+    castContrastBrief: {
+      mode: 'generic_diversity_if_unknown',
+      avoidOverlapsWith: [],
+    },
+  })
+  assert.match(prompt, /review-only creative styling proposals/i)
+  assert.match(prompt, /Do not infer age or maturity from sister\/older sister\/relation\/role\/name/i)
+  assert.match(prompt, /Do not emit age_impression, maturityBand, ageBand/i)
+  assert.match(prompt, /not official canon/i)
+})
+
+test('creative styling lane prompt version is bumped to v3 for cache separation', () => {
+  assert.equal(STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation, 'v3')
+})
+
+test('creative styling prompt compact mode enforces single-candidate concise contract', () => {
+  const prompt = buildCreativeStylingGenerationPrompt({
+    compactMode: true,
+    character: {
+      id: 'char_sister',
+      name: 'Sister',
+      tier: 'A',
+      knownSlots: {},
+      unknownStylingSlots: ['hair_axis', 'garment_silhouette_axis', 'palette_family'],
+      lockedKnownFacts: ['stable silhouette anchor that should remain unchanged'],
+    },
+    draftHints: ['A sleeveless midi dress with a soft silhouette.'],
+    priorDraftHints: ['Styling unobserved.'],
+    contextHints: ['riverbank daytime scene'],
+    candidateHints: ['light pink cardigan'],
+    designBrief: {
+      genreWorldTone: 'quiet contemporary memory story',
+      rolePersonalityHints: ['older sister'],
+      sceneContextHints: ['outdoor riverside walk'],
+      styleFamily: 'soft everyday realism',
+    },
+    castContrastBrief: {
+      mode: 'generic_diversity_if_unknown',
+      avoidOverlapsWith: [{ name: 'Ella', stylingSignature: 'soft gathered hair and cream dress' }],
+    },
+  })
+  assert.match(prompt, /Generate exactly 1 styling candidates\./i)
+  assert.match(prompt, /In compact mode, keep rationaleEn minimal/i)
+  assert.match(prompt, /Keep rationaleEn <= 5 words\./i)
+})
+
+test('creative styling lane cache hash changes when hint channels change', () => {
+  const baseContext = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_ella',
+      name: 'Ella',
+      characterSheetVariantProjection: {
+        selectedSource: 'projected',
+        selectedValue: '',
+        lifecycle: 'needs_review',
+      },
+    },
+    {
+      characterName: 'Ella',
+      characterId: 'char_ella',
+      detailTier: 'A',
+      characterEvidence: {},
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+      promptVersion: 'v2',
+    }
+  )
+  const nextContext = {
+    ...baseContext,
+    draftHints: [...(baseContext?.draftHints || []), 'new hint'],
+  }
+
+  const buildCacheInput = (context, character = 'ella') => ({
+    version: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+    character,
+    unknownStylingSlots: context?.unknownStylingSlots || [],
+    knownSlots: context?.knownSlots || {},
+    lockedKnownFacts: context?.lockedKnownFacts || [],
+    draftHints: context?.draftHints || [],
+    priorDraftHints: context?.priorDraftHints || [],
+    contextHints: context?.contextHints || [],
+    candidateHints: context?.candidateHints || [],
+    designBrief: context?.designBrief || {},
+    castContrastBrief: context?.castContrastBrief || {},
+    castContrastAvoidOverlapsWith: context?.castContrastBrief?.avoidOverlapsWith || [],
+  })
+
+  const baseHash = simpleHashForTest(buildCacheInput(baseContext))
+  const nextHash = simpleHashForTest(buildCacheInput(nextContext))
+  assert.notEqual(baseHash, nextHash)
+})
+
+test('step3 analysis source wires creative styling generation lane as non-blocking review-only pass', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /CREATIVE_STYLING_LANE_PASS_ID/)
+  assert.match(source, /buildCreativeStylingGenerationContext\(/)
+  assert.match(source, /buildCreativeStylingGenerationPrompt\(/)
+  assert.match(source, /STEP3_CREATIVE_STYLING_LANE_SCHEMA/)
+  assert.match(source, /maxOutputTokens:\s*STEP3_TOKEN_BUDGETS\.pass_2c_creative_styling_generation/)
+  assert.match(source, /lockedKnownFacts:\s*creativeContext\?\.lockedKnownFacts\s*\|\|\s*\[\]/)
+  assert.match(source, /draftHints:\s*creativeContext\?\.draftHints\s*\|\|\s*\[\]/)
+  assert.match(source, /priorDraftHints:\s*creativeContext\?\.priorDraftHints\s*\|\|\s*\[\]/)
+  assert.match(source, /contextHints:\s*creativeContext\?\.contextHints\s*\|\|\s*\[\]/)
+  assert.match(source, /candidateHints:\s*creativeContext\?\.candidateHints\s*\|\|\s*\[\]/)
+  assert.match(source, /designBrief:\s*creativeContext\?\.designBrief\s*\|\|\s*\{\}/)
+  assert.match(source, /castContrastBrief:\s*creativeContext\?\.castContrastBrief\s*\|\|\s*\{\}/)
+  assert.match(source, /castContrastAvoidOverlapsWith:\s*creativeContext\?\.castContrastBrief\?\.avoidOverlapsWith\s*\|\|\s*\[\]/)
+})
+
+test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /isMaxTokensFailure\s*=\s*\(error\)\s*=>\s*\/MAX_TOKENS\/i\.test/)
+  assert.match(source, /retryMode:\s*'compact_retry'/)
+  assert.match(source, /compactMode:\s*true/)
+  assert.match(source, /creative_styling_generation_lane_compact_retry/)
+  assert.match(source, /compactRetryPromptChars/)
+  assert.match(source, /creativeCacheBase,\s*[\r\n\s]*retryMode/)
+})
+
+test('creative styling lane transform stores generationContext snapshot with hints and locked facts', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /generationContext:\s*\{/)
+  assert.match(source, /lockedKnownFacts:\s*creativeContext\?\.lockedKnownFacts\s*\|\|\s*\[\]/)
+  assert.match(source, /draftHints:\s*creativeContext\?\.draftHints\s*\|\|\s*\[\]/)
+  assert.match(source, /priorDraftHints:\s*creativeContext\?\.priorDraftHints\s*\|\|\s*\[\]/)
+  assert.match(source, /contextHints:\s*creativeContext\?\.contextHints\s*\|\|\s*\[\]/)
+  assert.match(source, /candidateHints:\s*creativeContext\?\.candidateHints\s*\|\|\s*\[\]/)
+  assert.match(source, /primaryPromptChars:\s*primaryPromptChars\s*\|\|\s*promptChars/)
+  assert.match(source, /compactRetryPromptChars:\s*compactMode\s*\?\s*promptChars\s*:\s*0/)
 })
 
 let failures = 0

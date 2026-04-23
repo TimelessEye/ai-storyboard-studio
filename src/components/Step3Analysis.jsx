@@ -15,9 +15,11 @@ import {
   buildBiometricRecoveryPrompt,
   buildBiometricRecoverySchema,
   buildContrastiveBiometricRecoveryPrompt,
+  buildCreativeStylingGenerationPrompt,
   buildRecurringMainProposalPrompt,
   STEP3_CHARACTER_INDEX_SCHEMA,
   STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA,
+  STEP3_CREATIVE_STYLING_LANE_SCHEMA,
   STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
   SCENE_SPLIT_SCHEMA,
   CHARACTER_DESCRIPTION_SCHEMA,
@@ -56,6 +58,8 @@ import {
   normalizeAuthoritySourceV2,
 } from '../utils/characterSheetAuthorityV2'
 import {
+  CREATIVE_STYLING_LANE_PASS_ID,
+  buildCreativeStylingGenerationContext,
   collectCreativeDraftCandidates,
   createCreativeDraftSourceScriptHash,
   getCreativeDraftPrimaryReviewCandidate,
@@ -1771,10 +1775,13 @@ function buildStep3RunRecord({
   const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
   const blockingDiagnostics = diagnostics.filter((entry) => entry.passId !== 'pass_3_recurring_main_proposal')
   const nonBlockingDiagnostics = diagnostics.filter((entry) => entry.passId === 'pass_3_recurring_main_proposal')
-  const optionalEnrichmentDiagnostics = blockingDiagnostics.filter((entry) => entry.passId === 'pass_2r_biometric_recovery')
-  const blockingDiagnosticsForCloseGate = blockingDiagnostics.filter((entry) => entry.passId !== 'pass_2r_biometric_recovery')
+  const creativeLaneDiagnostics = diagnostics.filter((entry) => entry.passId === CREATIVE_STYLING_LANE_PASS_ID)
+  const effectiveBlockingDiagnostics = blockingDiagnostics.filter((entry) => entry.passId !== CREATIVE_STYLING_LANE_PASS_ID)
+  const effectiveNonBlockingDiagnostics = [...nonBlockingDiagnostics, ...creativeLaneDiagnostics]
+  const optionalEnrichmentDiagnostics = effectiveBlockingDiagnostics.filter((entry) => entry.passId === 'pass_2r_biometric_recovery')
+  const blockingDiagnosticsForCloseGate = effectiveBlockingDiagnostics.filter((entry) => entry.passId !== 'pass_2r_biometric_recovery')
   const maxTokensEntries = blockingDiagnosticsForCloseGate.filter((entry) => entry.finishReason === 'MAX_TOKENS')
-  const nonBlockingMaxTokensEntries = [...nonBlockingDiagnostics, ...optionalEnrichmentDiagnostics]
+  const nonBlockingMaxTokensEntries = [...effectiveNonBlockingDiagnostics, ...optionalEnrichmentDiagnostics]
     .filter((entry) => entry.finishReason === 'MAX_TOKENS')
   const finishedAt = completedAt || new Date().toISOString()
   const recallSanityGate = recallSanityError ? 'failed' : 'passed'
@@ -4761,6 +4768,155 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         (Array.isArray(data.characters) ? data.characters : [])
           .map((character) => [normalizeNameToken(character?.name), character])
       )
+      const castProfilesForCreativeStyling = (stabilized.characters || []).map((entry) => ({
+        name: entry?.name || '',
+        stylingSignature: entry?.base_styling_core_en || entry?.styling_description_en || '',
+      }))
+      await Promise.all((stabilized.characters || []).map(async (stabilizedCharacter, index) => {
+        const characterName = stabilizedCharacter?.name || ''
+        const characterKey = normalizeNameToken(characterName)
+        if (!characterKey) return
+        const characterEvidence = evidenceByName.get(characterKey) || {}
+        const existingCharacter = existingCharacterByName.get(characterKey) || {}
+        const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence, {
+          maxEvidenceBlocks: 6,
+          windowRadius: 0,
+          includeGlobalFallback: true,
+          fallbackChars: 700,
+        })
+        const characterEvidencePayload = {
+          roleAliases: Array.isArray(characterEvidence?.roleAliases) ? characterEvidence.roleAliases : [],
+          stable_hair_hint_en: characterEvidence?.stable_hair_hint_en || '',
+          stable_silhouette_hint_en: characterEvidence?.stable_silhouette_hint_en || '',
+          stable_palette_hint_en: characterEvidence?.stable_palette_hint_en || '',
+          stable_footwear_hint_en: characterEvidence?.stable_footwear_hint_en || '',
+          recurringDefaultCandidates: Array.isArray(characterEvidence?.recurringDefaultCandidates) ? characterEvidence.recurringDefaultCandidates : [],
+          removableLayerCandidates: Array.isArray(characterEvidence?.removableLayerCandidates) ? characterEvidence.removableLayerCandidates : [],
+        }
+        const creativeContext = buildCreativeStylingGenerationContext({
+          ...stabilizedCharacter,
+          id: existingCharacter?.id || `char_${index}`,
+          name: characterName,
+        }, {
+          characterName,
+          characterId: existingCharacter?.id || `char_${index}`,
+          detailTier: stabilizedCharacter?.characterSheetPrincipleState?.detailTier || '',
+          characterEvidence: characterEvidencePayload,
+          customStyleDescription: data.customStyleDescription || '',
+          backgrounds: data.backgrounds || [],
+          sceneContextHints: Array.isArray(characterEvidence?.coreferenceClusterHints)
+            ? characterEvidence.coreferenceClusterHints.slice(0, 6)
+            : [],
+          castProfiles: castProfilesForCreativeStyling,
+          sourceScriptHash: creativeDraftScriptHash,
+          sourceRunId: runId,
+          sourceModel: 'gemini-2.5-flash',
+          promptVersion: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+        })
+        if (!Array.isArray(creativeContext?.unknownStylingSlots) || creativeContext.unknownStylingSlots.length === 0) return
+        const creativeCacheBase = {
+          version: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+          character: characterKey,
+          unknownStylingSlots: creativeContext?.unknownStylingSlots || [],
+          knownSlots: creativeContext?.knownSlots || {},
+          lockedKnownFacts: creativeContext?.lockedKnownFacts || [],
+          draftHints: creativeContext?.draftHints || [],
+          priorDraftHints: creativeContext?.priorDraftHints || [],
+          contextHints: creativeContext?.contextHints || [],
+          candidateHints: creativeContext?.candidateHints || [],
+          designBrief: creativeContext?.designBrief || {},
+          castContrastBrief: creativeContext?.castContrastBrief || {},
+          castContrastAvoidOverlapsWith: creativeContext?.castContrastBrief?.avoidOverlapsWith || [],
+        }
+        const isMaxTokensFailure = (error) => /MAX_TOKENS/i.test(String(error?.message || ''))
+        const buildCreativeLaneCacheKey = (retryMode = 'primary') =>
+          buildPassCacheKey({
+            passId: CREATIVE_STYLING_LANE_PASS_ID,
+            scriptHash,
+            settingsHash,
+            extraHash: simpleHash({
+              ...creativeCacheBase,
+              retryMode,
+            }),
+          })
+        const runCreativeLaneAttempt = async ({
+          retryMode = 'primary',
+          retryCount = 0,
+          compactMode = false,
+          primaryPromptChars = 0,
+        } = {}) => {
+          const attemptContext = compactMode ? { ...creativeContext, compactMode: true } : creativeContext
+          const prompt = buildCreativeStylingGenerationPrompt(attemptContext)
+          const promptChars = typeof prompt === 'string' ? prompt.length : 0
+          await runCachedStructuredPass({
+            pipelineState,
+            passId: CREATIVE_STYLING_LANE_PASS_ID,
+            itemKey: characterKey,
+            cacheKey: buildCreativeLaneCacheKey(retryMode),
+            prompt,
+            apiKey,
+            schema: STEP3_CREATIVE_STYLING_LANE_SCHEMA,
+            maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_2c_creative_styling_generation,
+            temperature: 0.5,
+            transform: (parsed) => ({
+              generated: parsed && typeof parsed === 'object' ? parsed : { candidates: [] },
+              sourceRunId: runId,
+              sourceModel: 'gemini-2.5-flash',
+              promptVersion: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+              characterEvidence: characterEvidencePayload,
+              generationContext: {
+                unknownStylingSlots: creativeContext?.unknownStylingSlots || [],
+                knownSlots: creativeContext?.knownSlots || {},
+                lockedKnownFacts: creativeContext?.lockedKnownFacts || [],
+                draftHints: creativeContext?.draftHints || [],
+                priorDraftHints: creativeContext?.priorDraftHints || [],
+                contextHints: creativeContext?.contextHints || [],
+                candidateHints: creativeContext?.candidateHints || [],
+                designBrief: creativeContext?.designBrief || {},
+                castContrastBrief: creativeContext?.castContrastBrief || {},
+                retryMode,
+                primaryPromptChars: primaryPromptChars || promptChars,
+                compactRetryPromptChars: compactMode ? promptChars : 0,
+              },
+              scriptContext,
+            }),
+            diagnosticMeta: {
+              route: compactMode
+                ? 'creative_styling_generation_lane_compact_retry'
+                : 'creative_styling_generation_lane',
+              characterName,
+              retryCount,
+              retryMode,
+              primaryPromptChars: primaryPromptChars || promptChars,
+              compactRetryPromptChars: compactMode ? promptChars : 0,
+            },
+          })
+          return promptChars
+        }
+        try {
+          await runCreativeLaneAttempt({
+            retryMode: 'primary',
+            retryCount: 0,
+            compactMode: false,
+          })
+        } catch (error) {
+          if (isMaxTokensFailure(error)) {
+            try {
+              const primaryPrompt = buildCreativeStylingGenerationPrompt(creativeContext)
+              const primaryPromptChars = typeof primaryPrompt === 'string' ? primaryPrompt.length : 0
+              await runCreativeLaneAttempt({
+                retryMode: 'compact_retry',
+                retryCount: 1,
+                compactMode: true,
+                primaryPromptChars,
+              })
+            } catch {
+              // Creative styling lane compact retry also failed; keep non-blocking failure diagnostics.
+            }
+          }
+          // Creative styling lane is review-only and non-blocking.
+        }
+      }))
       let chars = (stabilized.characters || []).map((c, i) => ({
         ...buildCharacterRecord({
           id: `char_${i}`,

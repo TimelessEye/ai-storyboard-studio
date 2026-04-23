@@ -461,12 +461,52 @@ export const STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA = {
   required: ['options'],
 }
 
+export const STEP3_CREATIVE_STYLING_LANE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    candidates: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          proposal_id: { type: 'STRING' },
+          candidateKind: { type: 'STRING' },
+          reviewSummary: { type: 'STRING' },
+          detailText: { type: 'STRING' },
+          hairAxis: { type: 'STRING' },
+          garmentSilhouetteAxis: { type: 'STRING' },
+          paletteFamily: { type: 'STRING' },
+          invariantDesignNotes: { type: 'STRING' },
+          removableLayerNotes: { type: 'ARRAY', items: { type: 'STRING' } },
+          variantNotes: { type: 'ARRAY', items: { type: 'STRING' } },
+          rationaleEn: { type: 'STRING' },
+        },
+        required: [
+          'proposal_id',
+          'candidateKind',
+          'reviewSummary',
+          'detailText',
+          'hairAxis',
+          'garmentSilhouetteAxis',
+          'paletteFamily',
+          'invariantDesignNotes',
+          'removableLayerNotes',
+          'variantNotes',
+          'rationaleEn',
+        ],
+      },
+    },
+  },
+  required: ['candidates'],
+}
+
 export const STEP3_TOKEN_BUDGETS = {
   pass_0_character_index: 1536,
   pass_1a_character_evidence: 6144,
   pass_1a_character_evidence_compact: 1024,
   pass_1b_world_evidence: 2048,
   pass_2_character_synthesis: 4096,
+  pass_2c_creative_styling_generation: 2048,
   pass_2r_biometric_recovery: 1024,
   pass_3_recurring_main_proposal: 2048,
 }
@@ -476,6 +516,7 @@ export const STEP3_PASS_VERSIONS = {
   pass_1a_character_evidence: 'v5',
   pass_1b_world_evidence: 'v4',
   pass_2_character_synthesis: 'v4',
+  pass_2c_creative_styling_generation: 'v3',
   pass_2r_biometric_recovery: 'v3',
   pass_3_recurring_main_proposal: 'v1',
 }
@@ -1301,6 +1342,130 @@ Script excerpt:
 """
 ${scriptContext}
 """`
+}
+
+export function buildCreativeStylingGenerationPrompt(generationContext = {}) {
+  const character = generationContext?.character && typeof generationContext.character === 'object'
+    ? generationContext.character
+    : {}
+  const designBrief = generationContext?.designBrief && typeof generationContext.designBrief === 'object'
+    ? generationContext.designBrief
+    : {}
+  const castContrastBrief = generationContext?.castContrastBrief && typeof generationContext.castContrastBrief === 'object'
+    ? generationContext.castContrastBrief
+    : {}
+  const draftHints = Array.isArray(generationContext?.draftHints) ? generationContext.draftHints : []
+  const priorDraftHints = Array.isArray(generationContext?.priorDraftHints) ? generationContext.priorDraftHints : []
+  const contextHints = Array.isArray(generationContext?.contextHints) ? generationContext.contextHints : []
+  const candidateHints = Array.isArray(generationContext?.candidateHints) ? generationContext.candidateHints : []
+  const compactMode = Boolean(generationContext?.compactMode)
+  const limitText = (value = '', maxChars = 96) => {
+    const text = String(value || '').trim().replace(/\s+/g, ' ')
+    if (!text) return ''
+    if (text.length <= maxChars) return text
+    return `${text.slice(0, Math.max(8, maxChars - 3)).trim()}...`
+  }
+  const limitList = (values = [], maxItems = 3, maxChars = 96) =>
+    (Array.isArray(values) ? values : [])
+      .map((entry) => limitText(entry, maxChars))
+      .filter(Boolean)
+      .slice(0, maxItems)
+  const compactKnownSlots = {
+    hair_axis: limitText(character?.knownSlots?.hair_axis || '', compactMode ? 80 : 120),
+    garment_silhouette_axis: limitText(character?.knownSlots?.garment_silhouette_axis || '', compactMode ? 80 : 120),
+    palette_family: limitText(character?.knownSlots?.palette_family || '', compactMode ? 64 : 96),
+    invariant_design_notes: limitText(character?.knownSlots?.invariant_design_notes || '', compactMode ? 64 : 96),
+    removable_layer_notes: limitList(character?.knownSlots?.removable_layer_notes || [], compactMode ? 1 : 2, compactMode ? 56 : 80),
+    variant_notes: limitList(character?.knownSlots?.variant_notes || [], compactMode ? 1 : 2, compactMode ? 56 : 80),
+  }
+  const unknownStylingSlots = Array.isArray(character?.unknownStylingSlots)
+    ? character.unknownStylingSlots.filter(Boolean)
+    : []
+  const tier = String(character?.tier || '').trim().toUpperCase()
+  const candidateRangeText = compactMode ? 'exactly 1' : '1 to 2'
+  const outputFieldGuide = compactMode
+    ? '- Keep all schema field names exactly as required.\n- Use very short phrases only.'
+    : `- proposal_id: unique id string
+- candidateKind: one of concept_draft, design_default_candidate, style_default_candidate, contrastive_design_candidate, weak_hint_candidate
+- reviewSummary: short UI-facing summary
+- detailText: richer styling concept text
+- hairAxis: stable hair concept
+- garmentSilhouetteAxis: base garment or silhouette concept
+- paletteFamily: palette family text
+- invariantDesignNotes: persistent motif/note text
+- removableLayerNotes: array of removable layer notes
+- variantNotes: array of variant notes
+- rationaleEn: one-line design-intent rationale`
+  const inputPayload = {
+    character: {
+      id: String(character?.id || '').trim(),
+      name: String(character?.name || '').trim(),
+      tier: tier || 'C',
+      knownSlots: compactKnownSlots,
+      lockedKnownFacts: limitList(character?.lockedKnownFacts || [], compactMode ? 1 : 2, compactMode ? 64 : 84),
+      unknownStylingSlots,
+    },
+    hints: {
+      draftHints: limitList(draftHints, compactMode ? 1 : 2, compactMode ? 56 : 84),
+      priorDraftHints: limitList(priorDraftHints, compactMode ? 1 : 2, compactMode ? 56 : 84),
+      contextHints: limitList(contextHints, compactMode ? 1 : 2, compactMode ? 56 : 84),
+      candidateHints: limitList(candidateHints, compactMode ? 1 : 2, compactMode ? 56 : 84),
+    },
+    designBrief: {
+      genreWorldTone: limitText(designBrief?.genreWorldTone || '', compactMode ? 64 : 96),
+      rolePersonalityHints: limitList(designBrief?.rolePersonalityHints || [], compactMode ? 1 : 2, compactMode ? 40 : 56),
+      sceneContextHints: limitList(designBrief?.sceneContextHints || [], compactMode ? 1 : 2, compactMode ? 40 : 56),
+      styleFamily: limitText(designBrief?.styleFamily || '', compactMode ? 48 : 64),
+    },
+    castContrastBrief: {
+      mode: String(castContrastBrief?.mode || 'generic_diversity_if_unknown').trim(),
+      avoidOverlapsWith: (Array.isArray(castContrastBrief?.avoidOverlapsWith) ? castContrastBrief.avoidOverlapsWith : [])
+        .slice(0, 1)
+        .map((entry) => ({
+          name: limitText(entry?.name || '', 40),
+          stylingSignature: limitText(entry?.stylingSignature || '', compactMode ? 44 : 68),
+        })),
+    },
+    rules: {
+      doNotInferBiometricAgeFromRelation: true,
+      doNotGenerateAgeImpression: true,
+      doNotWriteOfficialAuthority: true,
+      generateReviewOnlyCandidates: true,
+      compactMode,
+    },
+  }
+  return `You generate review-only creative styling proposals for sparse-script characters.
+You must preserve all locked known facts.
+You may creatively fill only unknown styling slots.
+Your output is not official canon and must not claim factual evidence.
+Return structured JSON only.
+
+Return JSON that matches the schema exactly.
+
+Input:
+${JSON.stringify(inputPayload)}
+
+Rules:
+- Generate ${candidateRangeText} styling candidates.
+- Phase 1 generates styling candidates only. Never generate fullCharacter candidates.
+- Treat knownSlots and lockedKnownFacts as preserve-only locked facts.
+- Treat hints (draftHints/priorDraftHints/contextHints/candidateHints) as non-authoritative design context that may be used, revised, or ignored.
+- Each candidate should include hairAxis, garmentSilhouetteAxis, and paletteFamily or invariantDesignNotes when possible.
+- Avoid placeholders such as "Styling unobserved.", "unknown", "unspecified", "generic outfit".
+- Do not infer age or maturity from sister/older sister/relation/role/name.
+- Do not emit age_impression, maturityBand, ageBand, or equivalent age fields.
+- Do not claim creative defaults are script-grounded facts.
+- Keep removableLayerNotes separate from base styling concepts.
+- Keep variantNotes separate from base styling concepts.
+- Separate cast silhouettes/palettes to reduce same-style collapse when possible.
+- Return concise JSON with short phrases; avoid full sentences unless necessary.
+- Keep each field concise and deterministic.
+- Keep reviewSummary <= 10 words.
+- Keep detailText <= 16 words.
+- Keep rationaleEn <= 5 words.${compactMode ? '\n- In compact mode, keep rationaleEn minimal and keep removableLayerNotes/variantNotes to at most one short item each.' : ''}
+
+Output field guide:
+${outputFieldGuide}`
 }
 
 export function buildContrastiveBiometricRecoveryPrompt(

@@ -1,5 +1,21 @@
 const CREATIVE_DRAFTS_SCHEMA_VERSION = 'creative_drafts_v1'
 const CREATIVE_DRAFT_SLOTS = ['biometric', 'styling', 'fullCharacter']
+export const CREATIVE_STYLING_LANE_PASS_ID = 'pass_2c_creative_styling_generation'
+const CREATIVE_STYLING_UNKNOWN_SLOT_AXES = [
+  'hair_axis',
+  'garment_silhouette_axis',
+  'palette_family',
+  'invariant_design_notes',
+  'removable_layer_notes',
+  'variant_notes',
+]
+const CREATIVE_STYLING_GENERATION_ALLOWED_KINDS = new Set([
+  'concept_draft',
+  'design_default_candidate',
+  'style_default_candidate',
+  'contrastive_design_candidate',
+  'weak_hint_candidate',
+])
 const ALLOWED_AUTHORITY_LEVELS = ['non_canonical', 'promoted_snapshot']
 const REQUIRED_PROHIBITED_USAGE = [
   'authority_input',
@@ -33,9 +49,37 @@ const RELATION_HINT_RE = /\b(older sister|elder sister|older sibling|younger sis
 const WEAK_STYLING_RE = /^(?:hair|sleeveless dress|a sleeveless dress|dress|coat|cardigan)\.?$/i
 const GENERIC_UNOBSERVED_RE = /\b(unobserved|unknown|unspecified)\b/i
 const PLACEHOLDER_ONLY_RE = /^(?:(?:styling|biometric)\s+)?(?:is\s+)?(?:unobserved|unknown|unspecified|none|n\/a)\.?$/i
+const HAIR_ONLY_RE = /^(?:a|an|the)?\s*(?:\w+\s+){0,2}hair(?:\s+(?:style|shape|look))?\.?$/i
+const SINGLE_GARMENT_ONLY_RE = /^(?:a|an|the)?\s*(?:\w+\s+){0,2}(dress|coat|cardigan|jacket|blouse|shirt|skirt|uniform|outfit)\.?$/i
+const SLEEVELESS_DRESS_ONLY_RE = /^(?:a|an|the)?\s*sleeveless\s+dress\.?$/i
+const STATE_PHRASE_ONLY_RE = /^(?:a|an|the)?\s*(?:sleepy|tired|drowsy|weary|nervous|anxious|calm|serene|angry|sad|happy|worried|just[\s-]+woken[\s-]+up)(?:\s+(?:face|look|expression|mood|state))?\.?$/i
+const GENERIC_ADJECTIVE_ONLY_RE = /^(?:a|an|the)?\s*(?:pretty|handsome|cute|nice|simple|plain|beautiful|attractive|strong|soft|gentle|clean)(?:\s+(?:look|appearance|style|outfit|face))?\.?$/i
+
+const FACE_FAMILY_RE = /\b(round(?:ed)?|oval|heart-shaped|angular|square|long)\b/i
+const EYE_FAMILY_RE = /\b(almond|round eyes?|wide-set eyes?|close-set eyes?|hooded eyes?|monolid|double eyelid)\b/i
+const BODY_FAMILY_RE = /\b(compact|slender|delicate|broad|tall|short|stocky|lean|head-to-body proportions?)\b/i
+const DOMINANT_SHAPE_FAMILY_RE = /\b(soft|angular|tailored|flowing|sharp|minimal)\b/i
+const SILHOUETTE_FAMILY_RE = /\b(a-line|silhouette|dress|coat|cardigan|tailored|oversized|fitted)\b/i
+const PALETTE_FAMILY_RE = /\b(blue-family|red-family|green-family|earth-tone|neutral|pastel|monochrome|cream|ivory|pink|navy|black|white|beige)\b/i
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
+}
+
+function truncateCreativeContextText(value = '', maxChars = 140) {
+  const text = normalizeText(value)
+  if (!text) return ''
+  if (!Number.isInteger(maxChars) || maxChars < 8) return text
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars - 3).trim()}...`
+}
+
+function capCreativeContextTexts(values = [], maxItems = 4, maxChars = 140) {
+  return uniq(
+    asArray(values)
+      .map((entry) => truncateCreativeContextText(entry, maxChars))
+      .filter(Boolean)
+  ).slice(0, maxItems)
 }
 
 function normalizeText(value = '') {
@@ -180,6 +224,275 @@ function normalizeAuthorityLevel(value = '') {
   return ALLOWED_AUTHORITY_LEVELS.includes(authorityLevel) ? authorityLevel : 'non_canonical'
 }
 
+function textTokenCount(value = '') {
+  return normalizeText(value).split(/\s+/).filter(Boolean).length
+}
+
+function hasStylingAxisFromText(text = '') {
+  const normalized = normalizeText(text)
+  const hasHairAxis = /\b(hair|bun|ponytail|braid|bob|bangs?|fringe|waves?)\b/i.test(normalized)
+  const hasGarmentSilhouetteAxis = /\b(dress|coat|cardigan|jacket|blouse|shirt|skirt|silhouette|a-line|tailored|oversized|fitted)\b/i.test(normalized)
+  const hasPaletteAxis = PALETTE_FAMILY_RE.test(normalized)
+  const hasInvariantAxis = /\b(ribbon|brooch|glasses|pattern|motif|emblem|trim|lace|uniform)\b/i.test(normalized)
+  const hasDetailedGarmentAxis = /\b(with|featuring|structured|soft|layered|long-sleeved|sleeveless|midi|maxi)\b/i.test(normalized)
+  return {
+    hasHairAxis,
+    hasGarmentSilhouetteAxis,
+    hasPaletteAxis,
+    hasInvariantAxis,
+    hasDetailedGarmentAxis,
+    slotCoverage: [hasHairAxis, hasGarmentSilhouetteAxis, hasPaletteAxis || hasInvariantAxis || hasDetailedGarmentAxis]
+      .filter(Boolean)
+      .length,
+  }
+}
+
+function hasBiometricAxisFromText(text = '') {
+  const normalized = normalizeText(text)
+  const hasHeadShape = /\b(round(?:ed)? face|oval face|heart-shaped face|angular face|square face|face structure|head shape)\b/i.test(normalized)
+  const hasEyeConstruction = /\b(almond|wide-set eyes?|close-set eyes?|hooded eyes?|eye construction|eyes with)\b/i.test(normalized)
+  const hasBrowCharacter = /\b(brow|brows|eyebrow)\b/i.test(normalized)
+  const hasNoseMouthTreatment = /\b(nose|mouth|lips?)\b/i.test(normalized)
+  const hasBodyProportion = /\b(body|build|proportion|head-to-body|frame|shoulder|waist|hip)\b/i.test(normalized)
+  return {
+    hasHeadShape,
+    hasEyeConstruction,
+    hasBrowCharacter,
+    hasNoseMouthTreatment,
+    hasBodyProportion,
+    slotCoverage: [hasHeadShape, hasEyeConstruction, hasBrowCharacter, hasNoseMouthTreatment, hasBodyProportion]
+      .filter(Boolean)
+      .length,
+  }
+}
+
+function normalizeDetailTier(value = '') {
+  const tier = normalizeNameToken(value)
+  if (tier === 'a' || tier === 'tier1') return 'A'
+  if (tier === 'b' || tier === 'tier2') return 'B'
+  return 'C'
+}
+
+function detectStylingKnownSlotFlags(text = '') {
+  const normalized = normalizeText(text)
+  if (!normalized) {
+    return {
+      hair_axis: false,
+      garment_silhouette_axis: false,
+      palette_family: false,
+      invariant_design_notes: false,
+      removable_layer_notes: false,
+      variant_notes: false,
+    }
+  }
+  const stylingAxis = hasStylingAxisFromText(normalized)
+  return {
+    hair_axis: stylingAxis.hasHairAxis,
+    garment_silhouette_axis: stylingAxis.hasGarmentSilhouetteAxis,
+    palette_family: stylingAxis.hasPaletteAxis,
+    invariant_design_notes: stylingAxis.hasInvariantAxis,
+    removable_layer_notes: /\b(cardigan|coat|jacket|shawl|scarf|outer layer|removable layer)\b/i.test(normalized),
+    variant_notes: /\b(variant|version|activation|toggle|state)\b/i.test(normalized),
+  }
+}
+
+function collectLockedKnownStylingFacts(character = {}, step3Context = {}) {
+  const values = []
+  const projection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+    ? character.characterSheetVariantProjection
+    : {}
+  const lifecycle = normalizeNameToken(projection?.lifecycle || '')
+  const selectedSource = normalizeNameToken(projection?.selectedSource || '')
+  if (lifecycle === 'approved' || selectedSource === 'manual_override') {
+    values.push(normalizeText(projection?.selectedValue || ''))
+  }
+  values.push(
+    normalizeText(step3Context?.characterEvidence?.stable_hair_hint_en || ''),
+    normalizeText(step3Context?.characterEvidence?.stable_silhouette_hint_en || ''),
+    normalizeText(step3Context?.characterEvidence?.stable_palette_hint_en || ''),
+    normalizeText(step3Context?.characterEvidence?.stable_footwear_hint_en || '')
+  )
+  return uniq(values.filter(Boolean))
+}
+
+function collectNonAuthorityStylingHints(character = {}, step3Context = {}) {
+  const priorDraftHints = capCreativeContextTexts([
+    normalizeText(character?.base_styling_core_en || ''),
+    normalizeText(character?.styling_description_en || ''),
+    normalizeText(character?.sheet_base_styling_en || ''),
+    normalizeText(character?.sheet_styling_summary_en || ''),
+  ], 4, 120)
+
+  const draftHints = capCreativeContextTexts([
+    normalizeText(step3Context?.characterEvidence?.stable_hair_hint_en || ''),
+    normalizeText(step3Context?.characterEvidence?.stable_silhouette_hint_en || ''),
+    normalizeText(step3Context?.characterEvidence?.stable_palette_hint_en || ''),
+    normalizeText(step3Context?.characterEvidence?.stable_footwear_hint_en || ''),
+  ], 4, 120)
+
+  const contextHints = []
+  asArray(step3Context?.characterEvidence?.recurringDefaultCandidates).forEach((candidate) => {
+    contextHints.push(normalizeText(candidate?.description_en || candidate?.description || ''))
+  })
+  asArray(step3Context?.characterEvidence?.removableLayerCandidates).forEach((candidate) => {
+    contextHints.push(normalizeText(candidate?.description_en || candidate?.description || ''))
+  })
+  const normalizedContextHints = capCreativeContextTexts(contextHints, 6, 120)
+
+  const candidateHints = []
+  asArray(character?.removable_layers).forEach((layer) => {
+    candidateHints.push(normalizeText(layer?.description_en || layer?.description || ''))
+  })
+  asArray(character?.generated_variants).forEach((variant) => {
+    candidateHints.push(normalizeText(variant?.description_en || variant?.description || ''))
+  })
+  const normalizedCandidateHints = capCreativeContextTexts(candidateHints, 6, 120)
+
+  return {
+    draftHints,
+    priorDraftHints,
+    contextHints: normalizedContextHints,
+    candidateHints: normalizedCandidateHints,
+  }
+}
+
+function mergeStylingKnownSlotFlags(values = []) {
+  return asArray(values).reduce((acc, entry) => {
+    const flags = detectStylingKnownSlotFlags(entry)
+    return {
+      hair_axis: acc.hair_axis || flags.hair_axis,
+      garment_silhouette_axis: acc.garment_silhouette_axis || flags.garment_silhouette_axis,
+      palette_family: acc.palette_family || flags.palette_family,
+      invariant_design_notes: acc.invariant_design_notes || flags.invariant_design_notes,
+      removable_layer_notes: acc.removable_layer_notes || flags.removable_layer_notes,
+      variant_notes: acc.variant_notes || flags.variant_notes,
+    }
+  }, {
+    hair_axis: false,
+    garment_silhouette_axis: false,
+    palette_family: false,
+    invariant_design_notes: false,
+    removable_layer_notes: false,
+    variant_notes: false,
+  })
+}
+
+function inferStyleFamily(step3Context = {}) {
+  const styleFromContext = normalizeText(step3Context?.styleFamily || '')
+  if (styleFromContext) return styleFromContext
+  const customStyle = normalizeText(step3Context?.customStyleDescription || '')
+  if (customStyle) return customStyle
+  return 'soft everyday realism'
+}
+
+export function buildCreativeStylingGenerationContext(character = {}, step3Context = {}) {
+  const characterName = normalizeText(step3Context?.characterName || character?.name || '')
+  const characterId = normalizeText(step3Context?.characterId || character?.id || '')
+  const lockedKnownFacts = collectLockedKnownStylingFacts(character, step3Context)
+  const knownSlotFlags = mergeStylingKnownSlotFlags(lockedKnownFacts)
+  const hintChannels = collectNonAuthorityStylingHints(character, step3Context)
+  const knownSlots = {
+    hair_axis: knownSlotFlags.hair_axis ? lockedKnownFacts.find((entry) => detectStylingKnownSlotFlags(entry).hair_axis) || '' : '',
+    garment_silhouette_axis: knownSlotFlags.garment_silhouette_axis ? lockedKnownFacts.find((entry) => detectStylingKnownSlotFlags(entry).garment_silhouette_axis) || '' : '',
+    palette_family: knownSlotFlags.palette_family ? lockedKnownFacts.find((entry) => detectStylingKnownSlotFlags(entry).palette_family) || '' : '',
+    invariant_design_notes: knownSlotFlags.invariant_design_notes ? lockedKnownFacts.find((entry) => detectStylingKnownSlotFlags(entry).invariant_design_notes) || '' : '',
+    removable_layer_notes: knownSlotFlags.removable_layer_notes
+      ? lockedKnownFacts.filter((entry) => detectStylingKnownSlotFlags(entry).removable_layer_notes).slice(0, 4)
+      : [],
+    variant_notes: knownSlotFlags.variant_notes
+      ? lockedKnownFacts.filter((entry) => detectStylingKnownSlotFlags(entry).variant_notes).slice(0, 4)
+      : [],
+  }
+  const unknownStylingSlots = CREATIVE_STYLING_UNKNOWN_SLOT_AXES.filter((slot) => {
+    const value = knownSlots[slot]
+    if (Array.isArray(value)) return value.length === 0
+    return !normalizeText(value)
+  })
+  const characterEvidence = step3Context?.characterEvidence && typeof step3Context.characterEvidence === 'object'
+    ? step3Context.characterEvidence
+    : {}
+  const rolePersonalityHints = uniq([
+    ...asArray(characterEvidence?.roleAliases).map((entry) => normalizeText(entry)),
+    ...asArray(step3Context?.rolePersonalityHints).map((entry) => normalizeText(entry)),
+  ].filter(Boolean))
+    .map((entry) => truncateCreativeContextText(entry, 80))
+    .slice(0, 4)
+  const sceneContextHints = uniq([
+    ...asArray(step3Context?.sceneContextHints).map((entry) => normalizeText(entry)),
+    ...asArray(step3Context?.sceneIds).map((entry) => normalizeText(entry)),
+  ].filter(Boolean))
+    .map((entry) => truncateCreativeContextText(entry, 80))
+    .slice(0, 4)
+  const backgroundHints = asArray(step3Context?.backgrounds)
+    .map((entry) => truncateCreativeContextText(entry?.description || entry?.name || '', 100))
+    .filter(Boolean)
+  const genreWorldTone = normalizeText(step3Context?.genreWorldTone || '')
+    || normalizeText(step3Context?.customStyleDescription || '')
+    || backgroundHints[0]
+    || 'quiet contemporary memory story'
+  const castProfiles = asArray(step3Context?.castProfiles)
+    .filter((entry) => normalizeNameToken(entry?.name) && normalizeNameToken(entry?.name) !== normalizeNameToken(characterName))
+    .slice(0, 3)
+    .map((entry) => ({
+      name: truncateCreativeContextText(entry?.name || '', 48),
+      stylingSignature: truncateCreativeContextText(entry?.stylingSignature || entry?.baseStyling || '', 96),
+    }))
+  const mode = unknownStylingSlots.length >= 3 ? 'generic_diversity_if_unknown' : 'preserve_known_anchor'
+  return {
+    character: {
+      id: characterId,
+      name: characterName,
+      tier: normalizeDetailTier(step3Context?.detailTier || character?.characterSheetPrincipleState?.detailTier || ''),
+      knownSlots,
+      lockedKnownFacts,
+      draftHints: hintChannels.draftHints,
+      priorDraftHints: hintChannels.priorDraftHints,
+      contextHints: hintChannels.contextHints,
+      candidateHints: hintChannels.candidateHints,
+      unknownStylingSlots,
+    },
+    groundedOutputs: {
+      stableHairHint: normalizeText(characterEvidence?.stable_hair_hint_en || ''),
+      stableSilhouetteHint: normalizeText(characterEvidence?.stable_silhouette_hint_en || ''),
+      stablePaletteHint: normalizeText(characterEvidence?.stable_palette_hint_en || ''),
+    },
+    currentV2State: {
+      stylingLifecycle: normalizeNameToken(character?.characterSheetVariantProjection?.lifecycle || ''),
+      stylingSelectedSource: normalizeNameToken(character?.characterSheetVariantProjection?.selectedSource || ''),
+      stylingSelectedValue: normalizeText(character?.characterSheetVariantProjection?.selectedValue || ''),
+    },
+    knownSlots,
+    lockedKnownFacts,
+    draftHints: hintChannels.draftHints,
+    priorDraftHints: hintChannels.priorDraftHints,
+    contextHints: hintChannels.contextHints,
+    candidateHints: hintChannels.candidateHints,
+    unknownStylingSlots,
+    designBrief: {
+      genreWorldTone,
+      rolePersonalityHints,
+      sceneContextHints,
+      styleFamily: inferStyleFamily(step3Context),
+    },
+    castContrastBrief: {
+      mode,
+      avoidOverlapsWith: castProfiles,
+    },
+    blockedAuthorityFields: ['selectedValue', 'approvedPrompt', 'legacyFields', 'productionPrompt'],
+    existingCreativeDraftDiagnostics: (
+      character?.characterSheetCreativeDrafts?.diagnostics
+      && typeof character.characterSheetCreativeDrafts.diagnostics === 'object'
+    )
+      ? character.characterSheetCreativeDrafts.diagnostics
+      : {},
+    tier: normalizeDetailTier(step3Context?.detailTier || character?.characterSheetPrincipleState?.detailTier || ''),
+    sourceScriptHash: normalizeText(step3Context?.sourceScriptHash || ''),
+    sourceRunId: normalizeText(step3Context?.sourceRunId || step3Context?.runId || ''),
+    sourceModel: normalizeText(step3Context?.sourceModel || ''),
+    promptVersion: normalizeText(step3Context?.promptVersion || ''),
+  }
+}
+
 function isPlaceholderOnlyCreativeDraftText(value = '') {
   const text = normalizeText(value).toLowerCase()
   if (!text) return true
@@ -195,16 +508,118 @@ function isPlaceholderOnlyCreativeDraftText(value = '') {
   return hasPlaceholderToken && meaningfulTokens.length === 0
 }
 
-function isUsefulCreativeDraftCandidate(candidate = {}) {
+function weakCandidateCategories(candidate = {}, context = {}) {
+  const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
+  const slot = normalizeSlot(candidate?.slot || context?.slot || 'fullCharacter')
+  const normalizedBlockers = asArray(candidate?.approvalBlockers).map((entry) => normalizeNameToken(entry))
+  const normalizedLabels = asArray(candidate?.evidenceLabels).map((entry) => normalizeNameToken(entry))
+  const hasRelationHintSignal = RELATION_HINT_RE.test(text)
+    || normalizedLabels.includes('relation_hint_used')
+    || normalizedLabels.includes('non_factual_context')
+  const stylingAxis = hasStylingAxisFromText(text)
+  const biometricAxis = hasBiometricAxisFromText(text)
+  const visualSlotCoverage = slot === 'styling'
+    ? stylingAxis.slotCoverage
+    : (slot === 'biometric' ? biometricAxis.slotCoverage : Math.max(stylingAxis.slotCoverage, biometricAxis.slotCoverage))
+  const relationOnlyText = (
+    hasRelationHintSignal
+    && visualSlotCoverage === 0
+    && (
+      textTokenCount(text) <= 6
+      || /(?:\blook\b|\bimpression\b|\bvibe\b|\bstyle\b|\benergy\b|\uC778\uC0C1|\uB290\uB08C)/i.test(text)
+    )
+  )
+  const categories = []
+  if (isPlaceholderOnlyCreativeDraftText(text)) categories.push('placeholder_only')
+  if (relationOnlyText) categories.push('relation_hint_only')
+  if (STATE_PHRASE_ONLY_RE.test(text)) categories.push('state_phrase_only')
+  if (GENERIC_ADJECTIVE_ONLY_RE.test(text)) categories.push('generic_adjective_only')
+  if (slot === 'styling' && HAIR_ONLY_RE.test(text)) categories.push('hair_only')
+  if (slot === 'styling' && SINGLE_GARMENT_ONLY_RE.test(text)) categories.push('single_garment_noun_only')
+  if (slot === 'styling' && SLEEVELESS_DRESS_ONLY_RE.test(text)) categories.push('sleeveless_dress_only')
+  if (normalizedLabels.includes('removable_layer') || normalizedBlockers.includes('removable_layer_only')) {
+    categories.push('removable_layer_only')
+  }
+  if (normalizeNameToken(candidate?.candidateKind) === 'enrichment_only_candidate' && textTokenCount(text) <= 6) {
+    categories.push('fragment_enrichment_only')
+  }
+  if (textTokenCount(text) <= 2) categories.push('too_short_fragment')
+  return uniq(categories)
+}
+
+function computeCandidatePrioritySignals(candidate = {}, context = {}) {
+  const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
+  const slot = normalizeSlot(candidate?.slot || context?.slot || 'fullCharacter')
+  const detailLevel = normalizeNameToken(candidate?.detailLevel || '')
+  const normalizedLabels = asArray(candidate?.evidenceLabels).map((entry) => normalizeNameToken(entry))
+  const weakCategories = weakCandidateCategories(candidate, context)
+  const hasWeakCategory = weakCategories.length > 0
+  const stylingAxis = hasStylingAxisFromText(text)
+  const biometricAxis = hasBiometricAxisFromText(text)
+  const relationHintRisk = (
+    RELATION_HINT_RE.test(text)
+    || normalizedLabels.includes('relation_hint_used')
+    || normalizedLabels.includes('non_factual_context')
+  )
+  const slotCoverage = slot === 'styling'
+    ? stylingAxis.slotCoverage
+    : (slot === 'biometric' ? biometricAxis.slotCoverage : Math.max(stylingAxis.slotCoverage, biometricAxis.slotCoverage))
+  const detailRich = detailLevel === 'rich' || textTokenCount(text) >= 12 || /,/.test(text)
+  const contrastiveDistinctness = (
+    (normalizeNameToken(candidate?.candidateKind) === 'contrastive_design_candidate' ? 2 : 0)
+    + (slotCoverage >= 3 ? 1 : 0)
+    + (detailRich ? 1 : 0)
+  )
+  const factualConflictPenalty = (
+    weakCategories.includes('relation_hint_only')
+    || relationHintRisk
+    || weakCategories.includes('state_phrase_only')
+  ) ? 1 : 0
+  const detailTier = normalizeNameToken(
+    context?.detailTier
+    || context?.character?.characterSheetPrincipleState?.detailTier
+    || candidate?.detailTier
+    || ''
+  )
+  const hasHardWeakCategory = weakCategories.some((category) => (
+    category !== 'sleeveless_dress_only'
+    && category !== 'single_garment_noun_only'
+    && category !== 'too_short_fragment'
+  ))
+  let useful = !hasHardWeakCategory
+  if (slot === 'styling') {
+    const hasBaseAxis = stylingAxis.hasHairAxis || stylingAxis.hasGarmentSilhouetteAxis
+    const hasSecondaryAxis = stylingAxis.hasPaletteAxis || stylingAxis.hasInvariantAxis || stylingAxis.hasDetailedGarmentAxis
+    useful = useful && hasBaseAxis && hasSecondaryAxis
+    if (detailTier === 'a') {
+      useful = useful
+        && !weakCategories.includes('single_garment_noun_only')
+        && !weakCategories.includes('hair_only')
+        && !weakCategories.includes('sleeveless_dress_only')
+    }
+  }
+  if (slot === 'biometric') {
+    const hasFaceOrFeature = biometricAxis.hasHeadShape || biometricAxis.hasEyeConstruction || biometricAxis.hasBrowCharacter || biometricAxis.hasNoseMouthTreatment
+    const hasBody = biometricAxis.hasBodyProportion
+    useful = useful && ((hasFaceOrFeature && hasBody) || biometricAxis.slotCoverage >= 3)
+  }
+  return {
+    useful,
+    weakCategories,
+    relationHintRisk,
+    detailRich,
+    slotCoverage,
+    contrastiveDistinctness,
+    factualConflictPenalty,
+  }
+}
+
+function isUsefulCreativeDraftCandidate(candidate = {}, context = {}) {
   const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
   if (!text) return false
   if (isPlaceholderOnlyCreativeDraftText(text)) return false
-  const evidenceLabels = asArray(candidate?.evidenceLabels).map((entry) => normalizeNameToken(entry))
-  if (evidenceLabels.includes('non_factual_context') || evidenceLabels.includes('relation_hint_used')) return false
-  const approvalBlockers = asArray(candidate?.approvalBlockers).map((entry) => normalizeNameToken(entry))
-  if (approvalBlockers.includes('empty_candidate')) return false
-  if (approvalBlockers.includes('low_info') && GENERIC_UNOBSERVED_RE.test(text)) return false
-  return true
+  const signals = computeCandidatePrioritySignals(candidate, context)
+  return Boolean(signals.useful)
 }
 
 function addNonFactualLabels(candidate = {}) {
@@ -497,6 +912,129 @@ function buildPassCandidate({
   }, context)
 }
 
+function normalizeCreativeStylingLaneCandidateKind(value = '') {
+  const normalized = normalizeNameToken(value)
+  if (CREATIVE_STYLING_GENERATION_ALLOWED_KINDS.has(normalized)) return normalized
+  return 'concept_draft'
+}
+
+function normalizeCreativeStylingLaneRawCandidate(candidate = {}) {
+  return {
+    candidateKind: normalizeCreativeStylingLaneCandidateKind(candidate?.candidateKind || candidate?.kind || ''),
+    reviewSummary: normalizeText(candidate?.reviewSummary || candidate?.summary || ''),
+    detailText: normalizeText(candidate?.detailText || candidate?.description || ''),
+    hairAxis: normalizeText(candidate?.hairAxis || candidate?.hair_axis || candidate?.stylingSlots?.hairAxis || candidate?.stylingSlots?.hair_axis || ''),
+    garmentSilhouetteAxis: normalizeText(
+      candidate?.garmentSilhouetteAxis
+      || candidate?.garment_silhouette_axis
+      || candidate?.garmentSilhouette
+      || candidate?.stylingSlots?.garmentSilhouette
+      || candidate?.stylingSlots?.garment_silhouette_axis
+      || ''
+    ),
+    paletteFamily: normalizeText(candidate?.paletteFamily || candidate?.palette_family || candidate?.stylingSlots?.paletteFamily || candidate?.stylingSlots?.palette_family || ''),
+    invariantDesignNotes: normalizeText(candidate?.invariantDesignNotes || candidate?.invariant_design_notes || candidate?.stylingSlots?.invariantDesignNotes || candidate?.stylingSlots?.invariant_design_notes || ''),
+    removableLayerNotes: uniq(
+      asArray(candidate?.removableLayerNotes || candidate?.removable_layer_notes).map((entry) => normalizeText(entry)).filter(Boolean)
+    ),
+    variantNotes: uniq(
+      asArray(candidate?.variantNotes || candidate?.variant_notes).map((entry) => normalizeText(entry)).filter(Boolean)
+    ),
+    rationaleEn: normalizeText(candidate?.rationaleEn || candidate?.rationale || ''),
+  }
+}
+
+function composeCreativeStylingDetailText(raw = {}) {
+  const primary = normalizeText(raw?.detailText || '')
+  if (primary) return primary
+  const composed = [
+    normalizeText(raw?.hairAxis || ''),
+    normalizeText(raw?.garmentSilhouetteAxis || ''),
+    normalizeText(raw?.paletteFamily || ''),
+    normalizeText(raw?.invariantDesignNotes || ''),
+  ].filter(Boolean).join(', ')
+  if (composed) return composed
+  return normalizeText(raw?.reviewSummary || '')
+}
+
+export function generateCreativeStylingDraftCandidates(context = {}) {
+  const generatedOutput = context?.generatedOutput && typeof context.generatedOutput === 'object'
+    ? context.generatedOutput
+    : {}
+  const rawCandidates = asArray(generatedOutput?.candidates)
+  const promptVersion = normalizeText(context?.promptVersion || generatedOutput?.promptVersion || '')
+  return rawCandidates
+    .map((rawCandidate) => normalizeCreativeStylingLaneRawCandidate(rawCandidate))
+    .map((rawCandidate) => {
+      const detailText = composeCreativeStylingDetailText(rawCandidate)
+      if (!detailText) return null
+      const placeholderOnly = isPlaceholderOnlyCreativeDraftText(detailText)
+      const weakStyling = weakCandidateCategories({
+        slot: 'styling',
+        views: { reviewSummary: detailText },
+        value: { detailText },
+        evidenceLabels: ['style_default'],
+        approvalBlockers: [],
+      }, { slot: 'styling' })
+      const hasSecondaryAxis = Boolean(rawCandidate.paletteFamily || rawCandidate.invariantDesignNotes)
+      const approvalBlockers = uniq([
+        'review_required',
+        placeholderOnly ? 'low_info' : '',
+        !hasSecondaryAxis ? 'missing_palette_or_invariant_axis' : '',
+        ...weakStyling,
+      ])
+      const candidate = buildPassCandidate({
+        slot: 'styling',
+        candidateKind: placeholderOnly ? 'weak_hint_candidate' : rawCandidate.candidateKind,
+        sourceKind: 'creative_generation',
+        sourcePass: CREATIVE_STYLING_LANE_PASS_ID,
+        sourceModel: normalizeText(context?.sourceModel || generatedOutput?.sourceModel || ''),
+        sourceRunId: normalizeText(context?.sourceRunId || context?.runId || generatedOutput?.sourceRunId || ''),
+        text: detailText,
+        evidenceLabels: uniq([
+          'review_only',
+          'non_canonical',
+          'style_default',
+          placeholderOnly ? 'weak_hint' : '',
+          rawCandidate.candidateKind === 'contrastive_design_candidate' ? 'contrastive_design' : '',
+        ]),
+        approvalBlockers,
+        evidenceSupport: 'none',
+        eligibleForApproval: false,
+        basedOn: {
+          contextHintKeys: uniq([
+            'genreWorldTone',
+            'rolePersonalityHints',
+            'sceneContextHints',
+            'castContrastBrief',
+          ]),
+          designDefaultVersion: promptVersion || 'creative_styling_lane_v1',
+          styleDefaultProfile: normalizeText(context?.designBrief?.styleFamily || ''),
+        },
+        value: {
+          stylingSlots: {
+            hairAxis: rawCandidate.hairAxis,
+            garmentSilhouette: rawCandidate.garmentSilhouetteAxis,
+            paletteFamily: rawCandidate.paletteFamily,
+            invariantDesignNotes: rawCandidate.invariantDesignNotes,
+          },
+          removableLayerNotes: rawCandidate.removableLayerNotes,
+          variantNotes: rawCandidate.variantNotes,
+        },
+        context,
+      })
+      return {
+        ...candidate,
+        views: {
+          reviewSummary: normalizeText(rawCandidate.reviewSummary || candidate?.views?.reviewSummary || detailText),
+          uiBadge: 'AI draft - review only',
+          warningText: 'Creative styling proposal. Not official authority.',
+        },
+      }
+    })
+    .filter(Boolean)
+}
+
 function collectPass1Candidates(character = {}, context = {}) {
   const pipelineState = context?.pipelineState && typeof context.pipelineState === 'object'
     ? context.pipelineState
@@ -740,18 +1278,42 @@ function collectBiometricInfluenceFallback(character = {}, context = {}) {
   })]
 }
 
+function collectCreativeStylingLaneCandidates(character = {}, context = {}) {
+  const pipelineState = context?.pipelineState && typeof context.pipelineState === 'object'
+    ? context.pipelineState
+    : {}
+  const passBucket = pipelineState?.passOutputs?.[CREATIVE_STYLING_LANE_PASS_ID] || {}
+  const passEntry = normalizePassOutputEntry(passBucket, context?.characterName || character?.name || '')
+  const payload = passEntry?.payload && typeof passEntry.payload === 'object' ? passEntry.payload : {}
+  const generationContext = buildCreativeStylingGenerationContext(character, {
+    ...context,
+    characterEvidence: payload?.characterEvidence || context?.characterEvidence || {},
+    promptVersion: payload?.promptVersion || context?.promptVersion || '',
+  })
+  const generatedCandidates = generateCreativeStylingDraftCandidates({
+    ...generationContext,
+    generatedOutput: payload?.generated && typeof payload.generated === 'object' ? payload.generated : payload,
+    sourceRunId: normalizeText(payload?.sourceRunId || context?.runId || ''),
+    sourceModel: normalizeText(payload?.sourceModel || context?.sourceModel || ''),
+    promptVersion: normalizeText(payload?.promptVersion || generationContext?.promptVersion || ''),
+  })
+  return generatedCandidates
+}
+
 export function collectCreativeDraftCandidates(character = {}, context = {}) {
   const normalizedContext = {
     ...context,
     characterName: normalizeText(context?.characterName || character?.name || ''),
     characterId: normalizeText(context?.characterId || character?.id || ''),
     sourceScriptHash: normalizeText(context?.sourceScriptHash || ''),
+    detailTier: normalizeText(context?.detailTier || character?.characterSheetPrincipleState?.detailTier || ''),
   }
   const base = createEmptyCharacterSheetCreativeDrafts(character, normalizedContext)
   const pass1StylingCandidates = collectPass1Candidates(character, normalizedContext)
   const pass2 = collectPass2Candidates(character, normalizedContext)
   const pass2rCandidates = collectPass2rCandidates(character, normalizedContext)
   const fallback2rCandidates = collectBiometricInfluenceFallback(character, normalizedContext)
+  const creativeStylingLaneCandidates = collectCreativeStylingLaneCandidates(character, normalizedContext)
 
   base.biometric.candidates = [
     ...pass2.biometricCandidates,
@@ -761,6 +1323,7 @@ export function collectCreativeDraftCandidates(character = {}, context = {}) {
   base.styling.candidates = [
     ...pass1StylingCandidates,
     ...pass2.stylingCandidates,
+    ...creativeStylingLaneCandidates,
   ]
   base.fullCharacter.candidates = [
     ...pass2.fullCharacterCandidates,
@@ -768,24 +1331,33 @@ export function collectCreativeDraftCandidates(character = {}, context = {}) {
   return rankCreativeDraftCandidates(base, normalizedContext)
 }
 
-function candidateRank(candidate = {}) {
+function candidateRank(candidate = {}, context = {}) {
   const status = normalizeCandidateStatus(candidate?.candidateStatus)
   const strength = normalizeNameToken(candidate?.strength || '')
   const detail = normalizeNameToken(candidate?.detailLevel || '')
   const approvalBlockers = asArray(candidate?.approvalBlockers).length
-  const usefulBoost = isUsefulCreativeDraftCandidate(candidate) ? 120 : -120
+  const signals = computeCandidatePrioritySignals(candidate, context)
+  const usefulBoost = signals.useful ? 160 : -160
+  const detailRichBoost = signals.detailRich ? 60 : 0
+  const slotCoverageBoost = (Number.isFinite(signals.slotCoverage) ? signals.slotCoverage : 0) * 30
+  const contrastiveBoost = (Number.isFinite(signals.contrastiveDistinctness) ? signals.contrastiveDistinctness : 0) * 20
+  const factualConflictPenalty = (Number.isFinite(signals.factualConflictPenalty) ? signals.factualConflictPenalty : 0) * 40
   return (
     (CANDIDATE_STATUS_WEIGHT[status] || 0) * 1000
     + (candidate?.eligibleForApproval ? 400 : 0)
     + (STRENGTH_WEIGHT[strength] || 0) * 40
     + (DETAIL_LEVEL_WEIGHT[detail] || 0) * 30
     + usefulBoost
+    + detailRichBoost
+    + slotCoverageBoost
+    + contrastiveBoost
+    - factualConflictPenalty
     - approvalBlockers * 5
     + parseCandidateTimestamp(candidate?.createdAt) / 1000000000000
   )
 }
 
-function dedupeCandidates(candidates = []) {
+function dedupeCandidates(candidates = [], context = {}) {
   const byKey = new Map()
   candidates.forEach((candidate) => {
     const key = [
@@ -796,7 +1368,7 @@ function dedupeCandidates(candidates = []) {
       normalizeText(candidate?.sourceScriptHash || ''),
     ].join('::')
     const existing = byKey.get(key)
-    if (!existing || candidateRank(candidate) > candidateRank(existing)) {
+    if (!existing || candidateRank(candidate, context) > candidateRank(existing, context)) {
       byKey.set(key, candidate)
     }
   })
@@ -818,10 +1390,10 @@ function markCandidateAsStale(candidate = {}) {
   }
 }
 
-function clampCandidatesByPolicy(candidates = [], policy = {}) {
+function clampCandidatesByPolicy(candidates = [], policy = {}, context = {}) {
   const maxActive = Number.isInteger(policy?.maxActiveCandidatesPerSlot) ? policy.maxActiveCandidatesPerSlot : 10
   const maxRetired = Number.isInteger(policy?.maxRetiredCandidatesPerSlot) ? policy.maxRetiredCandidatesPerSlot : 20
-  const ordered = [...candidates].sort((left, right) => candidateRank(right) - candidateRank(left))
+  const ordered = [...candidates].sort((left, right) => candidateRank(right, context) - candidateRank(left, context))
   const active = []
   const retired = []
   ordered.forEach((candidate) => {
@@ -851,20 +1423,20 @@ function clampCandidatesByPolicy(candidates = [], policy = {}) {
   ]
 }
 
-function pickPrimaryReviewCandidateId(candidates = []) {
+function pickPrimaryReviewCandidateId(candidates = [], context = {}) {
   const reviewEligible = candidates
     .filter((candidate) => (
       normalizeCandidateStatus(candidate?.candidateStatus) === 'review_only'
-      && isUsefulCreativeDraftCandidate(candidate)
+      && isUsefulCreativeDraftCandidate(candidate, context)
     ))
-    .sort((left, right) => candidateRank(right) - candidateRank(left))
+    .sort((left, right) => candidateRank(right, context) - candidateRank(left, context))
   if (reviewEligible.length > 0) return normalizeText(reviewEligible[0]?.candidateId)
   const draftEligible = candidates
     .filter((candidate) => (
       normalizeCandidateStatus(candidate?.candidateStatus) === 'draft'
-      && isUsefulCreativeDraftCandidate(candidate)
+      && isUsefulCreativeDraftCandidate(candidate, context)
     ))
-    .sort((left, right) => candidateRank(right) - candidateRank(left))
+    .sort((left, right) => candidateRank(right, context) - candidateRank(left, context))
   if (draftEligible.length > 0) return normalizeText(draftEligible[0]?.candidateId)
   return ''
 }
@@ -881,10 +1453,10 @@ export function rankCreativeDraftCandidates(drafts = {}, context = {}) {
           ...candidate,
           slot,
         }, context))
-    )
-    const clamped = clampCandidatesByPolicy(normalizedCandidates, normalized?.diagnostics?.storagePolicy)
-    const primaryReviewCandidateId = pickPrimaryReviewCandidateId(clamped)
-    usefulCandidateCountBySlot[slot] = clamped.filter((candidate) => isUsefulCreativeDraftCandidate(candidate)).length
+    , context)
+    const clamped = clampCandidatesByPolicy(normalizedCandidates, normalized?.diagnostics?.storagePolicy, context)
+    const primaryReviewCandidateId = pickPrimaryReviewCandidateId(clamped, context)
+    usefulCandidateCountBySlot[slot] = clamped.filter((candidate) => isUsefulCreativeDraftCandidate(candidate, context)).length
     primaryReviewCandidateIdBySlot[slot] = primaryReviewCandidateId
     hasUsefulPrimaryCandidateBySlot[slot] = Boolean(primaryReviewCandidateId)
     normalized[slot] = {
@@ -901,6 +1473,7 @@ export function rankCreativeDraftCandidates(drafts = {}, context = {}) {
     usefulCandidateCount: CREATIVE_DRAFT_SLOTS
       .map((slot) => usefulCandidateCountBySlot[slot] || 0)
       .reduce((sum, count) => sum + count, 0),
+    hasUsefulPrimaryCandidate: CREATIVE_DRAFT_SLOTS.some((slot) => Boolean(hasUsefulPrimaryCandidateBySlot[slot])),
     usefulCandidateCountBySlot,
     primaryReviewCandidateIdBySlot,
     hasUsefulPrimaryCandidateBySlot,
@@ -975,7 +1548,11 @@ function resolveCreativeDraftPrimaryCandidate(slotBucket = {}, slot = 'biometric
     ...candidate,
     slot,
   }, context))
-  const usefulCandidates = candidates.filter((candidate) => isUsefulCreativeDraftCandidate(candidate))
+  const usefulCandidates = candidates.filter((candidate) => {
+    const status = normalizeCandidateStatus(candidate?.candidateStatus)
+    return (status === 'review_only' || status === 'draft')
+      && isUsefulCreativeDraftCandidate(candidate, context)
+  })
   const primaryReviewCandidateId = normalizeText(slotBucket?.primaryReviewCandidateId)
   let primaryCandidate = primaryReviewCandidateId
     ? usefulCandidates.find((candidate) => normalizeText(candidate?.candidateId) === primaryReviewCandidateId)
@@ -983,11 +1560,11 @@ function resolveCreativeDraftPrimaryCandidate(slotBucket = {}, slot = 'biometric
   if (!primaryCandidate) {
     const reviewOnly = usefulCandidates
       .filter((candidate) => normalizeCandidateStatus(candidate?.candidateStatus) === 'review_only')
-      .sort((left, right) => candidateRank(right) - candidateRank(left))
+      .sort((left, right) => candidateRank(right, context) - candidateRank(left, context))
     primaryCandidate = reviewOnly[0] || null
   }
   if (!primaryCandidate && usefulCandidates.length > 0) {
-    primaryCandidate = [...usefulCandidates].sort((left, right) => candidateRank(right) - candidateRank(left))[0]
+    primaryCandidate = [...usefulCandidates].sort((left, right) => candidateRank(right, context) - candidateRank(left, context))[0]
   }
   return {
     primaryCandidate: primaryCandidate || null,
@@ -1005,6 +1582,7 @@ export function getCreativeDraftPrimaryReviewCandidate(character = {}, slot = 'b
     character,
     characterId: context?.characterId || character?.id || '',
     characterName: context?.characterName || character?.name || '',
+    detailTier: context?.detailTier || character?.characterSheetPrincipleState?.detailTier || '',
   })
   const slotBucket = drafts?.[normalizedSlot] && typeof drafts[normalizedSlot] === 'object'
     ? drafts[normalizedSlot]
@@ -1034,6 +1612,73 @@ export function getCreativeDraftPrimaryReviewCandidate(character = {}, slot = 'b
     candidateCount,
     usefulCandidateCount,
   }
+}
+
+function extractFamilyToken(text = '', regex = /.^/) {
+  const match = normalizeText(text).match(regex)
+  return normalizeNameToken(match?.[1] || match?.[0] || '')
+}
+
+function buildCreativeDraftFamilyProfile(character = {}, context = {}) {
+  const biometric = getCreativeDraftPrimaryReviewCandidate(character, 'biometric', context)
+  const styling = getCreativeDraftPrimaryReviewCandidate(character, 'styling', context)
+  const biometricText = biometric?.reviewSummary || ''
+  const stylingText = styling?.reviewSummary || ''
+  return {
+    name: normalizeText(character?.name || ''),
+    biometric: {
+      hasUsefulPrimaryCandidate: Boolean(biometric?.hasUsefulPrimaryCandidate),
+      faceShapeFamily: extractFamilyToken(biometricText, FACE_FAMILY_RE),
+      eyeShapeFamily: extractFamilyToken(biometricText, EYE_FAMILY_RE),
+      bodyProportionFamily: extractFamilyToken(biometricText, BODY_FAMILY_RE),
+    },
+    styling: {
+      hasUsefulPrimaryCandidate: Boolean(styling?.hasUsefulPrimaryCandidate),
+      dominantShapeFamily: extractFamilyToken(stylingText, DOMINANT_SHAPE_FAMILY_RE),
+      silhouetteFamily: extractFamilyToken(stylingText, SILHOUETTE_FAMILY_RE),
+      paletteFamily: extractFamilyToken(stylingText, PALETTE_FAMILY_RE),
+    },
+  }
+}
+
+export function buildCreativeDraftContrastWarnings(characters = [], context = {}) {
+  const list = asArray(characters).filter((character) => character && typeof character === 'object')
+  const profiles = list.map((character) => buildCreativeDraftFamilyProfile(character, context))
+  const warnings = []
+  for (let i = 0; i < profiles.length; i += 1) {
+    for (let j = i + 1; j < profiles.length; j += 1) {
+      const left = profiles[i]
+      const right = profiles[j]
+      const sharedBiometricAxes = [
+        left?.biometric?.faceShapeFamily && left.biometric.faceShapeFamily === right?.biometric?.faceShapeFamily ? 'face_shape_family' : '',
+        left?.biometric?.eyeShapeFamily && left.biometric.eyeShapeFamily === right?.biometric?.eyeShapeFamily ? 'eye_shape_family' : '',
+        left?.biometric?.bodyProportionFamily && left.biometric.bodyProportionFamily === right?.biometric?.bodyProportionFamily ? 'body_proportion_family' : '',
+      ].filter(Boolean)
+      const sharedStylingAxes = [
+        left?.styling?.dominantShapeFamily && left.styling.dominantShapeFamily === right?.styling?.dominantShapeFamily ? 'dominant_shape_family' : '',
+        left?.styling?.silhouetteFamily && left.styling.silhouetteFamily === right?.styling?.silhouetteFamily ? 'silhouette_family' : '',
+        left?.styling?.paletteFamily && left.styling.paletteFamily === right?.styling?.paletteFamily ? 'palette_family' : '',
+      ].filter(Boolean)
+
+      if (sharedBiometricAxes.length >= 2 && left?.biometric?.hasUsefulPrimaryCandidate && right?.biometric?.hasUsefulPrimaryCandidate) {
+        warnings.push({
+          type: 'same_face_risk',
+          characters: [left.name, right.name],
+          sharedAxes: sharedBiometricAxes,
+          severity: sharedBiometricAxes.length >= 3 ? 'high' : 'medium',
+        })
+      }
+      if (sharedStylingAxes.length >= 2 && left?.styling?.hasUsefulPrimaryCandidate && right?.styling?.hasUsefulPrimaryCandidate) {
+        warnings.push({
+          type: 'same_style_risk',
+          characters: [left.name, right.name],
+          sharedAxes: sharedStylingAxes,
+          severity: sharedStylingAxes.length >= 3 ? 'high' : 'medium',
+        })
+      }
+    }
+  }
+  return warnings
 }
 
 export function sanitizeCreativeDraftsForAuthorityInput(character = {}) {
