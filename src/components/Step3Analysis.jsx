@@ -1622,9 +1622,10 @@ async function runCachedStructuredPass({
   thinkingBudget = null,
   transform = (value) => value,
   diagnosticMeta = {},
+  forceRefresh = false,
 }) {
   const promptChars = typeof prompt === 'string' ? prompt.length : 0
-  const cached = readCachedPass(pipelineState, passId, itemKey, cacheKey)
+  const cached = forceRefresh ? null : readCachedPass(pipelineState, passId, itemKey, cacheKey)
   if (cached) {
     writePassResult(pipelineState, passId, itemKey, cacheKey, cached, {
       status: 'cached',
@@ -2506,6 +2507,7 @@ async function runBiometricRecoveryWithRetry({
   peerIdentitySummary,
   apiKey,
   promptBuilder,
+  forceRefresh = false,
 }) {
   const groups = buildBiometricRecoveryGroups(targetSlots)
   if (groups.length === 0) return buildEmptyBiometricRecoverySlots()
@@ -2559,6 +2561,7 @@ async function runBiometricRecoveryWithRetry({
           retryCount: retryMode === 'primary' ? 0 : retryMode === 'split' ? 1 : 2,
           recoveryTargets: slots,
         },
+        forceRefresh,
       })
     } catch (error) {
       if (!isStep3MaxTokensError(error)) throw error
@@ -2620,6 +2623,7 @@ async function runBiometricRecoveryWithRetry({
           retryCount: 2,
           recoveryTargets: slots,
         },
+        forceRefresh,
       })
     }
   }
@@ -4060,9 +4064,14 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     if (runAnalysisInFlightRef.current) {
       return runAnalysisInFlightRef.current
     }
+    const forceRefresh = options && typeof options === 'object' && options.forceRefresh === true
 
     const executionPromise = (async () => {
-      if (!apiKey) { setAnalysisError('API 키를 먼저 설정해주세요 (우상단 버튼)'); return }
+      if (!apiKey) {
+        setAnalysisError('API 키를 먼저 설정해주세요 (우상단 버튼)')
+        setStatus('error')
+        return
+      }
       setStatus('analyzing')
       setAnalysisError(null)
       setAnalysisWarning(null)
@@ -4131,6 +4140,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           schema: STEP3_CHARACTER_INDEX_SCHEMA,
           maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_0_character_index,
           transform: compactCharacterIndexPayload,
+          forceRefresh,
         })
       } catch {
         characterIndexOutput = compactCharacterIndexPayload({
@@ -4162,6 +4172,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           schema: STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
           maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
           transform: compactWorldEvidencePayload,
+          forceRefresh,
         })
       } catch {
         worldEvidenceOutput = mergeWorldEvidenceOutputs(
@@ -4276,6 +4287,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               ? STEP3_TOKEN_BUDGETS.pass_1a_character_evidence
               : STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
             transform: (parsed) => compactCharacterEvidencePayload(parsed, analysisScenes),
+            forceRefresh,
           })
           return Array.isArray(output?.characters)
             ? { ...output.characters[0], analysisTier: tier }
@@ -4367,6 +4379,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               route: 'character_synthesis',
               characterName: characterEvidence?.name || '',
             },
+            forceRefresh,
           })
           let biometric = synthesized.biometric_description_en?.trim() || characterEvidence.biometric_hint_en || ''
           let recoveredBiometricSlots = null
@@ -4409,6 +4422,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                   currentPeerSummary,
                   currentTargetSlots
                 ),
+                forceRefresh,
               })
               const recoveredBiometric = composeBiometricDescriptionFromSlots({
                 faceStructureHintEn: recovered.faceStructureHintEn || '',
@@ -4620,6 +4634,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 currentPriorSummary,
                 currentTargetSlots
               ),
+              forceRefresh,
             })
             const recoveredBiometric = composeBiometricDescriptionFromSlots({
               faceStructureHintEn: recovered.faceStructureHintEn || '',
@@ -4723,6 +4738,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             schema: STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA,
             maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_3_recurring_main_proposal,
             transform: (parsed) => parsed,
+            forceRefresh,
           })
           const previousEntry = previousProposalState[characterKey] || {}
           nextProposalState[characterKey] = {
@@ -4890,6 +4906,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               primaryPromptChars: primaryPromptChars || promptChars,
               compactRetryPromptChars: compactMode ? promptChars : 0,
             },
+            forceRefresh,
           })
           return promptChars
         }
@@ -5700,7 +5717,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       <p className="text-red-400 font-medium mb-2">분석 실패</p>
       <p className="text-gray-500 text-sm mb-6">{analysisError}</p>
       <div className="flex items-center justify-center gap-3 mb-6">
-        <button onClick={runAnalysis} className="px-6 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-sm font-medium">다시 시도</button>
+        <button
+          onClick={() => runAnalysis({ trigger: 'retry_after_error', forceRefresh: true })}
+          className="px-6 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-sm font-medium"
+        >다시 시도</button>
         <button
           onClick={runVerificationHarness}
           disabled={verificationInProgress}
@@ -5743,7 +5763,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             <div className="text-xs text-gray-500">인물 {characters.length}명 · 장소 {locations.length}곳 · gemini-2.5-flash 분석</div>
           </div>
         </div>
-        <button onClick={runAnalysis} className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors">재분석</button>
+        <button
+          onClick={() => runAnalysis({ trigger: 'manual_reanalysis', forceRefresh: true })}
+          className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors"
+        >재분석</button>
       </div>
       {visibleAnalysisWarning && (
         <div className="mb-8 p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl">

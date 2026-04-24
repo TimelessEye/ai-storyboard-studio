@@ -74,6 +74,10 @@ import {
 } from '../src/utils/characterSheetStabilizer.js'
 import { materializeCharacterSheetAuthority } from '../src/utils/characterSheetAuthorityV2.js'
 import {
+  analyzeAppearanceBoundaryText,
+  sanitizeAuthorityStylingText,
+} from '../src/utils/appearanceBoundaryPolicy.js'
+import {
   CREATIVE_STYLING_LANE_PASS_ID,
   buildCreativeStylingGenerationContext,
   buildCreativeDraftContrastWarnings,
@@ -7818,6 +7822,155 @@ test('normalized creative draft authorityLevel stays within allowed catalog', ()
   assert.ok(['non_canonical', 'promoted_snapshot'].includes(normalized.authorityLevel))
   assert.equal(normalized.authorityLevel, 'non_canonical')
   assert.ok((normalized.evidenceLabels || []).includes('non_factual_context'))
+})
+
+test('appearance boundary strips carried prop bleed and blocks official styling approval', () => {
+  const contaminated = 'soft wavy hair, cream A-line dress, muted rose palette, holding a letter'
+  const analysis = analyzeAppearanceBoundaryText(contaminated, { destination: 'authority' })
+  const sanitized = sanitizeAuthorityStylingText(contaminated, { destination: 'authority' })
+
+  const carriedPropPhrases = ['held letter', 'pocketed object', 'handed bag']
+  carriedPropPhrases.forEach((phrase) => {
+    const phraseAnalysis = analyzeAppearanceBoundaryText(`soft wavy hair, cream A-line dress, muted rose palette, ${phrase}`, {
+      destination: 'authority',
+    })
+    assert.ok(phraseAnalysis.issues.some((issue) => issue.code === 'carried_prop_bleed'))
+  })
+  assert.ok(analysis.hasBlockAuthority)
+  assert.ok(analysis.issues.some((issue) => issue.code === 'carried_prop_bleed'))
+  assert.match(sanitized, /soft wavy hair/i)
+  assert.match(sanitized, /cream A-line dress/i)
+  assert.doesNotMatch(sanitized, /letter/i)
+
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Ella',
+    base_styling_core_en: contaminated,
+    styling_description_en: contaminated,
+  }, { detailTier: 'A' })
+
+  assert.notEqual(materialized.stylingDecision.lifecycle, 'approved')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.ok((materialized.stylingDecision.boundaryIssueCodes || []).includes('carried_prop_bleed'))
+})
+
+test('appearance boundary blocks scene wardrobe actions from stable official styling', () => {
+  const contaminated = 'soft wavy hair, tailored navy dress silhouette, muted blue palette, puts on cardigan'
+  const wardrobeActionPhrases = ['puts on cardigan', 'takes off coat', 'continues wearing scarf']
+  wardrobeActionPhrases.forEach((phrase) => {
+    const phraseAnalysis = analyzeAppearanceBoundaryText(`soft wavy hair, tailored navy dress silhouette, muted blue palette, ${phrase}`, {
+      destination: 'authority',
+    })
+    assert.ok(phraseAnalysis.issues.some((issue) => issue.code === 'scene_action_bleed'))
+  })
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Ella',
+    base_styling_core_en: contaminated,
+    styling_description_en: contaminated,
+  }, { detailTier: 'A' })
+
+  assert.notEqual(materialized.stylingDecision.lifecycle, 'approved')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.ok((materialized.stylingDecision.boundaryIssueCodes || []).includes('scene_action_bleed'))
+})
+
+test('creative styling draft with boundary bleed is retained with review-only warnings', () => {
+  const candidate = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateKind: 'design_default_candidate',
+    sourceKind: 'creative_generation',
+    sourcePass: CREATIVE_STYLING_LANE_PASS_ID,
+    value: {
+      detailText: 'soft wavy hair, cream A-line dress, muted rose palette, holding a letter',
+    },
+    evidenceLabels: ['review_only'],
+    approvalBlockers: ['review_required'],
+  })
+
+  assert.equal(candidate.authorityLevel, 'non_canonical')
+  assert.ok((candidate.approvalBlockers || []).includes('boundary_review_required'))
+  assert.ok((candidate.approvalBlockers || []).includes('carried_prop_in_styling'))
+  assert.ok((candidate.evidenceLabels || []).includes('carried_prop_in_styling'))
+  assert.match(candidate.views.warningText, /Boundary review required/i)
+
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_ella', name: 'Ella' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [candidate],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a', detailTier: 'A' }
+  )
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Ella',
+    characterSheetCreativeDrafts: drafts,
+  }, { detailTier: 'A' })
+
+  assert.equal((drafts.styling.candidates || []).length, 1)
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+})
+
+test('creative styling lane output keeps boundary diagnostics without deleting candidate', () => {
+  const candidates = generateCreativeStylingDraftCandidates({
+    generatedOutput: {
+      candidates: [{
+        detailText: 'helmet-like sensor crest, armored utility silhouette, teal signal palette, handed the bag',
+        reviewSummary: 'helmet-like sensor crest, armored utility silhouette, teal signal palette, handed the bag',
+        candidateKind: 'design_default_candidate',
+      }],
+    },
+    sourceModel: 'test-model',
+    sourceRunId: 'run_boundary',
+    promptVersion: 'v3',
+  })
+
+  assert.equal(candidates.length, 1)
+  assert.equal(candidates[0].authorityLevel, 'non_canonical')
+  assert.ok((candidates[0].approvalBlockers || []).includes('boundary_review_required'))
+  assert.ok((candidates[0].approvalBlockers || []).includes('carried_prop_in_styling'))
+  assert.match(candidates[0].views.warningText, /Not official authority/i)
+  assert.match(candidates[0].views.warningText, /Boundary review required/i)
+})
+
+test('equipment-heavy creative styling heuristic remains review-only instead of hard failing', () => {
+  const candidate = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateKind: 'design_default_candidate',
+    sourceKind: 'creative_generation',
+    sourcePass: CREATIVE_STYLING_LANE_PASS_ID,
+    value: {
+      detailText: 'helmet-like sensor crest, structured armored utility silhouette, teal signal palette, uniform trim',
+    },
+    evidenceLabels: ['review_only'],
+  })
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_mech', name: 'Mech' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [candidate],
+        primaryReviewCandidateId: '',
+      },
+    },
+    { sourceScriptHash: 'script_a', detailTier: 'A' }
+  )
+  const view = getCreativeDraftPrimaryReviewCandidate({
+    id: 'char_mech',
+    name: 'Mech',
+    characterSheetCreativeDrafts: drafts,
+  }, 'styling')
+
+  assert.equal(view.hasCreativeDraft, true)
+  assert.equal(view.hasUsefulPrimaryCandidate, true)
+  assert.equal(view.primaryReviewCandidateId, candidate.candidateId)
 })
 
 test('selectedSource user_approved_ai_draft is treated as leak', () => {

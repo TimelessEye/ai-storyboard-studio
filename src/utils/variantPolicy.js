@@ -1,3 +1,5 @@
+import { analyzeAppearanceBoundaryText } from './appearanceBoundaryPolicy.js'
+
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -89,8 +91,10 @@ const WARDROBE_LAYER_CATEGORY_TOKENS = new Set([
 ])
 
 const WARDROBE_ITEM_HINT_RE = /\b(cardigan|coat|jacket|scarf|apron|hat|gloves|hoodie|sweater|robe|boots|sandals|shoes)\b/i
-const EXPLICIT_WARDROBE_TRANSITION_RE = /\b(put(?:s|ting)? on|slip(?:s|ped|ping)? on|throw(?:s|ing)? on|pull(?:s|ing)? on|wear(?:s|ing)? for the first time|remove(?:s|d|ing)?|take(?:s|n)? off|dress(?:es|ed)? in)\b|걸친다|걸쳤다|걸치고|입는다|입었다|벗는다|벗었다|벗고/i
-const CARRY_FORWARD_WARDROBE_RE = /\b(continues? to wear|still wears?|keeps wearing|remains in|maintains?|wears? her existing|worn in subsequent scenes)\b|계속|계속해서|여전히|유지|이후 장면|다음 장면/i
+const EXPLICIT_WARDROBE_TRANSITION_RE = /\b(put(?:s|ting)? on|slip(?:s|ped|ping)? on|throw(?:s|ing)? on|pull(?:s|ing)? on|wear(?:s|ing)? for the first time|remove(?:s|d|ing)?|take(?:s|n)? off|dress(?:es|ed)? in)\b|\uAC78\uCE58|\uAC78\uCE5C|\uAC78\uCE58\uACE0|\uC785\uB294|\uC785\uACE0|\uC785\uC5B4|\uBC97\uB294|\uBC97\uACE0/i
+const CARRY_FORWARD_WARDROBE_RE = /\b(continues? to wear|still wears?|keeps wearing|remains in|maintains?|wears? her existing|worn in subsequent scenes)\b|\uACC4\uC18D|\uACC4\uC18D\uD574\uC11C|\uC5EC\uC804\uD788|\uC774\uD6C4\s*\uC7A5\uBA74|\uB2E4\uC74C\s*\uC7A5\uBA74/i
+const CARRIED_PROP_ACTION_SEGMENT_RE = /\b(holding|holds|held|carrying|carries|carried|handing|hands|handed|pocketing|pockets|pocketed|dropping|drops|dropped|grabbing|grabs|grabbed|clutching|clutches|clutched)\b/i
+const SCENE_ACTION_SEGMENT_RE = /\b(puts?\s+on|putting\s+on|takes?\s+off|taking\s+off|removes?|removing|continues?\s+wearing|keeps?\s+wearing|still\s+wears?)\b/i
 
 function tokenizeStyleDescription(value) {
   return new Set(
@@ -208,11 +212,87 @@ export function buildNormalizedVariantBundle(variant = {}, owner = 'user') {
 }
 
 export function buildNormalizedVariantSuggestion(variant = {}, owner = 'auto') {
+  const boundarySanitized = sanitizeVariantSuggestionBoundary(
+    variant?.description_en || '',
+    variant?.variant_name || variant?.variantName || variant?.name || ''
+  )
   return {
     ...buildNormalizedVariantBundle(variant, owner),
+    description_en: boundarySanitized.description,
+    boundaryWarnings: boundarySanitized.boundaryWarnings,
+    deferredContinuityNotes: boundarySanitized.deferredContinuityNotes,
     reviewStatus: typeof variant.reviewStatus === 'string' && variant.reviewStatus.trim()
       ? variant.reviewStatus.trim()
       : 'review_required',
+  }
+}
+
+function splitVariantDescriptionSegments(value = '') {
+  return normalizeText(value)
+    .split(/[.;]+|,\s*/g)
+    .map((segment) => normalizeText(segment))
+    .filter(Boolean)
+}
+
+function splitCarriedPropClause(segment = '') {
+  const normalized = normalizeText(segment)
+  const match = normalized.match(/\b(?:while|as|and)\s+(holding|holds|held|carrying|carries|carried|handing|hands|handed|pocketing|pockets|pocketed|dropping|drops|dropped|grabbing|grabs|grabbed|clutching|clutches|clutched)\b[\s\S]*$/i)
+    || normalized.match(/\b(holding|holds|held|carrying|carries|carried|handing|hands|handed|pocketing|pockets|pocketed|dropping|drops|dropped|grabbing|grabs|grabbed|clutching|clutches|clutched)\b[\s\S]*$/i)
+  if (!match || match.index == null) return { kept: normalized, deferred: '' }
+  const kept = normalizeText(normalized.slice(0, match.index))
+  const deferred = normalizeText(normalized.slice(match.index).replace(/^(?:while|as|and)\s+/i, ''))
+  return { kept, deferred }
+}
+
+function fallbackVariantStateFromTitle(title = '') {
+  const normalized = normalizeText(title)
+  if (!WARDROBE_ITEM_HINT_RE.test(normalized)) return ''
+  const withMatch = normalized.match(/\bwith\s+(.+)$/i)
+  return normalizeText(withMatch?.[1] || normalized)
+}
+
+function sanitizeVariantSuggestionBoundary(description = '', fallbackTitle = '') {
+  const segments = splitVariantDescriptionSegments(description)
+  if (segments.length === 0) {
+    return {
+      description: '',
+      boundaryWarnings: [],
+      deferredContinuityNotes: [],
+    }
+  }
+  const keptSegments = []
+  const deferredContinuityNotes = []
+  const boundaryWarnings = new Set()
+  segments.forEach((segment) => {
+    const analysis = analyzeAppearanceBoundaryText(segment, {
+      destination: 'creative_draft',
+    })
+    const issueCodes = new Set((analysis?.issues || []).map((issue) => normalizeText(issue?.code)))
+    const containsCarriedProp = issueCodes.has('carried_prop_bleed')
+      || CARRIED_PROP_ACTION_SEGMENT_RE.test(segment)
+    const containsSceneAction = issueCodes.has('scene_action_bleed')
+      || SCENE_ACTION_SEGMENT_RE.test(segment)
+    const containsTemporaryState = issueCodes.has('temporary_state_bleed')
+    if (containsCarriedProp) {
+      boundaryWarnings.add('carried_prop_in_variant_description')
+      const split = splitCarriedPropClause(segment)
+      if (split.deferred) deferredContinuityNotes.push(split.deferred)
+      else deferredContinuityNotes.push(segment)
+      if (split.kept) keptSegments.push(split.kept)
+      return
+    }
+    if (containsSceneAction) boundaryWarnings.add('scene_action_in_variant_description')
+    if (containsTemporaryState) boundaryWarnings.add('temporary_state_in_variant_description')
+    keptSegments.push(segment)
+  })
+  if (keptSegments.length === 0 && deferredContinuityNotes.length > 0) {
+    const fallbackState = fallbackVariantStateFromTitle(fallbackTitle)
+    if (fallbackState) keptSegments.push(fallbackState)
+  }
+  return {
+    description: keptSegments.join(', '),
+    boundaryWarnings: Array.from(boundaryWarnings),
+    deferredContinuityNotes,
   }
 }
 
@@ -426,3 +506,4 @@ export function assessVariantAuthority({
     reasons,
   }
 }
+

@@ -870,6 +870,29 @@ function isAdultFamilyRoleText(roleText = '') {
   return /\b(older sister|elder sister|mother|mom)\b|\uC5B8\uB2C8|\uB204\uB098|\uC5C4\uB9C8|\uC5B4\uBA38\uB2C8/i.test(normalizeText(roleText))
 }
 
+function hasRelationDominantRoleContext(character = {}) {
+  const roleText = [normalizeText(character?.name), ...asArray(character?.roleAliases)]
+    .join(' ')
+    .toLowerCase()
+  return Boolean(
+    /\b(older sister|elder sister|younger sister|older sibling|younger sibling|sister|brother|mother|mom|father|dad|aunt|uncle)\b/.test(roleText)
+    || /\uC5B8\uB2C8|\uB204\uB098|\uC624\uBE60|\uD615|\uC5C4\uB9C8|\uC544\uBE60/.test(roleText)
+  )
+}
+
+function suppressUngroundedMaturitySignals(slots = {}, evidence = {}, character = {}) {
+  const next = { ...slots }
+  const hasRelationContext = hasRelationDominantRoleContext(character)
+  if (!hasRelationContext) return next
+  const hasAgeEvidence = asArray(evidence?.ageBandEvidenceBlockIds).length > 0
+  const hasBodyEvidence = asArray(evidence?.bodyFrameEvidenceBlockIds).length > 0
+  if (!hasAgeEvidence) next.ageBandHintEn = ''
+  if (!hasBodyEvidence && /\b(adult|mature|elderly|grown|womanly|manly)\b/i.test(normalizeText(next?.bodyFrameHintEn))) {
+    next.bodyFrameHintEn = ''
+  }
+  return next
+}
+
 function normalizeAliases(values = []) {
   return uniq(values.map((value) => normalizeText(value)).filter(Boolean))
 }
@@ -1140,6 +1163,7 @@ function normalizeCompositionArtifacts(value = '') {
     .replace(/\b(\w+)(?:\s+and\s+|\s*,\s*)\1\b/gi, '$1')
     .replace(/\b(adult)(?:\s+and\s+adult|\s*,\s*adult)+\b/gi, '$1')
     .replace(/\b(hair)(?:\s+hair)+\b/gi, '$1')
+    .replace(/(\b(?:dress|silhouette|coat|jacket|skirt|blouse|shirt|trousers|pants)\b)\s+(?=(?:her|his|their)\s+hair\b)/gi, '$1. ')
     .replace(/\s{2,}/g, ' ')
     .trim()
   for (let i = 0; i < 3; i += 1) {
@@ -4244,21 +4268,31 @@ function buildConservativeATierStylingHeadline({
 } = {}) {
   const sourceText = [candidate, extractBaseAppearanceStylingSourceText(character)].filter(Boolean).join(' ')
   const candidateText = dedupeDisplayClauses(sanitizeCharacterOwnedStylingText(candidate) || candidate)
+  const candidateProjection = buildTypedStylingClauseProjection(candidateText, {
+    removableLayers: asArray(character?.removable_layers),
+    allowRemovableLayer: false,
+  })
+  const normalizedCandidateCore = dedupeDisplayClauses(candidateProjection?.headline || candidateText)
   const sourceHair = extractHairMassShape(sourceText)
   const sourceStylingFamily = stylingFamily || extractStylingFamily(sourceText)
   const sourcePaletteFamily = paletteFamily || extractPaletteFamily(sourceText)
-  const hasFrameCue = candidateText && (SILHOUETTE_RE.test(candidateText) || extractStylingFamily(candidateText))
+  const hasFrameCue = normalizedCandidateCore
+    && (SILHOUETTE_RE.test(normalizedCandidateCore) || extractStylingFamily(normalizedCandidateCore))
   const useConservativeSparseDefaults = Boolean(hasFrameCue && !sourceHair && !sourcePaletteFamily)
   const shouldAddFamilyFallback = hasFrameCue || Boolean(sourceHair && !sourceStylingFamily)
   const fallbackHairLabel = !sourceHair && (hasFrameCue || useConservativeSparseDefaults)
     ? 'hair kept in a cohesive shape'
     : ''
   const hairLabel = hairMassDisplayLabel(sourceHair || '') || fallbackHairLabel
+  const candidateAlreadyAnchorsHair = hasHairCue(normalizedCandidateCore)
+  const middleCandidate = candidateAlreadyAnchorsHair
+    ? normalizedCandidateCore
+    : dedupeDisplayClauses([hairLabel, normalizedCandidateCore].filter(Boolean).join('. '))
   const familyLabel = stylingFamilyDisplayLabel(sourceStylingFamily || (shouldAddFamilyFallback || useConservativeSparseDefaults ? 'dress_silhouette_family' : ''))
   const paletteLabel = paletteFamilyDisplayLabel(sourcePaletteFamily || '')
   const parts = [
-    hairLabel,
-    hasFrameCue ? candidateText : familyLabel,
+    candidateAlreadyAnchorsHair ? '' : hairLabel,
+    hasFrameCue ? middleCandidate : familyLabel,
     paletteLabel,
   ].filter(Boolean)
   return dedupeDisplayClauses(parts.join(', '))
@@ -4461,16 +4495,17 @@ function buildCharacterSheetPrincipleState({
 } = {}) {
   const detailTier = determineCharacterDetailTier(character, recurringMainAuthorityState)
   const biometricSlots = extractBiometricSlots(character?.sheet_biometric_description_en || character?.biometric_description_en)
+  const principleBiometricSlots = suppressUngroundedMaturitySignals(biometricSlots, evidence, character)
   const stylingText = extractBaseAppearanceStylingSourceText(character)
   const factBiometricSlots = buildFactBiometricSlots(character?.biometricSlotStates || {})
-  const designBiometricSlots = buildDesignBiometricSlots(biometricSlots, factBiometricSlots)
+  const designBiometricSlots = buildDesignBiometricSlots(principleBiometricSlots, factBiometricSlots)
   const factStylingAnchors = buildFactStylingAnchors(evidence)
   const safePrior = isProjectionDerivedDraftRecord(prior) ? {} : prior
   const paletteFamily = extractPaletteFamily(stylingText)
     || extractPaletteFamily(safePrior?.sheet_base_styling_en || safePrior?.base_styling_core_en || '')
   const stylingFamily = extractStylingFamily(stylingText)
     || extractStylingFamily(safePrior?.sheet_base_styling_en || safePrior?.base_styling_core_en || '')
-  const relativeScale = extractRelativeScaleFromSlots(biometricSlots, character?.roleAliases, character?.name)
+  const relativeScale = extractRelativeScaleFromSlots(principleBiometricSlots, character?.roleAliases, character?.name)
   const restExpressionBaseline = inferRestExpressionBaseline({
     character,
     prior: safePrior,
@@ -4478,7 +4513,7 @@ function buildCharacterSheetPrincipleState({
   })
   const mvcsState = buildMvcsState({
     detailTier,
-    biometricSlots,
+    biometricSlots: principleBiometricSlots,
     stylingText,
     paletteFamily,
     stylingFamily,
@@ -4489,12 +4524,12 @@ function buildCharacterSheetPrincipleState({
     role: pickPrimaryRoleLabel(character),
     silhouetteBodyFrame: {
       silhouetteFamily: extractSilhouetteFamily(stylingText),
-      bodyFrame: normalizeText(biometricSlots?.bodyFrameHintEn),
+      bodyFrame: normalizeText(principleBiometricSlots?.bodyFrameHintEn),
     },
     relativeScale,
     coreFeatureRatios: {
-      faceStructure: faceStructureFamilyOrFallback(biometricSlots),
-      featureOverlapSlots: extractFeatureOverlapSlots(biometricSlots),
+      faceStructure: faceStructureFamilyOrFallback(principleBiometricSlots),
+      featureOverlapSlots: extractFeatureOverlapSlots(principleBiometricSlots),
     },
     paletteFamily,
     stylingFamily,
@@ -4504,8 +4539,8 @@ function buildCharacterSheetPrincipleState({
   }
   const flexProfile = {
     minorFaceTuning: {
-      skinToneHintEn: normalizeText(biometricSlots?.skinToneHintEn),
-      distinctiveMarkers: asArray(biometricSlots?.distinctiveMarkers),
+      skinToneHintEn: normalizeText(principleBiometricSlots?.skinToneHintEn),
+      distinctiveMarkers: asArray(principleBiometricSlots?.distinctiveMarkers),
     },
     minorOutfitDetails: asArray(character?.removable_layers).map((layer) => normalizeText(layer?.description_en)).filter(Boolean).slice(0, 3),
     accessories: [],
@@ -4534,7 +4569,7 @@ function buildCharacterSheetPrincipleState({
   })
   const preferredBiometricSummary = buildPreferredBiometricSummary({
     character,
-    biometricSlots,
+    biometricSlots: principleBiometricSlots,
     detailTier,
     paletteFamily,
     stylingFamily,

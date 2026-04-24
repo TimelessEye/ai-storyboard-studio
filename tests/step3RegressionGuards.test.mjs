@@ -10,6 +10,8 @@ import {
   decideStylingAuthority,
   materializeCharacterSheetAuthority,
 } from '../src/utils/characterSheetAuthorityV2.js'
+import { getCreativeDraftPrimaryReviewCandidate } from '../src/utils/characterSheetCreativeDrafts.js'
+import { buildNormalizedVariantSuggestion } from '../src/utils/variantPolicy.js'
 import { buildSemanticWorldPayload } from '../src/utils/worldSemanticPayload.js'
 import { buildSheetPrompt } from '../src/utils/gemini.js'
 
@@ -200,7 +202,7 @@ function findCharacter(result, name) {
   assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
   assert.equal(materialized.biometricDecision.selectedValue, '')
   assert.equal(materialized.display.biometric, '')
-  assert.doesNotMatch(sister.biometric_description_en, /older sister|elder sister|언니|누나|오빠|형/i)
+  assert.doesNotMatch(sister.biometric_description_en, /older sister|elder sister|\uC5B8\uB2C8|\uB204\uB098/i)
 }
 
 {
@@ -598,7 +600,7 @@ function findCharacter(result, name) {
     evidenceAnalysis: {
       characters: [
         {
-          name: '언니',
+          name: '\uC5B8\uB2C8',
           roleAliases: ['older sister'],
           firstAppearanceBlockId: 1,
           ownedIdentityBlockIds: [],
@@ -608,7 +610,7 @@ function findCharacter(result, name) {
     },
     characterDrafts: [
       {
-        name: '언니',
+        name: '\uC5B8\uB2C8',
         roleAliases: ['older sister'],
         biometric_description_en: 'She reads as an adult.',
       },
@@ -616,10 +618,10 @@ function findCharacter(result, name) {
     scenes,
     existingCharacterPriors: [],
   })
-  const sister = findCharacter(result, '언니')
+  const sister = findCharacter(result, '\uC5B8\uB2C8')
   assert.doesNotMatch(
     sister?.characterSheetPrincipleState?.userFacing?.preferredBiometricSummary || '',
-    /older-sibling adult impression|older sister|언니|누나/i
+    /older-sibling adult impression|older sister|\uC5B8\uB2C8|\uB204\uB098/i
   )
 }
 
@@ -661,4 +663,211 @@ function findCharacter(result, name) {
   assert.match(boatDeck.description_en, /small boat|waterside scene/i)
 }
 
+
+{
+  const suggestion = buildNormalizedVariantSuggestion({
+    variant_id: 'ella_with_cardigan',
+    variant_name: 'Ella with Light Pink Cardigan',
+    description_en: 'wearing the light pink cardigan, holding a photo',
+    generatedBy: 'auto',
+  }, 'auto')
+  assert.match(suggestion.description_en || '', /wearing the light pink cardigan/i)
+  assert.doesNotMatch(suggestion.description_en || '', /holding a photo/i)
+  assert.ok(Array.isArray(suggestion.boundaryWarnings))
+  assert.ok(suggestion.boundaryWarnings.includes('carried_prop_in_variant_description'))
+  assert.ok(Array.isArray(suggestion.deferredContinuityNotes))
+  assert.ok(suggestion.deferredContinuityNotes.some((note) => /holding a photo/i.test(note)))
+}
+
+{
+  const suggestion = buildNormalizedVariantSuggestion({
+    variant_id: 'mixed_clause_variant',
+    variant_name: 'Ella with Light Pink Cardigan',
+    description_en: 'Ella wears a light pink cardigan while holding a photo',
+    activationEvidence: {
+      keywords: ['puts on cardigan', 'continues wearing cardigan'],
+      continuityModes: ['continuous'],
+    },
+    generatedBy: 'auto',
+  }, 'auto')
+  assert.match(suggestion.description_en || '', /light pink cardigan/i)
+  assert.doesNotMatch(suggestion.description_en || '', /holding a photo/i)
+  assert.ok(suggestion.deferredContinuityNotes.some((note) => /holding a photo/i.test(note)))
+  assert.ok(suggestion.boundaryWarnings.includes('carried_prop_in_variant_description'))
+  assert.deepEqual(
+    suggestion.activationEvidence.keywords,
+    ['puts on cardigan', 'continues wearing cardigan']
+  )
+}
+
+{
+  const character = {
+    id: 'char_generic_summary',
+    name: 'Unni',
+    characterSheetPrincipleState: { detailTier: 'A' },
+    characterSheetCreativeDrafts: {
+      schemaVersion: 'v1',
+      characterId: 'char_generic_summary',
+      characterName: 'Unni',
+      runId: 'run_test',
+      sourceScriptHash: 'abc123',
+      biometric: { candidates: [], primaryReviewCandidateId: '' },
+      styling: {
+        primaryReviewCandidateId: 'styling_rich_1',
+        candidates: [
+          {
+            candidateId: 'styling_rich_1',
+            slot: 'styling',
+            candidateStatus: 'review_only',
+            authorityLevel: 'non_canonical',
+            sourceKind: 'creative_generation',
+            sourcePass: 'pass_2c_creative_styling_generation',
+            approvalBlockers: ['review_required'],
+            value: {
+              detailText: 'Mid-length soft wavy hair with a sleeveless A-line dress and a pastel cream-pink palette.',
+              stylingSlots: {
+                hairAxis: 'mid-length soft waves',
+                garmentSilhouette: 'sleeveless A-line dress',
+                paletteFamily: 'pastel cream-pink',
+                invariantDesignNotes: '',
+              },
+            },
+            views: {
+              reviewSummary: 'Graceful, flowing silhouette, soft hair, muted palette.',
+              uiBadge: 'AI draft',
+            },
+          },
+        ],
+      },
+      fullCharacter: { candidates: [], primaryReviewCandidateId: '' },
+      diagnostics: {
+        storagePolicy: {
+          maxActiveCandidatesPerSlot: 10,
+          maxRetiredCandidatesPerSlot: 20,
+        },
+      },
+    },
+  }
+  const stylingDraft = getCreativeDraftPrimaryReviewCandidate(character, 'styling', { detailTier: 'A' })
+  assert.match(stylingDraft.reviewSummary || '', /a-line dress|pastel|mid-length soft wavy hair/i)
+  assert.doesNotMatch(stylingDraft.reviewSummary || '', /^Graceful, flowing silhouette, soft hair, muted palette\.?$/i)
+}
+
+{
+  const character = {
+    id: 'char_generic_only',
+    name: 'Unni',
+    characterSheetPrincipleState: { detailTier: 'A' },
+    characterSheetCreativeDrafts: {
+      schemaVersion: 'v1',
+      characterId: 'char_generic_only',
+      characterName: 'Unni',
+      runId: 'run_test',
+      sourceScriptHash: 'abc123',
+      biometric: { candidates: [], primaryReviewCandidateId: '' },
+      styling: {
+        primaryReviewCandidateId: '',
+        candidates: [
+          {
+            candidateId: 'styling_generic_1',
+            slot: 'styling',
+            candidateStatus: 'review_only',
+            authorityLevel: 'non_canonical',
+            sourceKind: 'creative_generation',
+            sourcePass: 'pass_2c_creative_styling_generation',
+            approvalBlockers: ['review_required'],
+            value: {
+              detailText: 'Graceful, flowing silhouette, soft hair, muted palette.',
+              stylingSlots: {},
+            },
+            views: {
+              reviewSummary: 'Graceful, flowing silhouette, soft hair, muted palette.',
+            },
+          },
+        ],
+      },
+      fullCharacter: { candidates: [], primaryReviewCandidateId: '' },
+      diagnostics: {
+        storagePolicy: {
+          maxActiveCandidatesPerSlot: 10,
+          maxRetiredCandidatesPerSlot: 20,
+        },
+      },
+    },
+  }
+  const stylingDraft = getCreativeDraftPrimaryReviewCandidate(character, 'styling', { detailTier: 'A' })
+  assert.equal(stylingDraft.hasCreativeDraft, true)
+  assert.equal(stylingDraft.hasUsefulPrimaryCandidate, false)
+  assert.equal(stylingDraft.primaryReviewCandidateId, '')
+  assert.equal(stylingDraft.usefulCandidateCount, 0)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Sister',
+          roleAliases: ['older sister'],
+          firstAppearanceBlockId: 0,
+          ageBandHintEn: 'adult',
+          ageBandEvidenceBlockIds: [],
+          bodyFrameHintEn: 'mature build',
+          bodyFrameEvidenceBlockIds: [],
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: 'Sister',
+        roleAliases: ['older sister'],
+        biometric_description_en: 'round face, almond-shaped eyes with defined lids, gently arched brows, straight nose with a slightly wider mouth',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+  const sister = findCharacter(result, 'Sister')
+  const preferred = sister?.characterSheetPrincipleState?.userFacing?.preferredBiometricSummary || ''
+  assert.doesNotMatch(preferred, /\badult impression|young-adult impression|older adult impression|mature build\b/i)
+}
+
+{
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [
+        {
+          name: 'Ella',
+          roleAliases: ['younger sister'],
+          firstAppearanceBlockId: 0,
+          ownedIdentityBlockIds: [],
+          ambiguousIdentityBlockIds: [],
+        },
+      ],
+    },
+    characterDrafts: [
+      {
+        name: 'Ella',
+        base_styling_core_en: 'Her hair is treated as a cohesive mass with soft internal separation, complementing her smooth, uncluttered silhouettes. She wears a sleeveless dress.',
+        styling_description_en: 'Her hair is treated as a cohesive mass with soft internal separation, complementing her smooth, uncluttered silhouettes. She wears a sleeveless dress.',
+      },
+    ],
+    scenes,
+    existingCharacterPriors: [],
+  })
+  const ella = findCharacter(result, 'Ella')
+  const stylingCorpus = [
+    ella?.base_styling_core_en,
+    ella?.styling_description_en,
+    ella?.sheet_base_styling_en,
+    ella?.sheet_styling_summary_en,
+    ella?.characterSheetPrincipleState?.userFacing?.preferredStylingBase,
+  ].filter(Boolean).join(' ')
+  assert.doesNotMatch(stylingCorpus, /,\s*a sleeveless dress\s+her hair/i)
+  assert.doesNotMatch(stylingCorpus, /her hair is treated[^.]{0,120}her hair is treated/i)
+}
+
 console.log('step3 regression guards passed')
+

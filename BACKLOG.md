@@ -11,6 +11,8 @@
 - Unchanged-hash short circuit
 - Better backup/export tooling
 - Dedicated manual prompt note UI
+- Review `reference docs/Step3 Deferred Redesign Backlog.md` and decide which Step3 redesign ideas should become real workstreams after current boundary enforcement lands
+- Revisit Step3 authority/draft review UI so product cards show one representative description with review-only candidates in a collapsed edit/confirm flow
 
 ## Next Session Start Point
 - Branch: dev

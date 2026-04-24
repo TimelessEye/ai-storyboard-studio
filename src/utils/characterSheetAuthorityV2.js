@@ -1,3 +1,8 @@
+import {
+  analyzeAppearanceBoundaryText,
+  sanitizeAuthorityStylingText,
+} from './appearanceBoundaryPolicy.js'
+
 function asArray(value) {
   return Array.isArray(value) ? value : []
 }
@@ -181,8 +186,12 @@ function sanitizeBiometricCandidate(value = '') {
   return cleanBiometricSeamArtifacts(joinClauses(cleaned))
 }
 
-function sanitizeStylingCandidate(value = '') {
-  const clauses = splitClauses(value).map((entry) => normalizeText(entry.replace(STYLING_LABEL_PREFIX_RE, '')))
+function sanitizeStylingCandidate(value = '', context = {}) {
+  const boundarySanitized = sanitizeAuthorityStylingText(value, {
+    ...context,
+    destination: 'authority',
+  })
+  const clauses = splitClauses(boundarySanitized).map((entry) => normalizeText(entry.replace(STYLING_LABEL_PREFIX_RE, '')))
   const cleaned = clauses.map((clause) => {
     const parts = clause.split(',').map((entry) => normalizeText(entry)).filter(Boolean)
     const kept = parts.filter((entry) => {
@@ -269,8 +278,14 @@ function hasPaletteOrInvariant(text = '') {
   return /\b(palette|colorway|signature|invariant|identity note|design note|core anchor|a-line|cream|ivory|white|beige|pink|rose|red|magenta|blue|navy|indigo|teal|green|olive|forest|brown|black)\b/i.test(normalized)
 }
 
-function evaluateStylingQuality(value = '', { tier = 'B' } = {}) {
-  const text = sanitizeStylingCandidate(value)
+function evaluateStylingQuality(value = '', { tier = 'B', ...context } = {}) {
+  const boundaryAnalysis = analyzeAppearanceBoundaryText(value, {
+    ...context,
+    destination: 'authority',
+  })
+  const boundaryIssues = asArray(boundaryAnalysis?.issues)
+  const boundaryBlockAuthority = boundaryIssues.some((issue) => issue?.severity === 'block_authority')
+  const text = sanitizeStylingCandidate(value, context)
   const hairAxis = /\b(hair|bun|ponytail|braid|bob|bangs|fringe|waves?|curly|straight|layered)\b/i.test(text)
   const garmentOrSilhouetteAxis = /\b(dress|skirt|shirt|blouse|trousers|pants|coat|cardigan|jacket|blazer|silhouette|a-line|tailored|fitted|loose|midi|maxi)\b/i.test(text)
   const paletteOrInvariantAxis = hasPaletteOrInvariant(text)
@@ -291,6 +306,7 @@ function evaluateStylingQuality(value = '', { tier = 'B' } = {}) {
     hairAxis ? '' : 'hair_axis',
     garmentOrSilhouetteAxis ? '' : 'garment_or_silhouette_axis',
     paletteOrInvariantAxis ? '' : (tier === 'A' ? 'palette_or_invariant_axis' : ''),
+    boundaryBlockAuthority ? 'appearance_boundary_bleed' : '',
   ].filter(Boolean)
 
   const approved = Boolean(
@@ -299,6 +315,7 @@ function evaluateStylingQuality(value = '', { tier = 'B' } = {}) {
     && !sleevelessOnly
     && !singleGarmentOnly
     && !removableOnly
+    && !boundaryBlockAuthority
     && (
       tier === 'A'
         ? (hairAxis && garmentOrSilhouetteAxis && paletteOrInvariantAxis)
@@ -308,7 +325,7 @@ function evaluateStylingQuality(value = '', { tier = 'B' } = {}) {
 
   let lifecycle = 'draft'
   if (approved) lifecycle = 'approved'
-  else if (tier === 'A' || hairBareOnly || sleevelessOnly || singleGarmentOnly || removableOnly) lifecycle = 'needs_review'
+  else if (tier === 'A' || hairBareOnly || sleevelessOnly || singleGarmentOnly || removableOnly || boundaryBlockAuthority) lifecycle = 'needs_review'
 
   return {
     approved,
@@ -321,6 +338,9 @@ function evaluateStylingQuality(value = '', { tier = 'B' } = {}) {
     sleevelessOnly,
     singleGarmentOnly,
     removableOnly,
+    boundaryBlockAuthority,
+    boundaryIssues,
+    boundaryIssueCodes: boundaryIssues.map((issue) => issue.code).filter(Boolean),
     axisCount,
     sanitizedValue: text,
   }
@@ -397,6 +417,7 @@ function normalizeCandidateEntry(candidate = {}, axis = 'biometric') {
   return {
     selectedSource,
     selectedValue,
+    rawSelectedValue: rawValue,
     lifecycleHint: normalizeLifecycle(candidate?.lifecycle || candidate?.lifecycleHint || ''),
     priorProjection: candidate?.priorProjection && typeof candidate.priorProjection === 'object'
       ? candidate.priorProjection
@@ -445,11 +466,11 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
   const projectionSelectedValueRaw = normalizeText(projection?.selectedValue || projection?.userFacingDetailView || '')
   const projectionSelectedValue = axis === 'biometric'
     ? sanitizeBiometricCandidate(projectionSelectedValueRaw)
-    : sanitizeStylingCandidate(projectionSelectedValueRaw)
+    : projectionSelectedValueRaw
 
   const manualValue = axis === 'biometric'
     ? sanitizeBiometricCandidate(manualOverrideValue || (projectionSelectedSource === 'manual_override' ? projectionSelectedValue : ''))
-    : sanitizeStylingCandidate(manualOverrideValue || (projectionSelectedSource === 'manual_override' ? projectionSelectedValue : ''))
+    : normalizeText(manualOverrideValue || (projectionSelectedSource === 'manual_override' ? projectionSelectedValue : ''))
 
   const authorIntentValueRaw = normalizeText(
     axis === 'biometric'
@@ -459,13 +480,13 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
   const authorIntentSource = normalizeText(projection?.authorIntent?.source).toLowerCase()
   const authorIntentValue = (
     authorIntentSource === 'author_intent'
-      ? (axis === 'biometric' ? sanitizeBiometricCandidate(authorIntentValueRaw) : sanitizeStylingCandidate(authorIntentValueRaw))
+      ? (axis === 'biometric' ? sanitizeBiometricCandidate(authorIntentValueRaw) : authorIntentValueRaw)
       : ''
   )
 
   const detectedValue = axis === 'biometric'
     ? sanitizeBiometricCandidate(character?.biometric_description_en || '')
-    : sanitizeStylingCandidate(character?.base_styling_core_en || character?.styling_description_en || '')
+    : normalizeText(character?.base_styling_core_en || character?.styling_description_en || '')
 
   const trustedPriorValue = (
     projectionSelectedSource === 'trusted_prior'
@@ -484,7 +505,7 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
       ? projectionSelectedValue
       : (axis === 'biometric'
         ? sanitizeBiometricCandidate(character?.sheet_biometric_description_en || '')
-        : sanitizeStylingCandidate(character?.sheet_base_styling_en || ''))
+        : normalizeText(character?.sheet_base_styling_en || ''))
   )
 
   const principleState = character?.characterSheetPrincipleState && typeof character.characterSheetPrincipleState === 'object'
@@ -497,7 +518,7 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
   )
   const preferredValue = axis === 'biometric'
     ? sanitizeBiometricCandidate(preferredValueRaw)
-    : sanitizeStylingCandidate(preferredValueRaw)
+    : preferredValueRaw
   const preferredSource = preferredValue
     ? classifyPrinciplePreferredSource(axis, character, projection)
     : ''
@@ -625,9 +646,9 @@ function decideAxisAuthority({
 
   allCandidates.forEach((candidate) => {
     if (!candidate.selectedSource) return
-    const quality = evaluator(candidate.selectedValue, { tier })
+    const quality = evaluator(candidate.rawSelectedValue || candidate.selectedValue, { tier })
     const current = bySource.get(candidate.selectedSource)
-    const currentQuality = qualityBySource.get(candidate.selectedSource) || evaluator(current?.selectedValue || '', { tier })
+    const currentQuality = qualityBySource.get(candidate.selectedSource) || evaluator(current?.rawSelectedValue || current?.selectedValue || '', { tier })
     if (!current) {
       bySource.set(candidate.selectedSource, candidate)
       qualityBySource.set(candidate.selectedSource, quality)
@@ -800,6 +821,9 @@ function decideAxisAuthority({
       : {
         stylingLowInfo: true,
         stylingSingleAxisOnly: Boolean(fallbackQuality?.stylingSingleAxisOnly),
+        boundaryBlockAuthority: Boolean(fallbackQuality?.boundaryBlockAuthority),
+        boundaryIssues: asArray(fallbackQuality?.boundaryIssues),
+        boundaryIssueCodes: asArray(fallbackQuality?.boundaryIssueCodes),
       }),
   }
 }

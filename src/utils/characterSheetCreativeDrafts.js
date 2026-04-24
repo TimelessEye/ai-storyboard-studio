@@ -1,3 +1,5 @@
+import { buildCreativeBoundaryDiagnostics } from './appearanceBoundaryPolicy.js'
+
 const CREATIVE_DRAFTS_SCHEMA_VERSION = 'creative_drafts_v1'
 const CREATIVE_DRAFT_SLOTS = ['biometric', 'styling', 'fullCharacter']
 export const CREATIVE_STYLING_LANE_PASS_ID = 'pass_2c_creative_styling_generation'
@@ -92,6 +94,14 @@ function normalizeNameToken(value = '') {
 
 function uniq(values = []) {
   return Array.from(new Set(asArray(values).filter(Boolean)))
+}
+
+function joinWarningText(values = []) {
+  return uniq(
+    asArray(values)
+      .map((entry) => normalizeText(entry))
+      .filter(Boolean)
+  ).join(' ')
 }
 
 function simpleHash(value = '') {
@@ -228,13 +238,17 @@ function textTokenCount(value = '') {
   return normalizeText(value).split(/\s+/).filter(Boolean).length
 }
 
+function candidateSignalText(candidate = {}) {
+  return normalizeText(candidate?.value?.detailText || candidate?.views?.reviewSummary || '')
+}
+
 function hasStylingAxisFromText(text = '') {
   const normalized = normalizeText(text)
   const hasHairAxis = /\b(hair|bun|ponytail|braid|bob|bangs?|fringe|waves?)\b/i.test(normalized)
   const hasGarmentSilhouetteAxis = /\b(dress|coat|cardigan|jacket|blouse|shirt|skirt|silhouette|a-line|tailored|oversized|fitted)\b/i.test(normalized)
   const hasPaletteAxis = PALETTE_FAMILY_RE.test(normalized)
   const hasInvariantAxis = /\b(ribbon|brooch|glasses|pattern|motif|emblem|trim|lace|uniform)\b/i.test(normalized)
-  const hasDetailedGarmentAxis = /\b(with|featuring|structured|soft|layered|long-sleeved|sleeveless|midi|maxi)\b/i.test(normalized)
+  const hasDetailedGarmentAxis = /\b(with|featuring|structured|layered|pleated|textured|long-sleeved|sleeveless|midi|maxi|a-line|tailored|fitted|oversized)\b/i.test(normalized)
   return {
     hasHairAxis,
     hasGarmentSilhouetteAxis,
@@ -509,7 +523,7 @@ function isPlaceholderOnlyCreativeDraftText(value = '') {
 }
 
 function weakCandidateCategories(candidate = {}, context = {}) {
-  const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
+  const text = candidateSignalText(candidate)
   const slot = normalizeSlot(candidate?.slot || context?.slot || 'fullCharacter')
   const normalizedBlockers = asArray(candidate?.approvalBlockers).map((entry) => normalizeNameToken(entry))
   const normalizedLabels = asArray(candidate?.evidenceLabels).map((entry) => normalizeNameToken(entry))
@@ -548,13 +562,29 @@ function weakCandidateCategories(candidate = {}, context = {}) {
 }
 
 function computeCandidatePrioritySignals(candidate = {}, context = {}) {
-  const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
+  const text = candidateSignalText(candidate)
   const slot = normalizeSlot(candidate?.slot || context?.slot || 'fullCharacter')
   const detailLevel = normalizeNameToken(candidate?.detailLevel || '')
   const normalizedLabels = asArray(candidate?.evidenceLabels).map((entry) => normalizeNameToken(entry))
   const weakCategories = weakCandidateCategories(candidate, context)
   const hasWeakCategory = weakCategories.length > 0
   const stylingAxis = hasStylingAxisFromText(text)
+  const stylingSlots = (candidate?.value?.stylingSlots && typeof candidate.value.stylingSlots === 'object')
+    ? candidate.value.stylingSlots
+    : {}
+  const stylingAxisWithSlots = {
+    hasHairAxis: stylingAxis.hasHairAxis || Boolean(normalizeText(stylingSlots?.hairAxis)),
+    hasGarmentSilhouetteAxis: stylingAxis.hasGarmentSilhouetteAxis || Boolean(normalizeText(stylingSlots?.garmentSilhouette)),
+    hasPaletteAxis: stylingAxis.hasPaletteAxis || Boolean(normalizeText(stylingSlots?.paletteFamily)),
+    hasInvariantAxis: stylingAxis.hasInvariantAxis || Boolean(normalizeText(stylingSlots?.invariantDesignNotes)),
+    hasDetailedGarmentAxis: stylingAxis.hasDetailedGarmentAxis
+      || Boolean(normalizeText(stylingSlots?.garmentSilhouette)),
+  }
+  stylingAxisWithSlots.slotCoverage = [
+    stylingAxisWithSlots.hasHairAxis,
+    stylingAxisWithSlots.hasGarmentSilhouetteAxis,
+    stylingAxisWithSlots.hasPaletteAxis || stylingAxisWithSlots.hasInvariantAxis || stylingAxisWithSlots.hasDetailedGarmentAxis,
+  ].filter(Boolean).length
   const biometricAxis = hasBiometricAxisFromText(text)
   const relationHintRisk = (
     RELATION_HINT_RE.test(text)
@@ -562,8 +592,8 @@ function computeCandidatePrioritySignals(candidate = {}, context = {}) {
     || normalizedLabels.includes('non_factual_context')
   )
   const slotCoverage = slot === 'styling'
-    ? stylingAxis.slotCoverage
-    : (slot === 'biometric' ? biometricAxis.slotCoverage : Math.max(stylingAxis.slotCoverage, biometricAxis.slotCoverage))
+    ? stylingAxisWithSlots.slotCoverage
+    : (slot === 'biometric' ? biometricAxis.slotCoverage : Math.max(stylingAxisWithSlots.slotCoverage, biometricAxis.slotCoverage))
   const detailRich = detailLevel === 'rich' || textTokenCount(text) >= 12 || /,/.test(text)
   const contrastiveDistinctness = (
     (normalizeNameToken(candidate?.candidateKind) === 'contrastive_design_candidate' ? 2 : 0)
@@ -588,8 +618,8 @@ function computeCandidatePrioritySignals(candidate = {}, context = {}) {
   ))
   let useful = !hasHardWeakCategory
   if (slot === 'styling') {
-    const hasBaseAxis = stylingAxis.hasHairAxis || stylingAxis.hasGarmentSilhouetteAxis
-    const hasSecondaryAxis = stylingAxis.hasPaletteAxis || stylingAxis.hasInvariantAxis || stylingAxis.hasDetailedGarmentAxis
+    const hasBaseAxis = stylingAxisWithSlots.hasHairAxis || stylingAxisWithSlots.hasGarmentSilhouetteAxis
+    const hasSecondaryAxis = stylingAxisWithSlots.hasPaletteAxis || stylingAxisWithSlots.hasInvariantAxis || stylingAxisWithSlots.hasDetailedGarmentAxis
     useful = useful && hasBaseAxis && hasSecondaryAxis
     if (detailTier === 'a') {
       useful = useful
@@ -615,11 +645,37 @@ function computeCandidatePrioritySignals(candidate = {}, context = {}) {
 }
 
 function isUsefulCreativeDraftCandidate(candidate = {}, context = {}) {
-  const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
+  const text = candidateSignalText(candidate)
   if (!text) return false
   if (isPlaceholderOnlyCreativeDraftText(text)) return false
   const signals = computeCandidatePrioritySignals(candidate, context)
   return Boolean(signals.useful)
+}
+
+function shouldPreferDetailTextForDisplay(summary = '', detailText = '') {
+  const normalizedSummary = normalizeText(summary)
+  const normalizedDetail = normalizeText(detailText)
+  if (!normalizedDetail) return false
+  if (!normalizedSummary) return true
+  if (isPlaceholderOnlyCreativeDraftText(normalizedSummary)) return true
+  const summarySignals = hasStylingAxisFromText(normalizedSummary)
+  const detailSignals = hasStylingAxisFromText(normalizedDetail)
+  const summaryTokenCount = textTokenCount(normalizedSummary)
+  const detailTokenCount = textTokenCount(normalizedDetail)
+  const summaryGenericOnly = (
+    summarySignals.slotCoverage <= 2
+    && summaryTokenCount <= 8
+    && !PALETTE_FAMILY_RE.test(normalizedSummary)
+  )
+  const detailRicher = detailSignals.slotCoverage >= summarySignals.slotCoverage && detailTokenCount >= summaryTokenCount + 3
+  return summaryGenericOnly && detailRicher
+}
+
+function resolvePrimaryCandidateReviewSummary(candidate = {}) {
+  const summary = normalizeText(candidate?.views?.reviewSummary || '')
+  const detailText = normalizeText(candidate?.value?.detailText || '')
+  if (shouldPreferDetailTextForDisplay(summary, detailText)) return detailText
+  return summary || detailText
 }
 
 function addNonFactualLabels(candidate = {}) {
@@ -703,7 +759,29 @@ export function normalizeCreativeDraftCandidate(candidate = {}, context = {}) {
       ? candidate.approvedAuthoritySnapshot
       : null,
   }
-  return addNonFactualLabels(normalized)
+  const boundaryDiagnostics = buildCreativeBoundaryDiagnostics(normalized, {
+    ...context,
+    slot,
+  })
+  const withBoundaryDiagnostics = {
+    ...normalized,
+    approvalBlockers: uniq([
+      ...asArray(normalized.approvalBlockers),
+      ...asArray(boundaryDiagnostics.approvalBlockers),
+    ]),
+    evidenceLabels: uniq([
+      ...asArray(normalized.evidenceLabels),
+      ...asArray(boundaryDiagnostics.evidenceLabels),
+    ]),
+    views: {
+      ...normalized.views,
+      warningText: joinWarningText([
+        normalized?.views?.warningText,
+        boundaryDiagnostics.warningText,
+      ]),
+    },
+  }
+  return addNonFactualLabels(withBoundaryDiagnostics)
 }
 
 function normalizeSlotContainer(slot = 'biometric', bucket = {}, context = {}) {
@@ -1028,7 +1106,10 @@ export function generateCreativeStylingDraftCandidates(context = {}) {
         views: {
           reviewSummary: normalizeText(rawCandidate.reviewSummary || candidate?.views?.reviewSummary || detailText),
           uiBadge: 'AI draft - review only',
-          warningText: 'Creative styling proposal. Not official authority.',
+          warningText: joinWarningText([
+            'Creative styling proposal. Not official authority.',
+            candidate?.views?.warningText,
+          ]),
         },
       }
     })
@@ -1602,7 +1683,7 @@ export function getCreativeDraftPrimaryReviewCandidate(character = {}, slot = 'b
     slot: normalizedSlot,
     hasCreativeDraft: candidateCount > 0,
     hasUsefulPrimaryCandidate,
-    reviewSummary: normalizeText(primaryCandidate?.views?.reviewSummary || primaryCandidate?.value?.detailText || ''),
+    reviewSummary: resolvePrimaryCandidateReviewSummary(primaryCandidate),
     uiBadge: normalizeText(primaryCandidate?.views?.uiBadge || (primaryCandidate ? 'AI draft' : '')),
     candidateStatus: primaryCandidate ? normalizeCandidateStatus(primaryCandidate?.candidateStatus) : '',
     authorityLevel: primaryCandidate ? normalizeAuthorityLevel(primaryCandidate?.authorityLevel) : 'non_canonical',
