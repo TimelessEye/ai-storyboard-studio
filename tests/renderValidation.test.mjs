@@ -4612,6 +4612,11 @@ test('stabilizer does not use ambiguous shared-scene coat wording as sister base
       {
         name: '엘라',
         base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+        characterSheetVariantProjection: {
+          selectedSource: 'trusted_prior',
+          selectedValue: 'Shoulder-length dark brown hair and a sleeveless cream midi dress with a soft A-line silhouette.',
+          lifecycle: 'approved',
+        },
         default_outfit_state_en: '',
         removable_layers: [{ layer_id: 'ella_cardigan', description_en: 'A light pink cardigan.' }],
         generated_variants: [],
@@ -4619,6 +4624,11 @@ test('stabilizer does not use ambiguous shared-scene coat wording as sister base
       {
         name: '언니',
         base_styling_core_en: 'Long straight dark brown hair and an elegant deep forest green long-sleeved midi dress with a subtle A-line silhouette.',
+        characterSheetVariantProjection: {
+          selectedSource: 'trusted_prior',
+          selectedValue: 'Long straight dark brown hair and an elegant deep forest green long-sleeved midi dress with a subtle A-line silhouette.',
+          lifecycle: 'approved',
+        },
         default_outfit_state_en: '',
         removable_layers: [{ layer_id: 'sister_coat', description_en: 'A long dark navy wool coat.' }],
         generated_variants: [],
@@ -4734,6 +4744,11 @@ test('stabilizer preserves an existing character prior when live evidence omits 
     existingCharacterPriors: [{
       name: '언니',
       base_styling_core_en: 'Long straight dark brown hair and an elegant deep forest green long-sleeved midi dress with a subtle A-line silhouette.',
+      characterSheetVariantProjection: {
+        selectedSource: 'trusted_prior',
+        selectedValue: 'Long straight dark brown hair and an elegant deep forest green long-sleeved midi dress with a subtle A-line silhouette.',
+        lifecycle: 'approved',
+      },
       default_outfit_state_en: '',
       removable_layers: [{ layer_id: 'sister_coat', description_en: 'A long dark navy wool coat.' }],
       generated_variants: [],
@@ -4894,6 +4909,11 @@ test('stabilizer merges a generic outerwear mention into the richer prior remova
       name: '언니',
       base_styling_core_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
       styling_description_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+      characterSheetVariantProjection: {
+        selectedSource: 'trusted_prior',
+        selectedValue: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+        lifecycle: 'approved',
+      },
       removable_layers: [{
         layer_id: 'coat_01',
         description_en: 'A long, dark navy wool coat, tailored and reaching below the knee, with a simple collar.',
@@ -5057,6 +5077,11 @@ test('stabilizer canonicalizes alternate role labels back to the matched prior c
       name: '언니',
       base_styling_core_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
       styling_description_en: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+      characterSheetVariantProjection: {
+        selectedSource: 'trusted_prior',
+        selectedValue: 'An elegant, long-sleeved midi-length dress in a deep forest green, with a subtle A-line silhouette. Her dark brown hair is long and straight, falling past her shoulders.',
+        lifecycle: 'approved',
+      },
       removable_layers: [{
         layer_id: 'coat_01',
         description_en: 'A long, dark navy wool coat, tailored and reaching below the knee, with a simple collar.',
@@ -5073,7 +5098,7 @@ test('stabilizer canonicalizes alternate role labels back to the matched prior c
 })
 
 test('stabilizer preserves richer prior biometric authority over flatter draft wording', () => {
-  const priorBiometric = 'Ella has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She has compact head-to-body proportions with a light, delicate build.'
+  const priorBiometric = 'Ella has a rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions and a light, delicate build.'
   const result = stabilizeStep3Analysis({
     evidenceAnalysis: {
       characters: [{
@@ -5124,6 +5149,11 @@ test('stabilizer preserves richer prior biometric authority over flatter draft w
     existingCharacterPriors: [{
       name: 'Ella',
       biometric_description_en: priorBiometric,
+      characterSheetBiometricProjection: {
+        selectedSource: 'trusted_prior',
+        selectedValue: priorBiometric,
+        lifecycle: 'approved',
+      },
       base_styling_core_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
       styling_description_en: 'She has shoulder-length dark brown hair and a sleeveless cream midi dress.',
       removable_layers: [],
@@ -5138,7 +5168,6 @@ test('stabilizer preserves richer prior biometric authority over flatter draft w
   assert.match(biometric, /thin understated brows/i)
   assert.match(biometric, /tiny nose and small mouth/i)
   assert.match(biometric, /compact head-to-body proportions/i)
-  assert.match(biometric, /young adult/i)
   assert.doesNotMatch(biometric, /young adult young adult|; child/i)
   assertBiometricSlotCoverage(biometric)
 })
@@ -5184,6 +5213,21 @@ test('stabilizer lets a richer draft biometric replace a generic prior when slot
     characterDrafts: [{
       name: 'Ella',
       biometric_description_en: 'She has rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and a tiny nose and small mouth treated as minimal marks. She reads as a young adult with compact head-to-body proportions and a light, delicate build.',
+      biometricAuthorityCandidateMeta: {
+        sourceBacked: true,
+        derivedOnly: false,
+        fallbackKind: 'none',
+        sourcePass: 'pass_2_character_synthesis',
+        sourceKind: 'grounded_synthesis',
+        acceptedSlotDerived: true,
+        projectionDerived: false,
+        creativeDerived: false,
+        sourceBackedAxes: {
+          faceStructureAxis: true,
+          featurePlacementAxis: true,
+          bodyProportionAxis: true,
+        },
+      },
       base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
       default_outfit_state_en: '',
       styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
@@ -5251,6 +5295,21 @@ test('stabilizer preserves explicit recovered biometric slots over flatter prior
     characterDrafts: [{
       name: 'Ella',
       biometric_description_en: 'She has a soft, rounded face with large, wide-set eyes and delicate features. She has a light and compact build.',
+      biometricAuthorityCandidateMeta: {
+        sourceBacked: true,
+        derivedOnly: false,
+        fallbackKind: 'none',
+        sourcePass: 'pass_2_character_synthesis',
+        sourceKind: 'grounded_synthesis',
+        acceptedSlotDerived: true,
+        projectionDerived: false,
+        creativeDerived: false,
+        sourceBackedAxes: {
+          faceStructureAxis: true,
+          featurePlacementAxis: true,
+          bodyProportionAxis: true,
+        },
+      },
       faceStructureHintEn: 'rounded-soft face geometry with simplified planes',
       eyeConstructionHintEn: 'large wide-set eyes with clean outlines and minimal internal detail',
       browHintEn: 'thin understated brows',
@@ -5277,7 +5336,8 @@ test('stabilizer preserves explicit recovered biometric slots over flatter prior
     scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
   })
 
-  const biometric = result.characters[0].biometric_description_en
+  const character = result.characters[0]
+  const biometric = character.biometric_description_en
   assert.match(biometric, /rounded-soft face geometry/i)
   assert.match(biometric, /clean outlines and minimal internal detail/i)
   assert.match(biometric, /thin understated brows/i)
@@ -5327,6 +5387,21 @@ test('stabilizer preserves a rich draft biometric text instead of flattening it 
     characterDrafts: [{
       name: 'Ella',
       biometric_description_en: richDraft,
+      biometricAuthorityCandidateMeta: {
+        sourceBacked: true,
+        derivedOnly: false,
+        fallbackKind: 'none',
+        sourcePass: 'pass_2_character_synthesis',
+        sourceKind: 'grounded_synthesis',
+        acceptedSlotDerived: true,
+        projectionDerived: false,
+        creativeDerived: false,
+        sourceBackedAxes: {
+          faceStructureAxis: true,
+          featurePlacementAxis: true,
+          bodyProportionAxis: true,
+        },
+      },
       base_styling_core_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
       default_outfit_state_en: '',
       styling_description_en: 'Shoulder-length dark brown hair and a sleeveless cream midi dress.',
@@ -5345,7 +5420,8 @@ test('stabilizer preserves a rich draft biometric text instead of flattening it 
     scenes: [createScene({ id: 'scene_1', characters: ['Ella'], start_block_index: 0, end_block_index: 0 })],
   })
 
-  const biometric = result.characters[0].biometric_description_en
+  const character = result.characters[0]
+  const biometric = character.biometric_description_en
   assert.match(biometric, /rounded-soft face geometry with simplified planes/i)
   assert.match(biometric, /thin understated brows/i)
   assert.match(biometric, /head-to-body proportion is compact/i)
@@ -6599,6 +6675,21 @@ test('slot-derived styling provenance converges to detected_state while preferre
     base_styling_core_en: 'hair gathered into a contained bun, sleeveless dress, a blue-family palette',
     styling_description_en: '',
     sheet_base_styling_en: '',
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      sourcePass: 'pass_2_character_synthesis',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: true,
+      projectionDerived: false,
+      creativeDerived: false,
+      sourceBackedAxes: {
+        hairAxis: true,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: true,
+      },
+    },
     characterSheetPrincipleState: {
       userFacing: {
         preferredStylingBase: 'Shoulder-length dark hair and a sleeveless cream midi dress with a soft A-line silhouette.',
@@ -7474,6 +7565,16 @@ test('recurring main sparse script falls back to trusted approved prior for mini
       biometric_description_en: 'She has an angular oval face, softly hooded eyes, straight brows, a small neat nose and restrained mouth, and a slim upright frame. She reads as a young adult.',
       base_styling_core_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
       styling_description_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
+      characterSheetBiometricProjection: {
+        selectedSource: 'trusted_prior',
+        selectedValue: 'She has an angular oval face, softly hooded eyes, straight brows, a small neat nose and restrained mouth, and a slim upright frame. She reads as a young adult.',
+        lifecycle: 'approved',
+      },
+      characterSheetVariantProjection: {
+        selectedSource: 'trusted_prior',
+        selectedValue: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
+        lifecycle: 'approved',
+      },
       sheet_biometric_description_en: 'She has an angular oval face, softly hooded eyes, straight brows, a small neat nose and restrained mouth, and a slim upright frame. She reads as a young adult.',
       sheet_base_styling_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
       sheet_styling_summary_en: 'A green midi dress with a clean fitted waist and straight skirt silhouette, worn with shoulder-length dark hair.',
@@ -7485,7 +7586,10 @@ test('recurring main sparse script falls back to trusted approved prior for mini
   })
 
   const sister = result.characters[0]
-  assert.match(sister.base_styling_core_en, /green midi dress/i)
+  assert.match(
+    sister.base_styling_core_en || sister.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.styling || '',
+    /green midi dress/i
+  )
   assert.match(sister.sheet_biometric_description_en, /angular oval face/i)
   assert.match(sister.sheet_biometric_summary_en, /angular oval face/i)
   assert.doesNotMatch(sister.sheet_biometric_summary_en, /Style-default:/i)

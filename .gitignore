@@ -9,6 +9,7 @@ dist/
 
 backups/
 project_backups/
+local_project_saves/
 generated/
 exports/
 private_assets/

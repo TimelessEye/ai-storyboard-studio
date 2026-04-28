@@ -211,6 +211,59 @@ tier-aware `lifecycle = approved` 기준:
 - B-tier는 더 약한 기준 허용 가능
 - 그러나 B-tier도 placeholder, generic canonical-only label, weak adult-only prose는 display-approved 금지
 
+### 2.1 Candidate-level provenance gate clarification
+
+This subsection clarifies the existing `lifecycle` x `selectedSource` contract.
+It does not add a new selectedSource value.
+
+Flat prose fields are not source evidence by themselves. In particular,
+`biometric_description_en`, `base_styling_core_en`, and `styling_description_en`
+must be treated as `provenance unknown` when they arrive without candidate-level
+provenance metadata. Such values may be preserved in `reviewDisplay`,
+`candidateDisplay`, diagnostics, or Creative Draft storage, but they must not
+materialize into `selectedValue`, `approvedPrompt`, `legacyFields`, or production
+prompt inputs.
+
+`acceptedSlotDerived = true` is not an approval condition by itself. A
+detected-state slot-derived candidate can be eligible for `lifecycle = approved`
+only when all of the following are true:
+
+- `sourcePass = pass_2_character_synthesis`
+- `sourceKind = grounded_synthesis`
+- `acceptedSlotDerived = true`
+- `projectionDerived = false`
+- `creativeDerived = false`
+- required `sourceBackedAxes` exist and satisfy the current biometric/styling
+  quality gate
+
+`sourceBacked = true` or `provenanceState = source_backed` without
+`sourceBackedAxes` is insufficient and must remain `needs_review` or `draft`
+with an unresolved reason such as `source_backed_axes_required`.
+
+`pass_2r_biometric_recovery` is review-only/enrichment by default in this phase.
+Even if a recovery payload is shaped like an accepted slot-derived candidate, it
+must not auto-materialize as biometric fact until a separate approval contract is
+defined.
+
+Fallback/scaffold/conservative floor/principle reconstruction values cannot
+become approved detected-state authority without source-backed slot evidence.
+
+`sourceBackedAxes` definition:
+
+| Axis group | Axis key | Counts only when source-backed evidence supports... | Does not count |
+|---|---|---|---|
+| Biometric | `faceStructureAxis` | face / face-shape / facial-structure slot evidence | role/name/relation text, age-only text, maturity-only text |
+| Biometric | `featurePlacementAxis` | eye, brow, nose-mouth, or facial-feature placement evidence | subjective adjectives without feature placement evidence |
+| Biometric | `bodyProportionAxis` | body frame, proportion, or build evidence | role-derived age or maturity inference |
+| Styling | `hairAxis` | stable hair evidence | hair guessed from style default or conservative floor |
+| Styling | `garmentOrSilhouetteAxis` | garment, outfit, silhouette, or base styling shape evidence | removable-only, prop/action-only, or scene-local wardrobe action wording |
+| Styling | `paletteOrInvariantAxis` | palette, color, invariant design note, or recurring default color-bearing evidence | palette guessed from style default, conservative floor, or creative draft only |
+
+`sourceBackedAxes` means that source-backed evidence supports the axis. It does
+not mean that the prose merely contains a matching word. Axis judgment must use
+evidence source, slot/category, and appearance-boundary role together; it must
+not rely on item-name hardcoding.
+
 ### 3. Materialization 레이어를 단일 출력 경로로 고정
 `materializeCharacterSheetAuthority`만이 user-facing output을 만듭니다.
 
@@ -511,6 +564,13 @@ legacy prior에 `selectedSource`와 `selectedValue`는 있지만 `lifecycle`도 
 23. 단, 그 후보가 §7의 `trusted_prior` 5개 조건 중 하나라도 실패하면 `lifecycle = approved`가 되면 안 됨
 24. legacy prior adapter(§9)는 prior ingestion에만 적용되고, V2 내부 canonical field로 `selectedDisposition`을 사용하면 실패 (V2 decision/materialization 결과는 반드시 `lifecycle` 기준)
 25. legacy prior에 `selectedSource` / `selectedValue`는 있지만 `lifecycle` / `selectedDisposition`이 모두 없으면 자동 approved가 되면 안 됨 (기본값은 `lifecycle = draft`, A-tier/주요 캐릭터에서 값이 필요하지만 출처·품질이 불명확하면 `lifecycle = needs_review`)
+
+Additional provenance-gate regression requirements:
+- metadata-less flat prose fields must not become `detected_state approved`
+- `acceptedSlotDerived = true` without required `sourceBackedAxes` must not be approved
+- `sourceBacked = true` or `provenanceState = source_backed` without `sourceBackedAxes` must not be approved
+- `pass_2r_biometric_recovery` must remain review-only/enrichment unless a later explicit approval contract changes this
+- valid V2 trusted-prior fixtures and valid accepted slot-derived fixtures must continue to pass
 
 실행 검증:
 - `npm.cmd test`

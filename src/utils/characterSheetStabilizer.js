@@ -4147,6 +4147,84 @@ function buildFactStylingAnchors(evidence = {}) {
   }
 }
 
+function buildBiometricAuthorityCandidateMeta(slotStates = {}, { fellBackToScaffold = false } = {}) {
+  const axisSourceBacked = (state) => ['owned_evidence', 'trusted_prior'].includes(state?.selectedSource)
+  const sourceBackedAxes = {
+    faceStructureAxis: axisSourceBacked(slotStates?.faceStructureHintEn),
+    featurePlacementAxis: Boolean(
+      axisSourceBacked(slotStates?.eyeConstructionHintEn)
+      || axisSourceBacked(slotStates?.browHintEn)
+      || axisSourceBacked(slotStates?.noseMouthHintEn)
+    ),
+    bodyProportionAxis: axisSourceBacked(slotStates?.bodyFrameHintEn),
+  }
+  const backedAxisCount = Object.values(sourceBackedAxes).filter(Boolean).length
+  const hasAnyCoreValue = [
+    slotStates?.faceStructureHintEn,
+    slotStates?.eyeConstructionHintEn,
+    slotStates?.browHintEn,
+    slotStates?.noseMouthHintEn,
+    slotStates?.bodyFrameHintEn,
+  ].some((state) => normalizeText(Array.isArray(state?.value) ? state.value.join(', ') : state?.value))
+  const derivedOnly = Boolean(hasAnyCoreValue && backedAxisCount === 0)
+  return {
+    sourceBacked: !derivedOnly,
+    derivedOnly,
+    fallbackKind: derivedOnly ? (fellBackToScaffold ? 'scaffold' : 'display_fallback') : 'none',
+    sourceBackedAxes: backedAxisCount > 0 || derivedOnly ? sourceBackedAxes : null,
+    provenanceState: derivedOnly ? 'derived_only' : 'source_backed',
+    provenanceBlockedReason: derivedOnly ? 'draft_or_scaffold_without_source_backed_axes' : '',
+    sourcePass: 'pass_1a_character_evidence',
+    sourceKind: 'slot_derived_evidence',
+    acceptedSlotDerived: false,
+    projectionDerived: false,
+    creativeDerived: false,
+  }
+}
+
+function buildStylingAuthorityCandidateMeta(evidence = {}) {
+  const hasInvariantStylingCue = (value = '') => /\b(a-line|signature|invariant|design note|core anchor|distinctive silhouette|silhouette family)\b/i.test(normalizeText(value))
+  const hairAxis = Boolean(normalizeText(evidence?.stable_hair_hint_en))
+    && (!Array.isArray(evidence?.stableHairEvidenceBlockIds) || evidence.stableHairEvidenceBlockIds.length > 0)
+  const stableSilhouette = normalizeText(evidence?.stable_silhouette_hint_en)
+  const silhouetteEvidenceBacked = Boolean(stableSilhouette)
+    && (!Array.isArray(evidence?.stableSilhouetteEvidenceBlockIds) || evidence.stableSilhouetteEvidenceBlockIds.length > 0)
+  const recurringDefaultPaletteAxis = asArray(evidence?.recurringDefaultCandidates).some((candidate) => {
+    const description = normalizeText(candidate?.description_en || candidate?.detailText || candidate?.value)
+    const candidateEvidenceBacked = asArray(candidate?.evidenceBlockIds).length > 0 || normalizeText(candidate?.ownerStatus).toLowerCase() === 'owned'
+    return candidateEvidenceBacked && Boolean(extractPaletteFamily(description) || COLOR_RE.test(description))
+  })
+  const paletteOrInvariantAxis = (
+    Boolean(normalizeText(evidence?.stable_palette_hint_en || evidence?.stablePaletteHintEn))
+    && (
+      !Array.isArray(evidence?.stablePaletteEvidenceBlockIds)
+      || evidence.stablePaletteEvidenceBlockIds.length > 0
+    )
+  ) || (
+    silhouetteEvidenceBacked
+    && Boolean(extractPaletteFamily(stableSilhouette) || COLOR_RE.test(stableSilhouette) || hasInvariantStylingCue(stableSilhouette))
+  ) || recurringDefaultPaletteAxis
+  const sourceBackedAxes = {
+    hairAxis,
+    garmentOrSilhouetteAxis: silhouetteEvidenceBacked,
+    paletteOrInvariantAxis,
+  }
+  if (!Object.values(sourceBackedAxes).some(Boolean)) return {}
+  return {
+    sourceBacked: true,
+    derivedOnly: false,
+    fallbackKind: 'none',
+    sourceBackedAxes,
+    provenanceState: 'source_backed',
+    provenanceBlockedReason: '',
+    sourcePass: 'pass_1a_character_evidence',
+    sourceKind: 'slot_derived_evidence',
+    acceptedSlotDerived: false,
+    projectionDerived: false,
+    creativeDerived: false,
+  }
+}
+
 function pickPrimaryRoleLabel(character = {}) {
   const aliases = asArray(character?.roleAliases).map((alias) => normalizeText(alias)).filter(Boolean)
   return aliases[0] || normalizeText(character?.name)
@@ -4723,6 +4801,13 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
     )
       ? scaffoldBiometricCandidate
       : detectedBiometricRawCandidate
+    const biometricAuthorityCandidateMeta = (
+      character?.biometricAuthorityCandidateMeta && typeof character.biometricAuthorityCandidateMeta === 'object'
+        ? character.biometricAuthorityCandidateMeta
+        : buildBiometricAuthorityCandidateMeta(character?.biometricSlotStates, {
+          fellBackToScaffold: Boolean(character?.biometricProseFallbackUsed || detectedBiometricCandidate === scaffoldBiometricCandidate),
+        })
+    )
     const detectedStylingCandidate = chooseBestStylingCandidate([
       [evidence?.stable_hair_hint_en, evidence?.stable_silhouette_hint_en].filter(Boolean).join(', '),
       character?.base_styling_core_en || '',
@@ -4730,6 +4815,11 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
       currentBase,
       currentSheetBase,
     ], removableLayers)
+    const stylingAuthorityCandidateMeta = (
+      character?.stylingAuthorityCandidateMeta && typeof character.stylingAuthorityCandidateMeta === 'object'
+        ? character.stylingAuthorityCandidateMeta
+        : buildStylingAuthorityCandidateMeta(evidence)
+    )
     const trustedPriorBiometricCandidate = chooseBestBiometricCandidate([
       (normalizeLegacyAuthoritySourceForV2(priorBiometricProjection?.selectedSource) === 'trusted_prior')
         ? (priorBiometricProjection?.selectedValue || priorBiometricProjection?.userFacingDetailView || '')
@@ -4765,6 +4855,7 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
         {
           selectedSource: 'detected_state',
           selectedValue: detectedBiometricCandidate,
+          ...biometricAuthorityCandidateMeta,
         },
         {
           selectedSource: 'trusted_prior',
@@ -4801,6 +4892,7 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
         {
           selectedSource: 'detected_state',
           selectedValue: detectedStylingCandidate,
+          ...stylingAuthorityCandidateMeta,
         },
         {
           selectedSource: 'trusted_prior',
@@ -4836,6 +4928,8 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
       characterSheetPrincipleState: principleState,
       characterSheetBiometricProjection: currentBiometricProjection,
       characterSheetVariantProjection: currentStylingProjection,
+      biometricAuthorityCandidateMeta,
+      stylingAuthorityCandidateMeta,
     }
     const materialized = materializeAuthority(authoritySeed, {
       detailTier: principleState?.detailTier || '',
@@ -5471,6 +5565,18 @@ function stabilizeCharacterRecord({
     biometricRewrite: biometricState.rewrite,
     biometricProseDerivedOnly: true,
     biometricProseFallbackUsed: biometricState.fellBackToScaffold,
+    biometricAuthorityCandidateMeta: (
+      draft?.biometricAuthorityCandidateMeta && typeof draft.biometricAuthorityCandidateMeta === 'object'
+        ? draft.biometricAuthorityCandidateMeta
+        : buildBiometricAuthorityCandidateMeta(biometricState.slotStates, {
+          fellBackToScaffold: biometricState.fellBackToScaffold,
+        })
+    ),
+    stylingAuthorityCandidateMeta: (
+      draft?.stylingAuthorityCandidateMeta && typeof draft.stylingAuthorityCandidateMeta === 'object'
+        ? draft.stylingAuthorityCandidateMeta
+        : buildStylingAuthorityCandidateMeta(filteredEvidence)
+    ),
     evidenceSummary: buildEvidenceSummary(filteredEvidence),
     debugEvidence: filteredEvidence,
     characterSceneIds: collectCharacterSceneIds(canonicalName || characterName, scenes, aliases),

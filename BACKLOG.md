@@ -6,6 +6,20 @@
 - Audit stale prompt/cache reuse paths
 - Re-evaluate render-centric architecture direction
 
+## Step3 v2 Phase 1 Closeout Follow-up
+- Step3 review UI: design a single representative character-card description so approved authority, reviewDisplay/candidateDisplay, and Creative Drafts do not appear as confusing duplicate descriptions; sparse characters should not look empty when review-only drafts exist.
+- Step3 pass_2 grounded biometric contract: define when `pass_2_character_synthesis` biometric output can become accepted slot-derived authority (`sourcePass`, `sourceKind`, `acceptedSlotDerived`, `sourceBackedAxes`) instead of remaining review-only.
+- Step3 official prose composition quality: clean remaining conservative styling seam/duplication artifacts such as repeated A-line/silhouette clauses without weakening the provenance gate or reintroducing fallback/scaffold approval.
+- Step3 Creative Draft quality: reduce generic gender/age/beauty scaffolds in review-only biometric drafts and improve sparse-character styling drafts so they remain useful without pretending to be official authority.
+- Step3 world/place extraction: improve live scripts where concrete setting cues such as ferry railing, ferry deck, or small table currently produce 0 locations; distinguish location/set-piece extraction from prop/object-state continuity.
+- Step3 non-human authority taxonomy: design creature/mascot/object-like character authority axes so non-human characters such as Lumo are not forced into human face/body biometric criteria.
+- Step3 variant scope taxonomy: define accepted variant classes beyond wardrobe, including hair/cut, aging/body change, injury/condition, disguise/identity-status, role/uniform/status-driven look, and transformation/state changes; keep carried props and hand/pocket/object state in continuity unless explicitly promoted by a later user-approved adapter.
+- Step3 variant adapter guard: if a future adapter promotes variant suggestions, require explicit user acceptance/manual override and never treat `variantAssessment.eligible=true` as automatic `variants[]`, `scene.variant_assignments`, or `activeVariantId` authority.
+- Step3 recall sanity gate follow-up: investigate live scripts where inferred multi-scene input returns 0 places/characters/props; scene labels such as "Scene 1" should not be treated as failure by themselves, but place extraction should not collapse to a sparse success state.
+- Step3 live/API/token closeout: separately reproduce and classify the live script-input-to-analysis max-token failure; do not mix it with deterministic authority/boundary closeout results.
+- Step3 project export reliability: re-test the File System Access save path and browser-download fallback after live runs; saved project JSON must never be 0 bytes and the UI should surface a clear failure if the browser blocks export.
+- Step3 local save bridge: design a first-class local persistence path for desktop/dev use (native shell, local backend endpoint, or packaged app bridge) instead of relying on browser-only download behavior that can be blocked by the in-app browser.
+
 ## Later
 - Dependency index based recompute graph
 - Unchanged-hash short circuit
@@ -13,6 +27,10 @@
 - Dedicated manual prompt note UI
 - Review `reference docs/Step3 Deferred Redesign Backlog.md` and decide which Step3 redesign ideas should become real workstreams after current boundary enforcement lands
 - Revisit Step3 authority/draft review UI so product cards show one representative description with review-only candidates in a collapsed edit/confirm flow
+- Remove stale provider-route debug copy from the app header and audit old Gemini/Vertex routing leftovers; keep only user-relevant API connection status
+- Review Step3/asset UI density so props and locations do not sprawl as long always-open lists when a summary/collapsed detail view would be clearer
+- Run Step3 v2 character analysis against additional non-TEST1 scenarios to check for case overfit and boundary/creative-line regressions
+- Classify root-level helper snapshots such as `*_numbered.txt` and old loadable/test JSON files, then archive or remove only after confirming they are no longer useful recovery artifacts
 
 ## Next Session Start Point
 - Branch: dev

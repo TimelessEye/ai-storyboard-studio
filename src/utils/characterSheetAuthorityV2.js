@@ -384,10 +384,14 @@ function decideTrustedPriorApproval({
     keyCharacter: isKeyCharacter(character, context),
   })
   const unresolvedRequiredFields = asArray(quality?.unresolvedRequiredFields)
+  const approvedV2TrustedPrior = source === 'trusted_prior' && lifecycle === 'approved'
   const projectionDerived = Boolean(
-    /^approved_projection/i.test(normalizeText(character?.sheetSerializationState))
-    || /grounded_slots|trusted_prior_plus_grounded/i.test(normalizeText(character?.sheetSerializationSource))
-    || projectedOrLegacySource(source)
+    !approvedV2TrustedPrior
+    && (
+      /^approved_projection/i.test(normalizeText(character?.sheetSerializationState))
+      || /grounded_slots|trusted_prior_plus_grounded/i.test(normalizeText(character?.sheetSerializationSource))
+      || projectedOrLegacySource(source)
+    )
   )
   const passes = (
     lifecycle === 'approved'
@@ -408,17 +412,57 @@ function decideTrustedPriorApproval({
   }
 }
 
+const CANDIDATE_PROVENANCE_META_KEYS = [
+  'sourceBacked',
+  'derivedOnly',
+  'fallbackKind',
+  'sourceBackedAxes',
+  'provenanceState',
+  'provenanceBlockedReason',
+  'sourcePass',
+  'sourceKind',
+  'acceptedSlotDerived',
+  'projectionDerived',
+  'creativeDerived',
+]
+
+function candidateHasProvenanceMeta(candidate = {}) {
+  if (!candidate || typeof candidate !== 'object') return false
+  return CANDIDATE_PROVENANCE_META_KEYS.some((key) => Object.prototype.hasOwnProperty.call(candidate, key))
+}
+
 function normalizeCandidateEntry(candidate = {}, axis = 'biometric') {
   const selectedSource = normalizeSource(candidate?.selectedSource || candidate?.source || '')
   const rawValue = normalizeText(candidate?.selectedValue || candidate?.value || candidate?.text || '')
   const selectedValue = axis === 'biometric'
     ? sanitizeBiometricCandidate(rawValue)
     : sanitizeStylingCandidate(rawValue)
+  const fallbackKind = normalizeText(candidate?.fallbackKind || 'none').toLowerCase()
+  const hasProvenanceMetadata = candidateHasProvenanceMeta(candidate)
+  const sourceBackedAxes = (
+    candidate?.sourceBackedAxes && typeof candidate.sourceBackedAxes === 'object'
+      ? { ...candidate.sourceBackedAxes }
+      : null
+  )
   return {
     selectedSource,
     selectedValue,
     rawSelectedValue: rawValue,
     lifecycleHint: normalizeLifecycle(candidate?.lifecycle || candidate?.lifecycleHint || ''),
+    sourceBacked: Object.prototype.hasOwnProperty.call(candidate, 'sourceBacked')
+      ? candidate.sourceBacked !== false
+      : null,
+    derivedOnly: Boolean(candidate?.derivedOnly),
+    fallbackKind: fallbackKind || 'none',
+    sourceBackedAxes,
+    provenanceState: normalizeText(candidate?.provenanceState || '').toLowerCase(),
+    provenanceBlockedReason: normalizeText(candidate?.provenanceBlockedReason || ''),
+    sourcePass: normalizeText(candidate?.sourcePass || ''),
+    sourceKind: normalizeText(candidate?.sourceKind || ''),
+    acceptedSlotDerived: candidate?.acceptedSlotDerived === true,
+    projectionDerived: candidate?.projectionDerived === true,
+    creativeDerived: candidate?.creativeDerived === true,
+    hasProvenanceMetadata,
     priorProjection: candidate?.priorProjection && typeof candidate.priorProjection === 'object'
       ? candidate.priorProjection
       : null,
@@ -454,6 +498,92 @@ function classifyPrinciplePreferredSource(axis = 'biometric', character = {}, pr
   if (carriesTrustedPrior) return 'trusted_prior'
   if (hasPrincipleFactEvidence(axis, principleState)) return 'detected_state'
   return 'projected'
+}
+
+function normalizeCandidateMeta(meta = {}) {
+  if (!meta || typeof meta !== 'object') return {}
+  const hasProvenanceMetadata = candidateHasProvenanceMeta(meta)
+  return {
+    sourceBacked: Object.prototype.hasOwnProperty.call(meta, 'sourceBacked')
+      ? meta.sourceBacked !== false
+      : null,
+    derivedOnly: Boolean(meta.derivedOnly),
+    fallbackKind: normalizeText(meta.fallbackKind || 'none').toLowerCase() || 'none',
+    sourceBackedAxes: meta.sourceBackedAxes && typeof meta.sourceBackedAxes === 'object'
+      ? { ...meta.sourceBackedAxes }
+      : null,
+    provenanceState: normalizeText(meta.provenanceState || '').toLowerCase(),
+    provenanceBlockedReason: normalizeText(meta.provenanceBlockedReason || ''),
+    sourcePass: normalizeText(meta.sourcePass || ''),
+    sourceKind: normalizeText(meta.sourceKind || ''),
+    acceptedSlotDerived: meta.acceptedSlotDerived === true,
+    projectionDerived: meta.projectionDerived === true,
+    creativeDerived: meta.creativeDerived === true,
+    hasProvenanceMetadata,
+  }
+}
+
+function buildProvenanceUnknownMeta(reason = 'missing_flat_field_provenance') {
+  return {
+    sourceBacked: false,
+    derivedOnly: false,
+    fallbackKind: 'none',
+    sourceBackedAxes: null,
+    provenanceState: 'unknown',
+    provenanceBlockedReason: reason,
+    sourcePass: '',
+    sourceKind: '',
+    acceptedSlotDerived: false,
+    projectionDerived: false,
+    creativeDerived: false,
+    hasProvenanceMetadata: true,
+  }
+}
+
+function inferBiometricDetectedMeta(character = {}) {
+  const explicit = normalizeCandidateMeta(character?.biometricAuthorityCandidateMeta)
+  if (character?.biometricAuthorityCandidateMeta) {
+    return explicit.hasProvenanceMetadata ? explicit : buildProvenanceUnknownMeta()
+  }
+  const slotStates = character?.biometricSlotStates && typeof character.biometricSlotStates === 'object'
+    ? character.biometricSlotStates
+    : {}
+  const sourceBackedAxes = {
+    faceStructureAxis: slotStates.faceStructureHintEn?.selectedSource === 'owned_evidence',
+    featurePlacementAxis: Boolean(
+      slotStates.eyeConstructionHintEn?.selectedSource === 'owned_evidence'
+      || slotStates.browHintEn?.selectedSource === 'owned_evidence'
+      || slotStates.noseMouthHintEn?.selectedSource === 'owned_evidence'
+    ),
+    bodyProportionAxis: slotStates.bodyFrameHintEn?.selectedSource === 'owned_evidence',
+  }
+  const backedAxisCount = Object.values(sourceBackedAxes).filter(Boolean).length
+  const derivedOnly = Boolean(character?.biometricProseDerivedOnly && backedAxisCount < 2)
+  if (backedAxisCount === 0 && !derivedOnly) return buildProvenanceUnknownMeta()
+  return {
+    sourceBacked: !derivedOnly,
+    derivedOnly,
+    fallbackKind: derivedOnly
+      ? (character?.biometricProseFallbackUsed ? 'scaffold' : 'display_fallback')
+      : 'none',
+    sourceBackedAxes: backedAxisCount > 0 ? sourceBackedAxes : null,
+    provenanceState: derivedOnly ? 'derived_only' : 'source_backed',
+    provenanceBlockedReason: derivedOnly ? 'fallback_or_scaffold_not_authority' : '',
+    sourcePass: 'pass_1a_character_evidence',
+    sourceKind: 'slot_derived_evidence',
+    acceptedSlotDerived: false,
+    projectionDerived: false,
+    creativeDerived: false,
+    hasProvenanceMetadata: true,
+  }
+}
+
+function inferStylingDetectedMeta(character = {}) {
+  const explicit = normalizeCandidateMeta(character?.stylingAuthorityCandidateMeta)
+  if (character?.stylingAuthorityCandidateMeta) {
+    return explicit.hasProvenanceMetadata ? explicit : buildProvenanceUnknownMeta()
+  }
+  return buildProvenanceUnknownMeta()
 }
 
 function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}, projection = {}) {
@@ -529,11 +659,26 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
   return [
     { selectedSource: 'manual_override', selectedValue: manualValue },
     { selectedSource: 'author_intent', selectedValue: authorIntentValue },
-    { selectedSource: 'detected_state', selectedValue: detectedValue },
+    {
+      selectedSource: 'detected_state',
+      selectedValue: detectedValue,
+      ...(axis === 'biometric' ? inferBiometricDetectedMeta(character) : inferStylingDetectedMeta(character)),
+    },
     { selectedSource: 'trusted_prior', selectedValue: trustedPriorValue, priorProjection: projection },
     { selectedSource: 'projected', selectedValue: projectedValue },
     { selectedSource: 'legacy_derived', selectedValue: legacyDerivedValue },
-    { selectedSource: preferredSource, selectedValue: preferredValue, lifecycleHint: preferredLifecycle, note: 'principle_preferred' },
+    {
+      selectedSource: preferredSource,
+      selectedValue: preferredValue,
+      lifecycleHint: preferredLifecycle,
+      note: 'principle_preferred',
+      ...(preferredSource === 'detected_state'
+        ? (axis === 'biometric' ? inferBiometricDetectedMeta(character) : inferStylingDetectedMeta(character))
+        : {}),
+      ...(preferredSource === 'projected'
+        ? { sourceBacked: false, derivedOnly: true, fallbackKind: 'principle_reconstruction' }
+        : {}),
+    },
   ].map((candidate) => normalizeCandidateEntry(candidate, axis))
 }
 
@@ -541,6 +686,115 @@ function candidateRank(candidate = {}, quality = {}) {
   return (SOURCE_WEIGHT[candidate.selectedSource] || 0)
     + (Number.isFinite(quality?.qualityScore) ? quality.qualityScore : 0)
     + (normalizeText(candidate?.selectedValue).length / 1000)
+}
+
+function hasFallbackDerivedAuthorityRisk(candidate = {}) {
+  return Boolean(
+    candidate?.sourceBacked === false
+    || candidate?.derivedOnly
+    || (candidate?.fallbackKind && candidate.fallbackKind !== 'none')
+    || candidate?.projectionDerived
+    || candidate?.creativeDerived
+  )
+}
+
+function hasAcceptedSlotDerivedAuthority(candidate = {}) {
+  return Boolean(
+    candidate?.acceptedSlotDerived === true
+    && candidate?.sourcePass === 'pass_2_character_synthesis'
+    && candidate?.sourceKind === 'grounded_synthesis'
+    && candidate?.projectionDerived !== true
+    && candidate?.creativeDerived !== true
+    && candidate?.sourceBackedAxes
+    && typeof candidate.sourceBackedAxes === 'object'
+  )
+}
+
+function countTrueAxes(axes = {}, keys = []) {
+  if (!axes || typeof axes !== 'object') return null
+  return keys.filter((key) => Boolean(axes[key])).length
+}
+
+function applyCandidateProvenanceGate(axis = 'biometric', candidate = {}, quality = {}, { tier = 'B' } = {}) {
+  const blockedFields = []
+  const source = normalizeSource(candidate?.selectedSource || '')
+  const acceptedSlotDerived = hasAcceptedSlotDerivedAuthority(candidate)
+  const hasSourceBackedAxes = Boolean(
+    candidate?.sourceBackedAxes
+    && typeof candidate.sourceBackedAxes === 'object'
+  )
+  const provenanceUnknown = (
+    source === 'detected_state'
+    && !acceptedSlotDerived
+    && (
+      candidate?.provenanceState === 'unknown'
+      || Boolean(candidate?.provenanceBlockedReason)
+      || !candidate?.hasProvenanceMetadata
+    )
+  )
+  if (provenanceUnknown) {
+    blockedFields.push(candidate?.provenanceBlockedReason || 'provenance_unknown')
+  }
+  if (
+    source === 'detected_state'
+    && !acceptedSlotDerived
+    && normalizeText(candidate?.sourcePass) === 'pass_2r_biometric_recovery'
+  ) {
+    blockedFields.push('pass_2r_recovery_review_only')
+  }
+  const nonAuthoritativeFallback = source === 'detected_state' && hasFallbackDerivedAuthorityRisk(candidate)
+  if (nonAuthoritativeFallback) blockedFields.push('source_backed_evidence_required')
+
+  if (
+    source === 'detected_state'
+    && !hasSourceBackedAxes
+    && (
+      candidate?.acceptedSlotDerived === true
+      || candidate?.sourceBacked === true
+      || candidate?.provenanceState === 'source_backed'
+    )
+  ) {
+    blockedFields.push('source_backed_axes_required')
+  }
+
+  if (source === 'detected_state' && hasSourceBackedAxes) {
+    if (axis === 'biometric') {
+      const backedAxisCount = countTrueAxes(candidate.sourceBackedAxes, [
+        'faceStructureAxis',
+        'featurePlacementAxis',
+        'bodyProportionAxis',
+      ])
+      const requiredAxisCount = tier === 'A' ? 2 : 2
+      if (backedAxisCount !== null && backedAxisCount < requiredAxisCount) {
+        blockedFields.push('source_backed_biometric_axes_required')
+      }
+    } else {
+      const missingStylingAxes = [
+        candidate.sourceBackedAxes.hairAxis ? '' : 'source_backed_hair_axis',
+        candidate.sourceBackedAxes.garmentOrSilhouetteAxis ? '' : 'source_backed_garment_or_silhouette_axis',
+        tier === 'A' && !candidate.sourceBackedAxes.paletteOrInvariantAxis
+          ? 'source_backed_palette_or_invariant_axis'
+          : '',
+      ].filter(Boolean)
+      blockedFields.push(...missingStylingAxes)
+    }
+  }
+
+  if (blockedFields.length === 0) return quality
+  const unresolvedRequiredFields = Array.from(new Set([
+    ...asArray(quality?.unresolvedRequiredFields),
+    ...blockedFields,
+  ]))
+  return {
+    ...quality,
+    approved: false,
+    lifecycle: tier === 'A' ? 'needs_review' : 'draft',
+    unresolvedRequiredFields,
+    qualityScore: Math.min(Number.isFinite(quality?.qualityScore) ? quality.qualityScore : 0, 2),
+    sourceBackedEvidenceMissing: true,
+    provenanceBlocked: true,
+    fallbackKind: candidate?.fallbackKind || 'none',
+  }
 }
 
 function reviewCandidateRank(axis = 'biometric', candidate = {}, quality = {}) {
@@ -646,9 +900,20 @@ function decideAxisAuthority({
 
   allCandidates.forEach((candidate) => {
     if (!candidate.selectedSource) return
-    const quality = evaluator(candidate.rawSelectedValue || candidate.selectedValue, { tier })
+    const quality = applyCandidateProvenanceGate(
+      axis,
+      candidate,
+      evaluator(candidate.rawSelectedValue || candidate.selectedValue, { tier, candidate }),
+      { tier }
+    )
     const current = bySource.get(candidate.selectedSource)
-    const currentQuality = qualityBySource.get(candidate.selectedSource) || evaluator(current?.rawSelectedValue || current?.selectedValue || '', { tier })
+    const currentQuality = qualityBySource.get(candidate.selectedSource)
+      || applyCandidateProvenanceGate(
+        axis,
+        current,
+        evaluator(current?.rawSelectedValue || current?.selectedValue || '', { tier, candidate: current }),
+        { tier }
+      )
     if (!current) {
       bySource.set(candidate.selectedSource, candidate)
       qualityBySource.set(candidate.selectedSource, quality)

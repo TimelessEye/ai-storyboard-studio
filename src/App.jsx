@@ -788,6 +788,49 @@ function ApiKeyModal({ storedApiKey, onSave, onClose, envKeyActive }) {
   )
 }
 
+function ProjectExportModal({ payload, onClose }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  if (!payload) return null
+
+  const copyProjectJson = async () => {
+    try {
+      await navigator.clipboard.writeText(payload.fileContents)
+      setCopyStatus('JSON을 클립보드에 복사했습니다.')
+    } catch (error) {
+      console.warn('project JSON clipboard copy failed:', error)
+      setCopyStatus('아래 JSON을 직접 선택해 저장하세요.')
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm" onClick={onClose}>
+      <div className="bg-gray-900 border border-amber-700/50 rounded-2xl p-6 w-full max-w-3xl mx-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-4 mb-4">
+          <div>
+            <h2 className="text-base font-semibold text-white mb-1">프로젝트 JSON 내보내기</h2>
+            <p className="text-xs text-amber-100/80">
+              JSON을 복사해서 프로젝트 파일로 저장하세요.
+            </p>
+          </div>
+          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 text-sm">닫기</button>
+        </div>
+        <div className="flex flex-wrap gap-2 mb-3">
+          <button onClick={copyProjectJson} className="text-xs px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-200 hover:border-gray-500 transition-colors">
+            JSON 복사
+          </button>
+          <span className="text-xs text-gray-400 self-center">{payload.fileName}</span>
+        </div>
+        {copyStatus && <p className="text-xs text-sky-200 mb-2">{copyStatus}</p>}
+        <textarea
+          readOnly
+          value={payload.fileContents}
+          className="w-full h-80 rounded-xl bg-gray-950 border border-gray-800 p-3 text-[11px] text-gray-300 font-mono"
+        />
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [currentStep, setCurrentStep] = useState(1)
   const [projectData, setProjectData] = useState(initialProjectData)
@@ -796,6 +839,8 @@ export default function App() {
   const [preflightReport, setPreflightReport] = useState(null)
   const [showPreflightModal, setShowPreflightModal] = useState(false)
   const [loadedProjectMeta, setLoadedProjectMeta] = useState(null)
+  const [projectExportPayload, setProjectExportPayload] = useState(null)
+  const [projectSaveMeta, setProjectSaveMeta] = useState(null)
   const loadFileRef = useRef(null)
   const apiKey = ENV_GEMINI_API_KEY || storedApiKey
   const credentialSource = ENV_GEMINI_API_KEY
@@ -830,16 +875,47 @@ export default function App() {
     return 1
   }, [])
 
-  const saveProjectToFile = useCallback((step = currentStep) => {
-    const anchor = document.createElement('a')
-    anchor.href = URL.createObjectURL(new Blob([JSON.stringify({
+  const closeProjectExportModal = useCallback(() => {
+    setProjectExportPayload(null)
+  }, [])
+
+  const openProjectExportModal = useCallback((payload) => {
+    setProjectExportPayload(payload)
+  }, [])
+
+  const saveProjectToFile = useCallback(async (step = currentStep) => {
+    const fileName = `storyboard_${Date.now()}.json`
+    const fileContents = JSON.stringify({
       ...projectData,
       _savedAt: new Date().toISOString(),
       _savedStep: step,
-    }, null, 2)], { type: 'application/json' }))
-    anchor.download = `storyboard_${Date.now()}.json`
-    anchor.click()
-  }, [currentStep, projectData])
+    }, null, 2)
+
+    try {
+      const response = await fetch('/__local_project_save', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ fileName, fileContents }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || !result?.ok || !result?.path || !result?.size) {
+        throw new Error(result?.error || 'local project save failed')
+      }
+      setProjectSaveMeta({
+        fileName,
+        path: result.path,
+        size: result.size,
+      })
+      return
+    } catch (error) {
+      console.warn('local project save unavailable; opening JSON export:', error)
+    }
+
+    openProjectExportModal({
+      fileName,
+      fileContents,
+    })
+  }, [currentStep, openProjectExportModal, projectData])
 
   const openProjectFilePicker = useCallback(() => {
     loadFileRef.current?.click()
@@ -930,6 +1006,13 @@ export default function App() {
             </div>
           </div>
         )}
+        {projectSaveMeta && (
+          <div className="max-w-4xl mx-auto px-4 pb-3">
+            <div className="rounded-xl border border-emerald-700/30 bg-emerald-900/20 px-3 py-2 text-xs text-emerald-100/90">
+              프로젝트 저장 완료 · {projectSaveMeta.path} · {projectSaveMeta.size.toLocaleString()} bytes
+            </div>
+          </div>
+        )}
       </header>
       <div className="border-b border-gray-800/60 bg-gray-950">
         <StepIndicator currentStep={currentStep} />
@@ -964,6 +1047,12 @@ export default function App() {
           report={preflightReport}
           onProceed={() => { setShowPreflightModal(false); setCurrentStep(5) }}
           onClose={() => setShowPreflightModal(false)}
+        />
+      )}
+      {projectExportPayload && (
+        <ProjectExportModal
+          payload={projectExportPayload}
+          onClose={closeProjectExportModal}
         />
       )}
     </div>

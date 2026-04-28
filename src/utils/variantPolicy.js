@@ -94,6 +94,9 @@ const WARDROBE_ITEM_HINT_RE = /\b(cardigan|coat|jacket|scarf|apron|hat|gloves|ho
 const EXPLICIT_WARDROBE_TRANSITION_RE = /\b(put(?:s|ting)? on|slip(?:s|ped|ping)? on|throw(?:s|ing)? on|pull(?:s|ing)? on|wear(?:s|ing)? for the first time|remove(?:s|d|ing)?|take(?:s|n)? off|dress(?:es|ed)? in)\b|\uAC78\uCE58|\uAC78\uCE5C|\uAC78\uCE58\uACE0|\uC785\uB294|\uC785\uACE0|\uC785\uC5B4|\uBC97\uB294|\uBC97\uACE0/i
 const CARRY_FORWARD_WARDROBE_RE = /\b(continues? to wear|still wears?|keeps wearing|remains in|maintains?|wears? her existing|worn in subsequent scenes)\b|\uACC4\uC18D|\uACC4\uC18D\uD574\uC11C|\uC5EC\uC804\uD788|\uC774\uD6C4\s*\uC7A5\uBA74|\uB2E4\uC74C\s*\uC7A5\uBA74/i
 const CARRIED_PROP_ACTION_SEGMENT_RE = /\b(holding|holds|held|carrying|carries|carried|handing|hands|handed|pocketing|pockets|pocketed|dropping|drops|dropped|grabbing|grabs|grabbed|clutching|clutches|clutched)\b/i
+const PROP_OBJECT_HINT_PATTERN = '(?:letter|bag|umbrella|photo|object|book|weapon|bouquet|bicycle|bike|phone|key|package|box|card|envelope|map|wand|ticket|item|parcel|paper|notebook|folder|tool)'
+const PROP_HOLDER_HINT_PATTERN = '(?:hand|hands|pocket|pockets|arm|arms|belt|table|bench|bag|satchel|case)'
+const CARRIED_PROP_STATE_SEGMENT_RE = new RegExp(`\\b(?:has|have|with)\\s+(?:the\\s+|a\\s+|an\\s+)?(?:red\\s+|sealed\\s+|small\\s+|folded\\s+|loose\\s+|open\\s+|closed\\s+)?${PROP_OBJECT_HINT_PATTERN}\\b[\\s\\S]*\\b${PROP_HOLDER_HINT_PATTERN}\\b|\\b(?:hands?\\s+empty|empty\\s+hands?|no\\s+longer\\s+holding|nothing\\s+in\\s+(?:the\\s+)?hands?)\\b`, 'i')
 const SCENE_ACTION_SEGMENT_RE = /\b(puts?\s+on|putting\s+on|takes?\s+off|taking\s+off|removes?|removing|continues?\s+wearing|keeps?\s+wearing|still\s+wears?)\b/i
 
 function tokenizeStyleDescription(value) {
@@ -244,6 +247,13 @@ function splitCarriedPropClause(segment = '') {
   return { kept, deferred }
 }
 
+function stripSubjectOnlyVariantFragment(value = '') {
+  const normalized = normalizeText(value)
+  if (!normalized) return ''
+  if (/^[A-Z][a-z]+(?:'s)?$/i.test(normalized)) return ''
+  return normalized
+}
+
 function fallbackVariantStateFromTitle(title = '') {
   const normalized = normalizeText(title)
   if (!WARDROBE_ITEM_HINT_RE.test(normalized)) return ''
@@ -270,15 +280,19 @@ function sanitizeVariantSuggestionBoundary(description = '', fallbackTitle = '')
     const issueCodes = new Set((analysis?.issues || []).map((issue) => normalizeText(issue?.code)))
     const containsCarriedProp = issueCodes.has('carried_prop_bleed')
       || CARRIED_PROP_ACTION_SEGMENT_RE.test(segment)
+      || CARRIED_PROP_STATE_SEGMENT_RE.test(segment)
     const containsSceneAction = issueCodes.has('scene_action_bleed')
       || SCENE_ACTION_SEGMENT_RE.test(segment)
     const containsTemporaryState = issueCodes.has('temporary_state_bleed')
     if (containsCarriedProp) {
       boundaryWarnings.add('carried_prop_in_variant_description')
-      const split = splitCarriedPropClause(segment)
+      const split = CARRIED_PROP_ACTION_SEGMENT_RE.test(segment)
+        ? splitCarriedPropClause(segment)
+        : { kept: '', deferred: segment }
       if (split.deferred) deferredContinuityNotes.push(split.deferred)
       else deferredContinuityNotes.push(segment)
-      if (split.kept) keptSegments.push(split.kept)
+      const kept = stripSubjectOnlyVariantFragment(split.kept)
+      if (kept) keptSegments.push(kept)
       return
     }
     if (containsSceneAction) boundaryWarnings.add('scene_action_in_variant_description')
@@ -294,6 +308,21 @@ function sanitizeVariantSuggestionBoundary(description = '', fallbackTitle = '')
     boundaryWarnings: Array.from(boundaryWarnings),
     deferredContinuityNotes,
   }
+}
+
+export function hasVariantSuggestionAppearanceDelta(variant = {}) {
+  const text = normalizeText([
+    variant?.description_en,
+    variant?.variant_name,
+    variant?.variantName,
+    variant?.name,
+  ].filter(Boolean).join(' '))
+  if (!text) return false
+  if (!WARDROBE_ITEM_HINT_RE.test(text)) return false
+  if (CARRIED_PROP_STATE_SEGMENT_RE.test(text) && !WARDROBE_ITEM_HINT_RE.test(variant?.description_en || '')) {
+    return WARDROBE_ITEM_HINT_RE.test(variant?.variant_name || variant?.variantName || variant?.name || '')
+  }
+  return true
 }
 
 function sceneCharactersInclude(scene, character) {

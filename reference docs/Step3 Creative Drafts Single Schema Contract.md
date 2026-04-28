@@ -320,6 +320,19 @@ UI에서 바로 “승인” 버튼을 보여도 되는지의 후보 자체 자�
 - `style_default`를 `detected_state`로 포장 금지
 - `pass_2r_recovery`를 factual biometric evidence로 포장 금지
 
+Additional V2 provenance boundary:
+
+- Creative Draft `sourceKind`, `candidateKind`, `evidenceLabels`, and
+  `authorityLevel` are not V2 `selectedSource`.
+- `pass_2r_biometric_recovery` output may be retained as an
+  `enrichment_only_candidate`, but it remains review-only by default.
+- A Creative Draft or pass_2r candidate must not write `selectedValue`,
+  `approvedPrompt`, `legacyFields`, or production prompt inputs unless a later
+  explicit user approval flow routes the edited value through V2
+  `manual_override`.
+- `acceptedSlotDerived`, `sourcePass`, `sourceKind`, and `sourceBackedAxes` are
+  V2 authority gate metadata, not Creative Draft promotion states.
+
 ## evidenceSupport와 evidenceLabels
 
 `evidenceSupport` 허용값:

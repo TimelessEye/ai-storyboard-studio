@@ -126,6 +126,13 @@ Creative or AI-draft material must not automatically write to:
 Approved movement into V2 authority must still route through explicit
 `manual_override` behavior defined by the V2 authority system.
 
+Appearance-boundary diagnostics do not prove authority provenance. A styling or
+biometric phrase that survives boundary classification still needs the V2
+authority provenance gate before it can enter `selectedValue`, `approvedPrompt`,
+`legacyFields`, or production prompt inputs. In particular, flat prose fields
+without candidate-level provenance metadata remain review/candidate text, not
+`detected_state approved` authority.
+
 Do not introduce these terms as implementation fields for this workstream:
 
 - `lifecycleStatus`

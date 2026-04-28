@@ -34,6 +34,7 @@ import {
   buildNormalizedVariantBundle,
   buildNormalizedVariantSuggestion,
   hasActivationEvidence as hasVariantActivationEvidence,
+  hasVariantSuggestionAppearanceDelta,
 } from '../utils/variantPolicy'
 import {
   buildCharacterEmotionState,
@@ -2699,6 +2700,7 @@ function filterVariantSuggestions(baseDescription, variants = [], options = {}) 
   }
   return variants
     .map((variant) => normalizeVariantSuggestion(variant, variant.generatedBy || 'auto'))
+    .filter((variant) => hasVariantSuggestionAppearanceDelta(variant))
     .filter((variant) => {
       const assessment = assessVariantAuthority({
         variant,

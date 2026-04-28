@@ -156,6 +156,44 @@ V2에서는 아래 용어를 코드/문서/진단/검증에서 일관되게 사�
 
 getter, save path, diagnostics, verification harness는 모두 이 동일한 contract를 기준으로 움직여야 한다.
 
+### Internal provenance metadata is not selectedSource
+
+The following fields are internal gate/diagnostic metadata only:
+
+- `provenanceState`
+- `provenanceBlockedReason`
+- `sourcePass`
+- `sourceKind`
+- `acceptedSlotDerived`
+- `sourceBackedAxes`
+- `projectionDerived`
+- `creativeDerived`
+
+They must not expand the `selectedSource` catalog. In particular,
+`provenance_unknown`, `source_backed`, `grounded_synthesis`, and
+`pass_2r_recovery` are not selectedSource values.
+
+Metadata-less flat prose is provenance unknown. `biometric_description_en`,
+`base_styling_core_en`, and `styling_description_en` can be review/candidate
+text, but without candidate-level provenance metadata they cannot become
+`detected_state approved`.
+
+`acceptedSlotDerived = true` is only a label unless it is accompanied by the
+required source contract:
+
+- `sourcePass = pass_2_character_synthesis`
+- `sourceKind = grounded_synthesis`
+- `projectionDerived = false`
+- `creativeDerived = false`
+- required `sourceBackedAxes` exist and satisfy the current quality gate
+
+`sourceBacked = true` or `provenanceState = source_backed` without
+`sourceBackedAxes` is not enough for approval.
+
+For the axis keys and what counts as source-backed biometric/styling evidence,
+see `Step3 Character Sheet Authority Serve systerm reconstruction PLAN v4.md`
+section "Candidate-level provenance gate clarification".
+
 ---
 
 ## 보강 원칙 5 — relation/role text는 appearance에 들어가면 안 된다
@@ -196,6 +234,12 @@ getter, save path, diagnostics, verification harness는 모두 이 동일한 con
 원칙:
 - legacy 호환성은 유지
 - legacy 역류는 금지
+
+추가 명시:
+- flat prose field는 source-backed proof가 아니다
+- fallback/scaffold/conservative floor/principle reconstruction prose는 approved legacy output으로 materialize 금지
+- metadata 없는 flat field는 `reviewDisplay`, `candidateDisplay`, diagnostics, Creative Draft에는 남길 수 있지만 `selectedValue`, `approvedPrompt`, `legacyFields`, production prompt로 자동 유입 금지
+- `pass_2r_biometric_recovery`는 별도 승인 계약 전까지 review-only/enrichment로 취급하며 biometric fact로 자동 materialize 금지
 
 ---
 

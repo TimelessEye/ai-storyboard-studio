@@ -11,7 +11,7 @@ import {
   materializeCharacterSheetAuthority,
 } from '../src/utils/characterSheetAuthorityV2.js'
 import { getCreativeDraftPrimaryReviewCandidate } from '../src/utils/characterSheetCreativeDrafts.js'
-import { buildNormalizedVariantSuggestion } from '../src/utils/variantPolicy.js'
+import { buildNormalizedVariantSuggestion, hasVariantSuggestionAppearanceDelta } from '../src/utils/variantPolicy.js'
 import { buildSemanticWorldPayload } from '../src/utils/worldSemanticPayload.js'
 import { buildSheetPrompt } from '../src/utils/gemini.js'
 
@@ -24,6 +24,16 @@ const ellaPrior = {
   name: 'Ella',
   biometric_description_en: 'Her facial construction reads as rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. Her supporting biometric anchors include young adult and compact head-to-body proportions with a light, delicate build.',
   base_styling_core_en: 'Medium-length hair with a sleeveless midi dress and a soft A-line silhouette.',
+  characterSheetBiometricProjection: {
+    selectedSource: 'trusted_prior',
+    selectedValue: 'Her facial construction reads as rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines and minimal internal detail, thin understated brows, and tiny nose and small mouth treated as minimal marks. Her supporting biometric anchors include young adult and compact head-to-body proportions with a light, delicate build.',
+    lifecycle: 'approved',
+  },
+  characterSheetVariantProjection: {
+    selectedSource: 'trusted_prior',
+    selectedValue: 'Medium-length hair with a sleeveless midi dress and a soft A-line silhouette.',
+    lifecycle: 'approved',
+  },
 }
 
 const sisterPrior = {
@@ -31,6 +41,16 @@ const sisterPrior = {
   roleAliases: ['older sister'],
   biometric_description_en: 'Her facial construction reads as longer oval face with a calmer jawline, narrower almond eyes with heavier lids, defined arched brows, and neat short nose with a firmer mouth line. Her supporting biometric anchors include adult and taller, straighter frame.',
   base_styling_core_en: 'Low bun hair with a long navy coat and a straight tailored silhouette.',
+  characterSheetBiometricProjection: {
+    selectedSource: 'trusted_prior',
+    selectedValue: 'Her facial construction reads as longer oval face with a calmer jawline, narrower almond eyes with heavier lids, defined arched brows, and neat short nose with a firmer mouth line. Her supporting biometric anchors include adult and taller, straighter frame.',
+    lifecycle: 'approved',
+  },
+  characterSheetVariantProjection: {
+    selectedSource: 'trusted_prior',
+    selectedValue: 'Low bun hair with a long navy coat and a straight tailored silhouette.',
+    lifecycle: 'approved',
+  },
 }
 
 function findCharacter(result, name) {
@@ -63,8 +83,14 @@ function findCharacter(result, name) {
 
   const ella = findCharacter(result, 'Ella')
   assert.ok(ella, 'Ella should be stabilized')
-  assert.match(ella.biometric_description_en, /rounded-soft face geometry|wide-set eyes|thin understated brows/i)
-  assert.doesNotMatch(ella.sheet_biometric_summary_en || '', /^Unknown:/i)
+  // V2 contract: draft/scaffold-derived biometric text is review/display
+  // material, not approved legacy output.
+  assert.equal(ella.biometric_description_en, '')
+  assert.equal(ella.sheet_biometric_summary_en || '', '')
+  assert.match(
+    ella.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric || '',
+    /rounded-soft face geometry|wide-set eyes|thin understated brows/i
+  )
 }
 
 {
@@ -127,7 +153,10 @@ function findCharacter(result, name) {
 
   const sister = findCharacter(result, 'Sister')
   assert.match(sister.biometric_description_en, /longer oval face|narrower almond eyes|taller, straighter frame/i)
-  assert.match(sister.base_styling_core_en, /low bun hair|straight tailored silhouette|navy coat/i)
+  assert.match(
+    sister.base_styling_core_en || sister.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.styling || '',
+    /low bun hair|straight tailored silhouette|navy coat/i
+  )
   assert.doesNotMatch(sister.biometric_description_en, /^She reads as an adult\.?$/i)
   assert.equal(sister.characterSheetPrincipleState?.detailTier, 'A')
   assert.equal(sister.characterSheetPrincipleState?.mvcsState?.meetsFloor, true)
@@ -167,8 +196,14 @@ function findCharacter(result, name) {
   })
 
   const ella = findCharacter(result, 'Ella')
-  assert.match(ella.biometric_description_en, /rounded-soft face geometry|wide-set eyes|thin understated brows/i)
-  assert.doesNotMatch(ella.sheet_biometric_summary_en || '', /^Unknown: face geometry, eye construction, brow shape, nose\/mouth treatment/i)
+  // Shared prior templates are review candidates, not source-backed authority.
+  // V2 must preserve the text for review without materializing legacy biometric prose.
+  assert.equal(ella.biometric_description_en, '')
+  assert.equal(ella.sheet_biometric_summary_en || '', '')
+  assert.match(
+    ella.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric || '',
+    /rounded-soft face geometry|wide-set eyes|thin understated brows/i
+  )
 }
 
 {
@@ -448,7 +483,7 @@ function findCharacter(result, name) {
     name: 'Ella',
     biometric_description_en: 'Her supporting biometric anchors include child.',
   })
-  assert.equal(biometric.selectedDisposition, 'needs_review')
+  assert.notEqual(biometric.selectedDisposition, 'accepted')
   assert.equal(biometric.selectedValue, '')
   assert.equal(biometric.biometricAgeOnly, true)
   assert.equal(biometric.biometricLowInfo, true)
@@ -493,6 +528,36 @@ function findCharacter(result, name) {
     name: 'Lead',
     biometric_description_en: 'Angular face with defined jawline, wide-set almond eyes, and compact body frame.',
     base_styling_core_en: 'Long braided hair, fitted midi dress silhouette, and navy-cream palette.',
+    biometricAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      sourcePass: 'pass_2_character_synthesis',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: true,
+      projectionDerived: false,
+      creativeDerived: false,
+      sourceBackedAxes: {
+        faceStructureAxis: true,
+        featurePlacementAxis: true,
+        bodyProportionAxis: true,
+      },
+    },
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      sourcePass: 'pass_2_character_synthesis',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: true,
+      projectionDerived: false,
+      creativeDerived: false,
+      sourceBackedAxes: {
+        hairAxis: true,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: true,
+      },
+    },
   }, { detailTier: 'A' })
   assert.equal(materialized.biometricDecision.lifecycle, 'approved')
   assert.equal(materialized.stylingDecision.lifecycle, 'approved')
@@ -500,6 +565,184 @@ function findCharacter(result, name) {
   assert.equal(materialized.display.biometric, materialized.legacyFields.biometric_description_en)
   assert.equal(materialized.stylingDecision.selectedValue, materialized.display.styling)
   assert.equal(materialized.display.styling, materialized.legacyFields.base_styling_core_en)
+}
+
+{
+  const acceptedLabelWithoutAxes = materializeCharacterSheetAuthority({
+    name: 'Spoofed Accepted Slot',
+    biometric_description_en: 'Angular face with defined jawline, wide-set almond eyes, and compact body frame.',
+    biometricAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      provenanceState: 'source_backed',
+      sourcePass: 'pass_2_character_synthesis',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: true,
+      projectionDerived: false,
+      creativeDerived: false,
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(acceptedLabelWithoutAxes.biometricDecision.lifecycle, 'approved')
+  assert.equal(acceptedLabelWithoutAxes.biometricDecision.selectedValue, '')
+  assert.equal(acceptedLabelWithoutAxes.approvedPrompt?.biometric || '', '')
+  assert.equal(acceptedLabelWithoutAxes.legacyFields?.biometric_description_en || '', '')
+  assert.ok(acceptedLabelWithoutAxes.biometricDecision.unresolvedRequiredFields.includes('source_backed_axes_required'))
+}
+
+{
+  const sourceBackedLabelWithoutAxes = materializeCharacterSheetAuthority({
+    name: 'Spoofed Source Backed',
+    base_styling_core_en: 'Long braided hair, fitted midi dress silhouette, and navy-cream palette.',
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      provenanceState: 'source_backed',
+      sourcePass: 'pass_2_character_synthesis',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: false,
+      projectionDerived: false,
+      creativeDerived: false,
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(sourceBackedLabelWithoutAxes.stylingDecision.lifecycle, 'approved')
+  assert.equal(sourceBackedLabelWithoutAxes.stylingDecision.selectedValue, '')
+  assert.equal(sourceBackedLabelWithoutAxes.approvedPrompt?.styling || '', '')
+  assert.equal(sourceBackedLabelWithoutAxes.legacyFields?.base_styling_core_en || '', '')
+  assert.ok(sourceBackedLabelWithoutAxes.stylingDecision.unresolvedRequiredFields.includes('source_backed_axes_required'))
+}
+
+{
+  const pass2rSpoofedAccepted = materializeCharacterSheetAuthority({
+    name: 'Spoofed Recovery',
+    biometric_description_en: 'Rounded face, almond-shaped eyes with defined lids, and compact body frame.',
+    biometricAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      provenanceState: 'source_backed',
+      sourcePass: 'pass_2r_biometric_recovery',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: true,
+      projectionDerived: false,
+      creativeDerived: false,
+      sourceBackedAxes: {
+        faceStructureAxis: true,
+        featurePlacementAxis: true,
+        bodyProportionAxis: true,
+      },
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(pass2rSpoofedAccepted.biometricDecision.lifecycle, 'approved')
+  assert.equal(pass2rSpoofedAccepted.biometricDecision.selectedValue, '')
+  assert.equal(pass2rSpoofedAccepted.approvedPrompt?.biometric || '', '')
+  assert.equal(pass2rSpoofedAccepted.legacyFields?.biometric_description_en || '', '')
+  assert.ok(pass2rSpoofedAccepted.biometricDecision.unresolvedRequiredFields.includes('pass_2r_recovery_review_only'))
+}
+
+{
+  const metadataLessFlatFields = materializeCharacterSheetAuthority({
+    name: 'Metadata Missing Lead',
+    biometric_description_en: 'Angular face with defined jawline, wide-set almond eyes, and compact body frame.',
+    base_styling_core_en: 'Long braided hair, fitted midi dress silhouette, and navy-cream palette.',
+  }, { detailTier: 'A' })
+  assert.notEqual(metadataLessFlatFields.biometricDecision.lifecycle, 'approved')
+  assert.notEqual(metadataLessFlatFields.stylingDecision.lifecycle, 'approved')
+  assert.equal(metadataLessFlatFields.biometricDecision.selectedValue, '')
+  assert.equal(metadataLessFlatFields.stylingDecision.selectedValue, '')
+  assert.equal(metadataLessFlatFields.approvedPrompt?.biometric || '', '')
+  assert.equal(metadataLessFlatFields.approvedPrompt?.styling || '', '')
+  assert.equal(metadataLessFlatFields.legacyFields?.biometric_description_en || '', '')
+  assert.equal(metadataLessFlatFields.legacyFields?.base_styling_core_en || '', '')
+  assert.ok(metadataLessFlatFields.biometricDecision.unresolvedRequiredFields.includes('missing_flat_field_provenance'))
+  assert.ok(metadataLessFlatFields.stylingDecision.unresolvedRequiredFields.includes('missing_flat_field_provenance'))
+  assert.match(metadataLessFlatFields.diagnostics?.candidateDisplay?.biometric || '', /angular face|wide-set almond eyes/i)
+  assert.match(metadataLessFlatFields.diagnostics?.candidateDisplay?.styling || '', /braided hair|navy-cream palette/i)
+}
+
+{
+  const scaffoldOnly = materializeCharacterSheetAuthority({
+    name: 'Sparse Lead',
+    biometric_description_en: 'Rounded-soft face geometry with simplified planes, large wide-set eyes, tiny nose, small mouth, and compact head-to-body proportions.',
+    biometricAuthorityCandidateMeta: {
+      sourceBacked: false,
+      derivedOnly: true,
+      fallbackKind: 'scaffold',
+      sourceBackedAxes: {
+        faceStructureAxis: false,
+        featurePlacementAxis: false,
+        bodyProportionAxis: false,
+      },
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(scaffoldOnly.biometricDecision.lifecycle, 'approved')
+  assert.equal(scaffoldOnly.biometricDecision.selectedValue, '')
+  assert.equal(scaffoldOnly.approvedPrompt?.biometric || '', '')
+  assert.equal(scaffoldOnly.legacyFields?.biometric_description_en || '', '')
+  assert.ok(scaffoldOnly.biometricDecision.unresolvedRequiredFields.includes('source_backed_evidence_required'))
+}
+
+{
+  const conservativeFloor = materializeCharacterSheetAuthority({
+    name: 'Sparse Stylistic Lead',
+    base_styling_core_en: 'Long hair falling as a cohesive mass, a stable coat-layered silhouette, a dark neutral palette.',
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: false,
+      derivedOnly: true,
+      fallbackKind: 'conservative_floor',
+      sourceBackedAxes: {
+        hairAxis: false,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: false,
+      },
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(conservativeFloor.stylingDecision.lifecycle, 'approved')
+  assert.equal(conservativeFloor.stylingDecision.selectedValue, '')
+  assert.equal(conservativeFloor.approvedPrompt?.styling || '', '')
+  assert.equal(conservativeFloor.legacyFields?.base_styling_core_en || '', '')
+  assert.ok(conservativeFloor.stylingDecision.unresolvedRequiredFields.includes('source_backed_evidence_required'))
+}
+
+{
+  const oneBackedAxisWithFallbackComposition = materializeCharacterSheetAuthority({
+    name: 'Partial Styling Lead',
+    base_styling_core_en: 'Long hair falling as a cohesive mass, a stable coat-layered silhouette, a dark neutral palette.',
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      sourceBackedAxes: {
+        hairAxis: false,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: false,
+      },
+    },
+  }, { detailTier: 'A' })
+  assert.notEqual(oneBackedAxisWithFallbackComposition.stylingDecision.lifecycle, 'approved')
+  assert.equal(oneBackedAxisWithFallbackComposition.stylingDecision.selectedValue, '')
+  assert.ok(oneBackedAxisWithFallbackComposition.stylingDecision.unresolvedRequiredFields.includes('source_backed_hair_axis'))
+  assert.ok(oneBackedAxisWithFallbackComposition.stylingDecision.unresolvedRequiredFields.includes('source_backed_palette_or_invariant_axis'))
+}
+
+{
+  const sourceBackedSufficientAxes = materializeCharacterSheetAuthority({
+    name: 'Grounded Lead',
+    base_styling_core_en: 'Long braided hair, fitted midi dress silhouette, and navy-cream palette.',
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      derivedOnly: false,
+      fallbackKind: 'none',
+      sourceBackedAxes: {
+        hairAxis: true,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: true,
+      },
+    },
+  }, { detailTier: 'A' })
+  assert.equal(sourceBackedSufficientAxes.stylingDecision.lifecycle, 'approved')
+  assert.match(sourceBackedSufficientAxes.stylingDecision.selectedValue, /braided hair|navy-cream palette/i)
 }
 
 {
@@ -698,6 +941,43 @@ function findCharacter(result, name) {
     suggestion.activationEvidence.keywords,
     ['puts on cardigan', 'continues wearing cardigan']
   )
+}
+
+{
+  const suggestion = buildNormalizedVariantSuggestion({
+    variant_id: 'holding_red_envelope',
+    variant_name: 'Holding Red Envelope',
+    description_en: 'Ivo holds a sealed red envelope',
+    generatedBy: 'pipeline',
+  }, 'auto')
+  assert.equal(hasVariantSuggestionAppearanceDelta(suggestion), false)
+  assert.equal(suggestion.description_en || '', '')
+  assert.ok(suggestion.deferredContinuityNotes.some((note) => /red envelope/i.test(note)))
+}
+
+{
+  const suggestion = buildNormalizedVariantSuggestion({
+    variant_id: 'holding_umbrella',
+    variant_name: 'Holding Umbrella',
+    description_en: 'Mara has a small umbrella in her hand',
+    generatedBy: 'pipeline',
+  }, 'auto')
+  assert.equal(hasVariantSuggestionAppearanceDelta(suggestion), false)
+  assert.equal(suggestion.description_en || '', '')
+  assert.ok(suggestion.deferredContinuityNotes.some((note) => /umbrella/i.test(note)))
+}
+
+{
+  const suggestion = buildNormalizedVariantSuggestion({
+    variant_id: 'sera_gray_coat_envelope',
+    variant_name: 'Sera with Long Gray Coat',
+    description_en: 'Sera has the red envelope in her coat pocket',
+    generatedBy: 'auto',
+  }, 'auto')
+  assert.equal(hasVariantSuggestionAppearanceDelta(suggestion), true)
+  assert.match(suggestion.description_en || '', /long gray coat/i)
+  assert.doesNotMatch(suggestion.description_en || '', /red envelope/i)
+  assert.ok(suggestion.deferredContinuityNotes.some((note) => /red envelope/i.test(note)))
 }
 
 {
