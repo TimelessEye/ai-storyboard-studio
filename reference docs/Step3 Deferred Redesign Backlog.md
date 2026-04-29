@@ -288,6 +288,108 @@ reviewable alternatives rather than as duplicate main text.
 
 ---
 
+## Deferred Item 7. Narrative Context Mode / Time-World Segmentation
+
+### Idea
+
+Support source material that moves between different narrative worlds or time
+contexts, such as sermons, teaching scripts, essays, or commentary that alternates
+between:
+
+- biblical or historical story-world scenes
+- present-day social examples
+- everyday analogies
+- direct audience address
+- abstract theological, moral, or explanatory discourse
+
+### Why it could help
+
+- prevent Step3 from treating all extracted characters, locations, and props as
+  if they belong to one continuous scene world
+- allow biblical figures, modern examples, and rhetorical audience references to
+  remain separated by context
+- reduce false continuity between "inside the biblical story" and "speaker
+  commentary about today"
+- prepare Step4/Step5 to choose the correct visual context when a script changes
+  time period, setting, or discourse mode
+
+### Why it is deferred now
+
+- current Step3 closeout is focused on candidate admission, authority boundaries,
+  world extraction input, and recall safety
+- narrative-mode segmentation affects Step3 extraction, Step4 scene structure,
+  and Step5 prompt composition together
+- opening it now would risk mixing world extraction fixes with broader script
+  interpretation and render-context policy
+
+### Conditions before opening
+
+- Step3 world extraction mini-contract has landed and been tested on live scripts
+- Step3 can preserve world candidates and diagnostics without forcing premature
+  materialization
+- Step4/Step5 authority consumers are ready for a context-mode audit
+- sample scripts are available that intentionally move between biblical scenes,
+  present-day commentary, and everyday examples
+
+### Working Principle
+
+A sermon or teaching script may contain multiple visual/context modes. Step3
+should eventually distinguish story-world entities from commentary examples and
+audience-facing discourse instead of collapsing them into one continuous world.
+
+---
+
+## Deferred Item 8. Sound Cue / Environmental Event Classification
+
+### Idea
+
+Decide how Step3 should classify script-backed cues that are part of the world
+but are not straightforward visible props or locations.
+
+Examples:
+
+- ferry horn sounds
+- alarm rings
+- rain starts
+- loudspeaker announcement
+- offscreen machinery hum
+- distant crowd noise
+
+### Why it could help
+
+- prevent valid world cues from silently disappearing when they are not props
+- avoid incorrectly materializing sound cues as physical prop assets
+- prepare Step4/Step5 to use environmental events when they matter for scene
+  mood, continuity, or prompt composition
+- keep world extraction from becoming a growing noun allowlist
+
+### Why it is deferred now
+
+- current Step3 materialization still has only compact `locations[]` and
+  `props[]` outputs
+- sound cues may belong to scene events, location atmosphere, offscreen set
+  features, or review-only diagnostics depending on usage
+- implementing this without a contract could create either false props or lost
+  prompt-relevant scene information
+
+### Conditions before opening
+
+- review external or industry-standard approaches for script event, sound cue,
+  and environmental entity handling
+- define whether the first implementation target is diagnostics/review-only or
+  persisted scene/world structure
+- decide how Step4 and Step5 should consume these cues without weakening
+  approved authority boundaries
+- add regression fixtures that include sound cues without adding noun-specific
+  allow/deny lists
+
+### Working Principle
+
+A sound cue can be script-backed and visually/prompt-relevant without being a
+prop. Step3 should classify it by role and downstream use, not by object name.
+
+---
+
 ## Current Rule
 
 For the current phase:
