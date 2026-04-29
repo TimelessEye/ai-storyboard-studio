@@ -2,6 +2,15 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import {
+  countStep3ScriptSceneLikeUnits,
+  hasStrongLatinCharacterContext,
+  hasStrongStep3CharacterCandidateEvidence,
+} from '../src/utils/step3CandidateAdmission.js'
+import {
+  buildSceneBoundedWorldEvidencePackets,
+  summarizeWorldEvidencePromptInput,
+} from '../src/utils/step3WorldEvidenceInput.js'
+import {
   buildCharacterVariantContractAudit,
   buildCharacterVariantSceneMatchMatrix,
   buildGroupedSceneWarningSummary,
@@ -6040,6 +6049,112 @@ test('step3 world evidence prompt formats compact local candidates instead of ra
   assert.doesNotMatch(prompt, /\[#undefined\]\s*undefined/i)
 })
 
+test('step3 world evidence input builder creates capped scene-bounded packets', () => {
+  const blocks = [
+    'Scene 1',
+    'Ivo stands beside a ferry railing with empty hands.',
+    'Scene 2',
+    'Sera places a sealed red envelope on a small table.',
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes: [
+      { id: 'scene_1', start_block_index: 0, end_block_index: 1 },
+      { id: 'scene_2', start_block_index: 2, end_block_index: 3 },
+    ],
+    knownCharacters: [{ name: 'Ivo' }, { name: 'Sera' }],
+    localWorldCandidates: { places: [], props: [] },
+    limits: { maxScenes: 4, maxCharsPerScene: 140, maxBlocksPerScene: 3 },
+  })
+
+  assert.equal(packets.length, 2)
+  assert.deepEqual(packets.map((packet) => packet.sceneId), ['scene_1', 'scene_2'])
+  assert.deepEqual(packets[0].blockIds, [0, 1])
+  assert.match(packets[0].text, /ferry railing/i)
+  assert.deepEqual(packets[0].knownCharacterNames, ['Ivo'])
+  assert.match(packets[1].text, /sealed red envelope|small table/i)
+  assert.deepEqual(packets[1].knownCharacterNames, ['Sera'])
+})
+
+test('step3 world evidence input builder caps text, scene count, block count, and local hints', () => {
+  const blocks = [
+    'Scene 1',
+    'Mina walks through a very long greenhouse aisle. '.repeat(30),
+    'Theo waits by the stairwell landing.',
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes: [
+      { id: 'scene_1', start_block_index: 0, end_block_index: 2 },
+      { id: 'scene_2', start_block_index: 2, end_block_index: 2 },
+    ],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: {
+      places: [
+        { name: 'Hint One', sceneIds: ['scene_1'] },
+        { name: 'Hint Two', sceneIds: ['scene_1'] },
+      ],
+      props: [
+        { prop_id: 'prop_one', name: 'Prop One', sceneIds: ['scene_1'] },
+        { prop_id: 'prop_two', name: 'Prop Two', sceneIds: ['scene_1'] },
+      ],
+    },
+    limits: { maxScenes: 1, maxBlocksPerScene: 1, maxCharsPerScene: 80, maxHintsPerScene: 1 },
+  })
+
+  assert.equal(packets.length, 1)
+  assert.deepEqual(packets[0].blockIds, [0])
+  assert.ok(packets[0].text.length <= 80)
+  assert.equal(packets[0].localHints.places.length, 1)
+  assert.equal(packets[0].localHints.props.length, 1)
+})
+
+test('step3 pass 1B prompt includes scene packets even when local world candidates are empty', () => {
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks: ['Scene 1', 'Ivo stands beside a ferry railing.'],
+    scenes: [{ id: 'scene_1', start_block_index: 0, end_block_index: 1 }],
+    knownCharacters: [{ name: 'Ivo' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const prompt = buildStep3WorldEvidencePrompt(
+    { places: [], props: [] },
+    '',
+    { sceneBoundedEvidencePackets: packets },
+  )
+  const summary = summarizeWorldEvidencePromptInput({
+    localWorldCandidates: { places: [], props: [] },
+    sceneBoundedEvidencePackets: packets,
+  })
+
+  assert.equal(summary.localPlaceCandidateCount, 0)
+  assert.equal(summary.localPropCandidateCount, 0)
+  assert.equal(summary.scenePacketCount, 1)
+  assert.match(prompt, /Scene-bounded compact evidence packets:/i)
+  assert.match(prompt, /ferry railing/i)
+  assert.match(prompt, /knownCharacters=Ivo/i)
+})
+
+test('step3 pass 1B prompt preserves existing local world candidates as local hints', () => {
+  const localWorldCandidates = {
+    places: [{ name: 'Existing Dock', description_en: 'A known dock.', sceneIds: ['scene_1'] }],
+    props: [{ prop_id: 'prop_letter', name: 'Letter', asset_type: 'prop', description_en: 'A known letter.', sceneIds: ['scene_1'] }],
+  }
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks: ['Scene 1', 'Sera places the letter on a small table.'],
+    scenes: [{ id: 'scene_1', start_block_index: 0, end_block_index: 1 }],
+    knownCharacters: [{ name: 'Sera' }],
+    localWorldCandidates,
+  })
+  const prompt = buildStep3WorldEvidencePrompt(localWorldCandidates, '', { sceneBoundedEvidencePackets: packets })
+
+  assert.match(prompt, /Compact local place candidates:/i)
+  assert.match(prompt, /name=Existing Dock/i)
+  assert.match(prompt, /Compact local prop candidates:/i)
+  assert.match(prompt, /name=Letter/i)
+  assert.match(prompt, /localPlaceHints=Existing Dock/i)
+  assert.match(prompt, /localPropHints=Letter/i)
+})
+
 test('step3 character index prompt stays thin and keeps explicit wardrobe indexing', () => {
   const prompt = buildStep3CharacterIndexPrompt([
     {
@@ -6124,6 +6239,8 @@ test('step3 analysis source adds a recall sanity gate before final success', () 
   assert.match(source, /buildStep3RecallSanityErrorMessage/)
   assert.match(source, /multi-scene script yielded 0 places/i)
   assert.match(source, /recurring secondary cues were dropped/i)
+  assert.match(source, /countStep3ScriptSceneLikeUnits/)
+  assert.match(source, /countStep3ScriptSceneLikeUnitsFromText/)
   assert.match(source, /recallSanityError = buildStep3RecallSanityErrorMessage/)
   assert.match(source, /if \(recallSanityError\)\s*\{\s*throw new Error\(recallSanityError\)/s)
 })
@@ -6133,11 +6250,92 @@ test('step3 analysis source suppresses non-entity tokens before character candid
   assert.match(source, /STEP3_CHARACTER_NON_ENTITY_STOPWORDS/)
   assert.match(source, /STEP3_CHARACTER_PREDICATE_SUFFIX_RE/)
   assert.match(source, /shouldAdmitHumanCandidateToken/)
+  assert.match(source, /hasStrongLatinCharacterContext/)
+  assert.match(source, /hasStrongCharacterCandidateEvidence/)
+  assert.match(source, /weak_latin_titlecase_context/)
   assert.match(source, /failed_human_candidate_admission/)
   assert.match(source, /classifyCharacterCandidateLabel/)
   assert.match(source, /entityType:\s*'reject'/)
   assert.match(source, /place_like_surface/)
   assert.match(source, /prop_like_surface/)
+})
+
+test('step3 Latin character admission requires participation context instead of Title Case alone', () => {
+  const existingAliasMap = new Map()
+  const options = {
+    existingAliasMap,
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: () => false,
+  }
+  const accepted = [
+    { label: 'Ivo', sampleMentions: ['Ivo stands beside a ferry railing wearing a faded denim jacket.'], sourceTypes: ['latin_token'] },
+    { label: 'Sera', sampleMentions: ['A second character, Sera, waits several steps away with empty hands.'], sourceTypes: ['latin_token'] },
+    { label: 'Mina', sampleMentions: ['Mina waits near the greenhouse aisle.'], sourceTypes: ['latin_token'] },
+    { label: 'Theo', sampleMentions: ['Later, Theo walks across the stairwell landing.'], sourceTypes: ['latin_token'] },
+  ].filter((entry) => hasStrongStep3CharacterCandidateEvidence(entry, options)).map((entry) => entry.label)
+
+  const rejected = [
+    { label: 'The', sampleMentions: ['The envelope remains sealed.'], sourceTypes: ['latin_token'] },
+    { label: 'Both', sampleMentions: ['Both characters look toward the table.'], sourceTypes: ['latin_token'] },
+    { label: 'Later', sampleMentions: ['Later, Theo walks across the stairwell landing.'], sourceTypes: ['latin_token'] },
+  ].filter((entry) => !hasStrongStep3CharacterCandidateEvidence(entry, options)).map((entry) => entry.label)
+
+  assert.deepEqual(accepted, ['Ivo', 'Sera', 'Mina', 'Theo'])
+  assert.deepEqual(rejected, ['The', 'Both', 'Later'])
+  assert.equal(hasStrongLatinCharacterContext('The', ['The envelope remains sealed.']), false)
+  assert.equal(hasStrongLatinCharacterContext('Ivo', ['Ivo stands beside a ferry railing.']), true)
+})
+
+test('step3 trusted existing aliases remain stronger than Latin surface checks', () => {
+  const trustedAliasMap = new Map([['ella', 'Ella'], ['mina', 'Mina'], ['theo', 'Theo']])
+  const options = {
+    existingAliasMap: trustedAliasMap,
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: () => false,
+  }
+
+  assert.equal(hasStrongStep3CharacterCandidateEvidence({
+    label: 'Ella',
+    sampleMentions: ['Ella.'],
+    sourceTypes: [],
+  }, options), true)
+  assert.equal(hasStrongStep3CharacterCandidateEvidence({
+    label: 'Mina',
+    sampleMentions: ['Mina.'],
+    sourceTypes: ['approved_prior_match'],
+  }, options), true)
+  assert.equal(hasStrongStep3CharacterCandidateEvidence({
+    label: 'Theo',
+    sampleMentions: ['Theo is listed in the prior cast.'],
+    sourceTypes: [],
+  }, options), true)
+  assert.equal(hasStrongStep3CharacterCandidateEvidence({
+    label: 'Later',
+    sampleMentions: ['Later, Theo walks across the stairwell landing.'],
+    sourceTypes: ['latin_token'],
+  }, options), false)
+  assert.equal(hasStrongStep3CharacterCandidateEvidence({
+    label: 'The',
+    sampleMentions: ['The envelope remains sealed.'],
+    sourceTypes: ['latin_token'],
+  }, options), false)
+})
+
+test('step3 recall sanity treats unlabeled multi-paragraph story input as scene-like for zero-location blocking', () => {
+  const unlabeled = [
+    'Mina waits near the greenhouse aisle.',
+    'Theo walks across the stairwell landing.',
+    'The ceramic bird stays wrapped in cloth.',
+  ].join('\n\n')
+  const labeled = [
+    'Scene 1',
+    'Mina waits near the greenhouse aisle.',
+    'Scene 2',
+    'Theo walks across the stairwell landing.',
+  ].join('\n\n')
+
+  assert.equal(countStep3ScriptSceneLikeUnits(unlabeled, 1), 3)
+  assert.equal(countStep3ScriptSceneLikeUnits(labeled, 2), 2)
 })
 
 test('step3 analysis source canonicalizes and dedupes local character candidates before pass 1A', () => {
@@ -6155,6 +6353,8 @@ test('step3 analysis source adds a precision sanity gate for duplicate and non-e
   assert.match(source, /duplicate canonical character candidates remained in final output/i)
   assert.match(source, /non-entity character leakage detected/i)
   assert.match(source, /character\/place\/prop confusion detected/i)
+  assert.match(source, /projectFinalCharacterRecordsForPrecision[\s\S]*weak_latin_titlecase_context/)
+  assert.match(source, /localAcceptedByKey/)
   assert.match(source, /precisionSanityError = buildStep3PrecisionSanityErrorMessage/)
   assert.match(source, /if \(precisionSanityError\)\s*\{\s*throw new Error\(precisionSanityError\)/s)
 })
@@ -6504,6 +6704,14 @@ test('buildSheetPrompt uses approved-only authority and never pulls review candi
   assert.doesNotMatch(prompt, /\[BASE STYLING\]: A woman with medium-length hair, wearing a coat\./i)
   assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
   assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
+})
+
+test('step3 world review trace channels are not Step5 production prompt inputs', () => {
+  const step5Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\step5PromptComposer.js', 'utf8')
+  const renderStateSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\renderState.js', 'utf8')
+
+  assert.doesNotMatch(step5Source, /worldMentionCandidates|worldReviewCandidates|worldRelationStates/)
+  assert.doesNotMatch(renderStateSource, /worldMentionCandidates|worldReviewCandidates|worldRelationStates/)
 })
 
 test('approved prompt path stays strict while edit/review path can use diagnostics display candidates', () => {

@@ -67,6 +67,16 @@ import {
   mergeCharacterSheetCreativeDrafts,
   sanitizeCreativeDraftsForAuthorityInput,
 } from '../utils/characterSheetCreativeDrafts'
+import {
+  STEP3_LATIN_NAME_SURFACE_RE,
+  countStep3ScriptSceneLikeUnits as countStep3ScriptSceneLikeUnitsFromText,
+  hasStrongLatinCharacterContext,
+  hasStrongStep3CharacterCandidateEvidence,
+} from '../utils/step3CandidateAdmission'
+import {
+  buildSceneBoundedWorldEvidencePackets,
+  summarizeWorldEvidencePromptInput,
+} from '../utils/step3WorldEvidenceInput'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -380,7 +390,24 @@ function isTrustedExistingCharacterEntry(character = {}) {
   if (STEP3_HUMAN_NAME_BLOCKLIST.has(canonicalName)) return false
   if (looksLikeCharacterPredicate(canonicalName)) return false
   if (STEP3_RECURRING_ROLE_LABELS.has(key)) return true
-  if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?$/.test(canonicalName)) return true
+  const projections = [
+    character?.characterSheetBiometricProjection,
+    character?.characterSheetVariantProjection,
+  ].filter((projection) => projection && typeof projection === 'object')
+  const hasTrustedAuthority = projections.some((projection) => {
+    const source = mapAuthoritySourceV2(projection?.selectedSource || '')
+    const lifecycle = normalizeNameToken(projection?.lifecycle || '')
+    return (
+      source === 'manual_override'
+      || (lifecycle === 'approved' && ['author_intent', 'detected_state', 'trusted_prior'].includes(source))
+    )
+  })
+  const hasManualCharacterSheet = Boolean(character?.manualOverride || character?.manualOverrides)
+  if (STEP3_LATIN_NAME_SURFACE_RE.test(canonicalName)) {
+    return hasTrustedAuthority
+      || hasManualCharacterSheet
+      || Boolean(character?.recurringMainAuthorityState?.recurringMain)
+  }
   if (/^[가-힣]{2,5}$/u.test(canonicalName)) return true
   return false
 }
@@ -726,18 +753,30 @@ function hasHumanReferenceContext(sample = '') {
   return /언니|오빠|누나|형|엄마|아빠|선생님|sister|brother|mother|father|teacher|말하|웃|울|걷|앉|서있|손을|눈을|얼굴|표정|미소/i.test(text)
 }
 
+function hasStrongCharacterCandidateEvidence(entry = {}, existingAliasMap = new Map()) {
+  return hasStrongStep3CharacterCandidateEvidence(entry, {
+    normalizeSurface: normalizeCandidateSurface,
+    normalizeKey: normalizeNameToken,
+    existingAliasMap,
+    isRecurringRole: (key) => STEP3_RECURRING_ROLE_LABELS.has(key),
+    hasHumanReferenceContext,
+  })
+}
+
 function shouldAdmitHumanCandidateToken(rawLabel = '', sample = '', existingAliasMap = new Map()) {
   const normalizedLabel = normalizeCandidateSurface(rawLabel)
   const key = normalizeNameToken(normalizedLabel)
   if (!key) return false
-  if (existingAliasMap.has(key)) return true
   if (STEP3_RECURRING_ROLE_LABELS.has(key)) return true
   if (hasBlockedHumanCandidateKey(normalizedLabel)) return false
   if (STEP3_ALIAS_STOPWORDS.has(key) || STEP3_CHARACTER_NON_ENTITY_STOPWORDS.has(key)) return false
   if (looksLikeCharacterPredicate(normalizedLabel)) return false
   if (STEP3_PLACE_HINT_RE.test(normalizedLabel) || STEP3_PROP_HINT_RE.test(normalizedLabel)) return false
   if (STEP3_HUMAN_NAME_BLOCKLIST.has(normalizedLabel)) return false
-  if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?$/.test(normalizedLabel)) return true
+  if (existingAliasMap.has(key)) return true
+  if (STEP3_LATIN_NAME_SURFACE_RE.test(normalizedLabel)) {
+    return hasStrongLatinCharacterContext(normalizedLabel, [sample])
+  }
   if (!/^[가-힣]{2,4}$/u.test(normalizedLabel)) return false
   return hasHumanReferenceContext(sample)
 }
@@ -811,8 +850,12 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
     const mentionBlockIds = compactBlockIds(entry.mentionBlockIds, 8)
     const sampleMentions = capArray(entry.sampleMentions, 2)
     const sourceTypes = capArray(entry.sourceTypes, 4)
-    const passesHumanAdmission = sourceTypes.some((type) => type === 'approved_prior_match' || type === 'recurring_role_label')
-      || shouldAdmitHumanCandidateToken(entry.rawLabel, sampleMentions.join(' '), existingAliasMap)
+    const passesHumanAdmission = hasStrongCharacterCandidateEvidence({
+      ...entry,
+      mentionBlockIds,
+      sampleMentions,
+      sourceTypes,
+    }, existingAliasMap)
     if (!passesHumanAdmission) {
       rejected.push({
         label: entry.rawLabel,
@@ -827,7 +870,9 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
         sampleMentions,
         sourceTypes,
         entityType: 'reject',
-        rejectReason: 'failed_human_candidate_admission',
+        rejectReason: STEP3_LATIN_NAME_SURFACE_RE.test(entry.rawLabel)
+          ? 'weak_latin_titlecase_context'
+          : 'failed_human_candidate_admission',
         promotionReason: '',
       })
       return
@@ -1376,7 +1421,7 @@ export function buildStep3RecallSanityErrorMessage({
 } = {}) {
   const hasNonEmptyScript = typeof script === 'string' && script.trim().length > 0
   if (!hasNonEmptyScript) return ''
-  const pseudoSceneCount = buildStep3PseudoScenes(blocks).length
+  const pseudoSceneCount = countStep3ScriptSceneLikeUnits(script, blocks)
   const missingRecurringRole = (Array.isArray(localIndexCandidates) ? localIndexCandidates : [])
     .filter((entry) => hasPromotableRecurringRoleCue(entry))
     .filter((entry) => !(Array.isArray(finalCharacters) ? finalCharacters : []).some((character) => normalizeNameToken(character?.name) === normalizeNameToken(entry?.label)))
@@ -1524,7 +1569,7 @@ function buildStep3AdmissionInvariantErrorMessage({
     .map((character) => normalizeCharacterCandidateKey(character?.name || ''))
     .filter(Boolean))
   const acceptedHumanCandidates = (Array.isArray(localIndexCandidates) ? localIndexCandidates : [])
-    .filter((entry) => classifyCharacterCandidateLabel(entry?.label || entry?.name || '', new Map()).entityType === 'character')
+    .filter((entry) => hasStrongCharacterCandidateEvidence(entry, new Map()))
   const missingAnalyzed = acceptedHumanCandidates.filter((entry) => !analyzedKeys.has(normalizeCharacterCandidateKey(entry?.label || entry?.name || '')))
   const missingFinal = acceptedHumanCandidates.filter((entry) => !finalKeys.has(normalizeCharacterCandidateKey(entry?.label || entry?.name || '')))
   if (pipelineState && typeof pipelineState === 'object') {
@@ -1734,6 +1779,13 @@ function buildStep3ZeroResultErrorMessage({ script = '', pipelineState = {}, evi
   return fragments.join(' ')
 }
 
+function countStep3ScriptSceneLikeUnits(script = '', blocks = []) {
+  const explicitSceneCount = buildStep3PseudoScenes(blocks).length
+  // Explicit Scene headings are not required for recall sanity; multi-paragraph story
+  // input should not silently succeed with zero locations just because scenes were not labeled.
+  return countStep3ScriptSceneLikeUnitsFromText(script, explicitSceneCount)
+}
+
 function buildStep3NonBlockingWarningMessage(pipelineState = {}) {
   const diagnostics = summarizeStep3PassDiagnostics(pipelineState)
   const degradedRecoveryEntries = diagnostics.filter((entry) =>
@@ -1897,6 +1949,14 @@ function pickPreferredProjectedCharacter(left = {}, right = {}) {
 
 function projectFinalCharacterRecordsForPrecision(characters = [], existingCharacters = [], pipelineState = null) {
   const trustedAliasMap = buildExistingCharacterAliasMap(existingCharacters)
+  const localAcceptedEntries = Array.isArray(pipelineState?.candidateDiagnostics?.characterIndex?.accepted)
+    ? pipelineState.candidateDiagnostics.characterIndex.accepted
+    : []
+  const localAcceptedByKey = new Map(
+    localAcceptedEntries
+      .map((entry) => [normalizeCharacterCandidateKey(entry?.label || entry?.name || entry?.rawLabel || ''), entry])
+      .filter(([key]) => Boolean(key))
+  )
   const acceptedMap = new Map()
   const rejected = []
   const duplicateMerges = []
@@ -1909,6 +1969,21 @@ function projectFinalCharacterRecordsForPrecision(characters = [], existingChara
         name: rawName,
         normalizedName: normalizeCandidateSurface(rawName),
         rejectReason: classification.rejectReason || 'non_character_projection',
+      })
+      return
+    }
+    const localEntry = localAcceptedByKey.get(normalizeCharacterCandidateKey(rawName))
+    if (STEP3_LATIN_NAME_SURFACE_RE.test(normalizeCandidateSurface(rawName)) && !hasStrongCharacterCandidateEvidence({
+      ...(localEntry || {}),
+      rawLabel: rawName,
+      label: rawName,
+      sampleMentions: localEntry?.sampleMentions || [],
+      sourceTypes: localEntry?.sourceTypes || [],
+    }, trustedAliasMap)) {
+      rejected.push({
+        name: rawName,
+        normalizedName: normalizeCandidateSurface(rawName),
+        rejectReason: 'weak_latin_titlecase_context',
       })
       return
     }
@@ -4100,6 +4175,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, analysisScenes, authorityInputCharacters)
       const localIndexCandidates = localCharacterCandidateBundle.accepted
       const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, analysisScenes, authorityInputCharacters)
+      const sceneBoundedEvidencePackets = buildSceneBoundedWorldEvidencePackets({
+        blocks,
+        scenes: analysisScenes,
+        knownCharacters: authorityInputCharacters,
+        localWorldCandidates,
+      })
+      const worldEvidencePromptInputSummary = summarizeWorldEvidencePromptInput({
+        localWorldCandidates,
+        sceneBoundedEvidencePackets,
+      })
       scriptHash = simpleHash(script)
       const creativeDraftScriptHash = createCreativeDraftSourceScriptHash(script)
       const settingsHash = simpleHash({
@@ -4111,6 +4196,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         })),
         localIndexCandidates,
         localWorldCandidates,
+        worldEvidencePromptInputSummary,
       })
       pipelineState.cacheMetadata = {
         scriptHash,
@@ -4124,6 +4210,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           accepted: localCharacterCandidateBundle.accepted,
           rejected: localCharacterCandidateBundle.rejected,
           duplicateMerges: localCharacterCandidateBundle.duplicateMerges,
+        },
+        worldEvidenceInput: {
+          localWorldCandidates,
+          sceneBoundedEvidencePackets,
+          pass1bPromptInputSummary: worldEvidencePromptInputSummary,
         },
       }
       let characterIndexOutput
@@ -4169,7 +4260,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             settingsHash,
             extraHash: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
           }),
-          prompt: buildStep3WorldEvidencePrompt(localWorldCandidates, data.customStyleDescription || ''),
+          prompt: buildStep3WorldEvidencePrompt(localWorldCandidates, data.customStyleDescription || '', {
+            sceneBoundedEvidencePackets,
+          }),
           apiKey,
           schema: STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
           maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
@@ -4181,6 +4274,29 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           buildWorldEvidenceFromExistingState(data),
           buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
         )
+      }
+      pipelineState.candidateDiagnostics = {
+        ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+        worldEvidenceInput: {
+          ...(pipelineState.candidateDiagnostics?.worldEvidenceInput || {}),
+          compactedWorldEvidenceOutput: {
+            placeCount: Array.isArray(worldEvidenceOutput?.places) ? worldEvidenceOutput.places.length : 0,
+            propCount: Array.isArray(worldEvidenceOutput?.props) ? worldEvidenceOutput.props.length : 0,
+            places: Array.isArray(worldEvidenceOutput?.places)
+              ? worldEvidenceOutput.places.map((place) => ({
+                name: place?.name || '',
+                sceneIds: Array.isArray(place?.sceneIds) ? place.sceneIds : [],
+              }))
+              : [],
+            props: Array.isArray(worldEvidenceOutput?.props)
+              ? worldEvidenceOutput.props.map((prop) => ({
+                prop_id: prop?.prop_id || '',
+                name: prop?.name || '',
+                sceneIds: Array.isArray(prop?.sceneIds) ? prop.sceneIds : [],
+              }))
+              : [],
+          },
+        },
       }
       const existingAliasMap = buildExistingCharacterAliasMap(authorityInputCharacters)
       const localIndexByName = new Map(
@@ -5051,6 +5167,18 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         finalLocations: locs,
         pipelineState,
       })
+      pipelineState.candidateDiagnostics = {
+        ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+        worldEvidenceInput: {
+          ...(pipelineState.candidateDiagnostics?.worldEvidenceInput || {}),
+          recallSanity: {
+            inferredSceneCount: countStep3ScriptSceneLikeUnits(script, blocks),
+            finalLocationCount: Array.isArray(locs) ? locs.length : 0,
+            finalPropCount: Array.isArray(props) ? props.length : 0,
+            errorMessage: recallSanityError || '',
+          },
+        },
+      }
       if (recallSanityError) {
         throw new Error(recallSanityError)
       }

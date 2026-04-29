@@ -1106,7 +1106,7 @@ Numbered script blocks:
 ${numberedBlocks}`
 }
 
-export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescription = '') {
+export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescription = '', options = {}) {
   const placeLines = (Array.isArray(candidates?.places) ? candidates.places : [])
     .map((place, index) => [
       `[place candidate ${index + 1}]`,
@@ -1124,6 +1124,27 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
       `description=${prop?.description_en || ''}`,
       `sceneIds=${Array.isArray(prop?.sceneIds) ? prop.sceneIds.join(', ') : '(none)'}`,
     ].join(' ; '))
+    .join('\n')
+  const scenePacketLines = (Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : [])
+    .map((packet, index) => {
+      const placeHintNames = (Array.isArray(packet?.localHints?.places) ? packet.localHints.places : [])
+        .map((place) => place?.name)
+        .filter(Boolean)
+        .join(', ') || '(none)'
+      const propHintNames = (Array.isArray(packet?.localHints?.props) ? packet.localHints.props : [])
+        .map((prop) => prop?.name || prop?.prop_id)
+        .filter(Boolean)
+        .join(', ') || '(none)'
+      return [
+        `[scene packet ${index + 1}]`,
+        `sceneId=${packet?.sceneId || ''}`,
+        `blockIds=${Array.isArray(packet?.blockIds) ? packet.blockIds.join(', ') : '(none)'}`,
+        `knownCharacters=${Array.isArray(packet?.knownCharacterNames) ? packet.knownCharacterNames.join(', ') : '(none)'}`,
+        `localPlaceHints=${placeHintNames}`,
+        `localPropHints=${propHintNames}`,
+        `text=${packet?.text || ''}`,
+      ].join(' ; ')
+    })
     .join('\n')
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
@@ -1144,6 +1165,9 @@ Rules:
 - Extract only places and props that are useful downstream.
 - Each place/prop record must stay minimal.
 - Treat scene-local location phrases as valid place candidates even when they are not proper nouns.
+- Scene-bounded evidence packets are capped excerpts, not permission to extract every atmospheric noun.
+- Use scene packets to recover missed scene anchors and handled props when local hints are incomplete.
+- Do not promote holder slots, relation text, or background atmosphere into places/props.
 - Preserve compact places for recurring scene settings such as a quiet room, alley, dock, waterside, boat deck, riverside path, or similar local location phrases when present in the candidate list.
 - sceneIds should identify where the place/prop matters.
 - referencedCharacterIds should be filled only when continuity depends on that link.
@@ -1155,7 +1179,10 @@ Compact local place candidates:
 ${placeLines || '(none)'}
 
 Compact local prop candidates:
-${propLines || '(none)'}`
+${propLines || '(none)'}
+
+Scene-bounded compact evidence packets:
+${scenePacketLines || '(none)'}`
 }
 
 export function buildCharacterSheetSynthesisPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
