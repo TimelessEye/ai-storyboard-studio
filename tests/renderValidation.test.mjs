@@ -6076,6 +6076,18 @@ test('step3 world evidence input builder creates capped scene-bounded packets', 
   assert.deepEqual(packets[1].knownCharacterNames, ['Sera'])
 })
 
+test('step3 world evidence input uses boundary-aware Latin matching for supplied character hints', () => {
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks: ['Scene 1', 'Alice walks past while Ivo stands near the railing.'],
+    scenes: [{ id: 'scene_1', start_block_index: 0, end_block_index: 1 }],
+    knownCharacters: [{ name: 'Ivo' }, { name: 'Al' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+
+  assert.deepEqual(packets[0].knownCharacterNames, ['Ivo'])
+  assert.equal(packets[0].knownCharacterNames.includes('Al'), false)
+})
+
 test('step3 world evidence input builder caps text, scene count, block count, and local hints', () => {
   const blocks = [
     'Scene 1',
@@ -6129,6 +6141,7 @@ test('step3 pass 1B prompt includes scene packets even when local world candidat
   assert.equal(summary.localPlaceCandidateCount, 0)
   assert.equal(summary.localPropCandidateCount, 0)
   assert.equal(summary.scenePacketCount, 1)
+  assert.deepEqual(summary.scenePackets[0].blockIds, [0, 1])
   assert.match(prompt, /Scene-bounded compact evidence packets:/i)
   assert.match(prompt, /ferry railing/i)
   assert.match(prompt, /knownCharacters=Ivo/i)
@@ -9064,6 +9077,16 @@ test('step3 analysis source wires creative styling generation lane as non-blocki
   assert.match(source, /designBrief:\s*creativeContext\?\.designBrief\s*\|\|\s*\{\}/)
   assert.match(source, /castContrastBrief:\s*creativeContext\?\.castContrastBrief\s*\|\|\s*\{\}/)
   assert.match(source, /castContrastAvoidOverlapsWith:\s*creativeContext\?\.castContrastBrief\?\.avoidOverlapsWith\s*\|\|\s*\[\]/)
+})
+
+test('step3 analysis source excludes rejected weak character candidates from world packets and creative lane targets', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.match(source, /const worldEvidenceKnownCharacters = localIndexCandidates\.map/)
+  assert.match(source, /knownCharacters:\s*worldEvidenceKnownCharacters/)
+  assert.match(source, /prunePassStateToItemKeys\(pipelineState,\s*CREATIVE_STYLING_LANE_PASS_ID,\s*creativeLaneTargetKeys\)/)
+  assert.match(source, /const creativeLaneCharacters = \(stabilized\.characters \|\| \[\]\)[\s\S]*creativeLaneTargetKeys\.has/)
+  assert.match(source, /const castProfilesForCreativeStyling = creativeLaneCharacters\.map/)
 })
 
 test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {

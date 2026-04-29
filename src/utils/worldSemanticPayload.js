@@ -11,7 +11,7 @@ function normalizeKey(value = '') {
 }
 
 function capArray(values = [], max = 8) {
-  return Array.from(new Set(asArray(values).filter(Boolean))).slice(0, max)
+  return Array.from(new Set(asArray(values).filter((value) => value !== undefined && value !== null && value !== ''))).slice(0, max)
 }
 
 function entityText(entity = {}) {
@@ -31,6 +31,18 @@ function inferKeyPropSemanticKey(prop = {}) {
   if (/\b(photo|photograph|picture|portrait|image)\b|\uC0AC\uC9C4/.test(combined)) return 'photo'
   if (/\b(letter|envelope|note|document)\b|\uD3B8\uC9C0|\uBD09\uD22C/.test(combined)) return 'letter'
   return ''
+}
+
+function hasSpecificKeyPropIdentity(prop = {}, key = '') {
+  const propId = text(prop?.prop_id)
+  const name = text(prop?.name)
+  if (key === 'letter') {
+    return Boolean(
+      (propId && !/^prop_letter$|^letter$|^document$|^note$|^envelope$/i.test(propId))
+      || (name && !/^(letter|document|note|envelope)$/i.test(name))
+    )
+  }
+  return false
 }
 
 function hasChildhoodPhotoPayload(value = '') {
@@ -136,17 +148,26 @@ function consolidateKeyPropSemanticPayload(props = [], context = {}) {
   const consolidated = []
   groups.forEach((items, key) => {
     const seed = items.slice().sort((left, right) => entityText(right).length - entityText(left).length)[0] || {}
+    const preserveSpecificIdentity = hasSpecificKeyPropIdentity(seed, key)
     const mergedText = items.map(entityText).join(' ')
     const payload = enforceSemanticPayloadCopyConstraints(
       semanticPropPayloadForKey(key, { ...seed, description_en: mergedText }, context)
     )
+    const genericPropId = key === 'photo' ? 'prop_photo' : 'prop_letter'
+    const genericName = key === 'photo' ? 'Photo' : 'Letter'
     consolidated.push({
       ...seed,
-      prop_id: key === 'photo' ? 'prop_photo' : 'prop_letter',
-      name: key === 'photo' ? 'Photo' : 'Letter',
-      description_en: payload?.description || seed.description_en || '',
-      visual_content: payload?.visualContent || payload?.semanticNote || seed.visual_content || '',
-      semantic_note_en: payload?.semanticNote || payload?.visualContent || seed.semantic_note_en || '',
+      prop_id: preserveSpecificIdentity ? (seed.prop_id || genericPropId) : genericPropId,
+      name: preserveSpecificIdentity ? (seed.name || genericName) : genericName,
+      description_en: preserveSpecificIdentity
+        ? (seed.description_en || payload?.description || '')
+        : (payload?.description || seed.description_en || ''),
+      visual_content: preserveSpecificIdentity
+        ? (seed.visual_content || payload?.visualContent || payload?.semanticNote || '')
+        : (payload?.visualContent || payload?.semanticNote || seed.visual_content || ''),
+      semantic_note_en: preserveSpecificIdentity
+        ? (seed.semantic_note_en || payload?.semanticNote || payload?.visualContent || '')
+        : (payload?.semanticNote || payload?.visualContent || seed.semantic_note_en || ''),
       aliases: capArray([
         ...asArray(seed.aliases),
         ...items.map((item) => item.name).filter(Boolean),

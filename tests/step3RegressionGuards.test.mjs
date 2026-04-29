@@ -906,6 +906,47 @@ function findCharacter(result, name) {
   assert.match(boatDeck.description_en, /small boat|waterside scene/i)
 }
 
+{
+  const semanticWorld = buildSemanticWorldPayload({
+    props: [{
+      prop_id: 'sealed_red_envelope_1',
+      name: 'Sealed Red Envelope',
+      description_en: 'A sealed red envelope handled across the ferry scenes.',
+      visual_content: 'Red envelope, sealed, black wax mark.',
+      semantic_note_en: 'Envelope transferred from Ivo to Sera.',
+      sceneIds: ['scene_1'],
+      evidenceBlockIds: [0],
+    }],
+    blocks: ['Ivo holds the sealed red envelope while the ferry horn sounds.'],
+    characters: [{ name: 'Ivo' }, { name: 'Sera' }],
+  })
+
+  const envelope = semanticWorld.props.find((prop) => prop.prop_id === 'sealed_red_envelope_1')
+  assert.ok(envelope)
+  assert.equal(envelope.name, 'Sealed Red Envelope')
+  assert.match(envelope.visual_content, /black wax mark/i)
+  assert.deepEqual(envelope.evidenceBlockIds, [0])
+  assert.equal(semanticWorld.props.some((prop) => prop.prop_id === 'prop_letter' && prop.name === 'Letter'), false)
+}
+
+{
+  const semanticWorld = buildSemanticWorldPayload({
+    props: [{
+      prop_id: 'prop_letter',
+      name: 'Letter',
+      description_en: 'A letter that appears in the scene.',
+      sceneIds: ['scene_1'],
+      evidenceBlockIds: [0],
+    }],
+    blocks: ['Ivo holds a letter.'],
+    characters: [{ name: 'Ivo' }],
+  })
+
+  const letter = semanticWorld.props.find((prop) => prop.prop_id === 'prop_letter')
+  assert.ok(letter)
+  assert.equal(letter.name, 'Letter')
+  assert.deepEqual(letter.evidenceBlockIds, [0])
+}
 
 {
   const suggestion = buildNormalizedVariantSuggestion({

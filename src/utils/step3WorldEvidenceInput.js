@@ -21,7 +21,7 @@ function normalizeToken(value = '') {
 }
 
 function compactArray(values = [], limit = 8) {
-  return [...new Set((Array.isArray(values) ? values : []).filter(Boolean))].slice(0, limit)
+  return [...new Set((Array.isArray(values) ? values : []).filter((value) => value !== undefined && value !== null && value !== ''))].slice(0, limit)
 }
 
 function getSceneBlockIds(scene = {}, blocks = [], maxBlocksPerScene = 8) {
@@ -50,7 +50,13 @@ function collectKnownCharacterNamesForScene(sceneText = '', knownCharacters = []
     ], 8)
     const matched = aliases.some((alias) => {
       const normalized = normalizeToken(alias)
-      return normalized && text.includes(normalized)
+      if (!normalized) return false
+      if (/^[a-z0-9\s]+$/i.test(normalized)) {
+        const haystack = ` ${text.replace(/[^a-z0-9]+/gi, ' ')} `
+        const needle = ` ${normalized.replace(/[^a-z0-9]+/gi, ' ')} `
+        return haystack.includes(needle)
+      }
+      return text.includes(normalized)
     })
     if (matched) names.push(name)
   })

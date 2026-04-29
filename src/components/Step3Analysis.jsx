@@ -300,6 +300,18 @@ function recordPassFailure(state, passId, itemKey, cacheKey, diagnostic = {}) {
   }
 }
 
+function prunePassStateToItemKeys(state, passId, allowedKeys = new Set()) {
+  if (!state || typeof state !== 'object' || !passId) return
+  const allowed = allowedKeys instanceof Set ? allowedKeys : new Set()
+  ;['passOutputs', 'passDiagnostics'].forEach((bucketName) => {
+    const bucket = state?.[bucketName]?.[passId]
+    if (!bucket || typeof bucket !== 'object') return
+    Object.keys(bucket).forEach((itemKey) => {
+      if (!allowed.has(itemKey)) delete bucket[itemKey]
+    })
+  })
+}
+
 function capArray(values = [], max = 8) {
   return Array.from(new Set((Array.isArray(values) ? values : []).filter((value) => value !== undefined && value !== null && value !== ''))).slice(0, max)
 }
@@ -4175,10 +4187,17 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const localCharacterCandidateBundle = buildLocalCharacterIndexCandidateBundle(blocks, analysisScenes, authorityInputCharacters)
       const localIndexCandidates = localCharacterCandidateBundle.accepted
       const localWorldCandidates = buildLocalWorldEvidenceCandidates(blocks, analysisScenes, authorityInputCharacters)
+      const worldEvidenceKnownCharacters = localIndexCandidates.map((entry) => ({
+        name: entry?.name || entry?.label || '',
+        aliases: [
+          ...(Array.isArray(entry?.aliasCandidates) ? entry.aliasCandidates : []),
+          ...(Array.isArray(entry?.roleAliases) ? entry.roleAliases : []),
+        ],
+      })).filter((entry) => entry.name)
       const sceneBoundedEvidencePackets = buildSceneBoundedWorldEvidencePackets({
         blocks,
         scenes: analysisScenes,
-        knownCharacters: authorityInputCharacters,
+        knownCharacters: worldEvidenceKnownCharacters,
         localWorldCandidates,
       })
       const worldEvidencePromptInputSummary = summarizeWorldEvidencePromptInput({
@@ -4902,11 +4921,19 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         (Array.isArray(data.characters) ? data.characters : [])
           .map((character) => [normalizeNameToken(character?.name), character])
       )
-      const castProfilesForCreativeStyling = (stabilized.characters || []).map((entry) => ({
+      const creativeLaneTargetKeys = new Set(
+        analysisCharacterIndexEntries
+          .map((entry) => normalizeNameToken(entry?.name || entry?.label || ''))
+          .filter(Boolean)
+      )
+      prunePassStateToItemKeys(pipelineState, CREATIVE_STYLING_LANE_PASS_ID, creativeLaneTargetKeys)
+      const creativeLaneCharacters = (stabilized.characters || [])
+        .filter((character) => creativeLaneTargetKeys.has(normalizeNameToken(character?.name)))
+      const castProfilesForCreativeStyling = creativeLaneCharacters.map((entry) => ({
         name: entry?.name || '',
         stylingSignature: entry?.base_styling_core_en || entry?.styling_description_en || '',
       }))
-      await Promise.all((stabilized.characters || []).map(async (stabilizedCharacter, index) => {
+      await Promise.all(creativeLaneCharacters.map(async (stabilizedCharacter, index) => {
         const characterName = stabilizedCharacter?.name || ''
         const characterKey = normalizeNameToken(characterName)
         if (!characterKey) return
