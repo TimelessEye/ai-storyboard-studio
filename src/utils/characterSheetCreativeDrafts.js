@@ -96,6 +96,51 @@ function uniq(values = []) {
   return Array.from(new Set(asArray(values).filter(Boolean)))
 }
 
+function escapeRegExp(value = '') {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function cleanArticlePrefix(value = '') {
+  return normalizeText(value).replace(/^(?:a|an|the)\s+/i, '').trim()
+}
+
+function removableLayerBoundaryPhrases(character = {}, step3Context = {}) {
+  const rawPhrases = [
+    ...asArray(character?.removable_layers).map((layer) => layer?.description_en || layer?.description || layer?.layer_id || ''),
+    ...asArray(step3Context?.characterEvidence?.removableLayerCandidates).map((candidate) => (
+      candidate?.description_en || candidate?.description || candidate?.layer_id || ''
+    )),
+  ]
+  return uniq(rawPhrases.flatMap((entry) => {
+    const raw = cleanArticlePrefix(entry).replace(/[_-]+/g, ' ')
+    const words = normalizeText(raw).split(/\s+/).filter(Boolean)
+    const suffixes = words.length > 2
+      ? words.slice(1, -1).map((_, index) => words.slice(index + 1).join(' ')).filter((value) => value.split(/\s+/).length >= 2)
+      : []
+    return [raw, ...suffixes].map((value) => cleanArticlePrefix(value)).filter(Boolean)
+  })).sort((left, right) => right.length - left.length)
+}
+
+function stripRemovableLayerFromBaseHint(value = '', removablePhrases = []) {
+  let text = normalizeText(value)
+  if (!text) return ''
+  let changed = false
+  asArray(removablePhrases).forEach((phrase) => {
+    const escapedPhrase = escapeRegExp(phrase)
+    const before = text
+    text = text
+      .replace(new RegExp(`\\s*(?:,?\\s*(?:and|with|plus|over)\\s+)?(?:a\\s+|an\\s+|the\\s+)?${escapedPhrase}\\b`, 'gi'), '')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+    if (text !== before) changed = true
+  })
+  if (!changed) return normalizeText(value)
+  return normalizeText(text
+    .replace(/\bPrimary removable layers?:\s*(?=$|[.;])/gi, '')
+    .replace(/\s*,\s*(?=[.!?]|$)/g, '')
+    .replace(/^[,.;:\s]+|[,.;:\s]+$/g, ''))
+}
+
 function joinWarningText(values = []) {
   return uniq(
     asArray(values)
@@ -311,6 +356,7 @@ function detectStylingKnownSlotFlags(text = '') {
 }
 
 function collectLockedKnownStylingFacts(character = {}, step3Context = {}) {
+  const removablePhrases = removableLayerBoundaryPhrases(character, step3Context)
   const values = []
   const projection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
     ? character.characterSheetVariantProjection
@@ -321,27 +367,28 @@ function collectLockedKnownStylingFacts(character = {}, step3Context = {}) {
     values.push(normalizeText(projection?.selectedValue || ''))
   }
   values.push(
-    normalizeText(step3Context?.characterEvidence?.stable_hair_hint_en || ''),
-    normalizeText(step3Context?.characterEvidence?.stable_silhouette_hint_en || ''),
-    normalizeText(step3Context?.characterEvidence?.stable_palette_hint_en || ''),
-    normalizeText(step3Context?.characterEvidence?.stable_footwear_hint_en || '')
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_hair_hint_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_silhouette_hint_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_palette_hint_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_footwear_hint_en || '', removablePhrases)
   )
   return uniq(values.filter(Boolean))
 }
 
 function collectNonAuthorityStylingHints(character = {}, step3Context = {}) {
+  const removablePhrases = removableLayerBoundaryPhrases(character, step3Context)
   const priorDraftHints = capCreativeContextTexts([
-    normalizeText(character?.base_styling_core_en || ''),
-    normalizeText(character?.styling_description_en || ''),
-    normalizeText(character?.sheet_base_styling_en || ''),
-    normalizeText(character?.sheet_styling_summary_en || ''),
+    stripRemovableLayerFromBaseHint(character?.base_styling_core_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(character?.styling_description_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(character?.sheet_base_styling_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(character?.sheet_styling_summary_en || '', removablePhrases),
   ], 4, 120)
 
   const draftHints = capCreativeContextTexts([
-    normalizeText(step3Context?.characterEvidence?.stable_hair_hint_en || ''),
-    normalizeText(step3Context?.characterEvidence?.stable_silhouette_hint_en || ''),
-    normalizeText(step3Context?.characterEvidence?.stable_palette_hint_en || ''),
-    normalizeText(step3Context?.characterEvidence?.stable_footwear_hint_en || ''),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_hair_hint_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_silhouette_hint_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_palette_hint_en || '', removablePhrases),
+    stripRemovableLayerFromBaseHint(step3Context?.characterEvidence?.stable_footwear_hint_en || '', removablePhrases),
   ], 4, 120)
 
   const contextHints = []

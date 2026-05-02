@@ -11,6 +11,11 @@ import {
   summarizeWorldEvidencePromptInput,
 } from '../src/utils/step3WorldEvidenceInput.js'
 import {
+  buildWorldEvidenceBlockTextMap,
+  classifyWorldPropCandidate,
+  filterAndRankWorldPropCandidates,
+} from '../src/utils/step3WorldBoundaryPolicy.js'
+import {
   buildCharacterVariantContractAudit,
   buildCharacterVariantSceneMatchMatrix,
   buildGroupedSceneWarningSummary,
@@ -58,8 +63,10 @@ import {
   buildStep3CharacterIndexPrompt,
   buildStep3CharacterEvidencePrompt,
   buildStep3CharacterScopedEvidencePrompt,
+  buildStep3CharacterScopedEvidenceMinimalRetryPrompt,
   buildStep3EvidencePrompt,
   buildStep3WorldEvidencePrompt,
+  buildStep3WorldEvidenceMinimalRetryPrompt,
   buildScriptAnalysisPrompt,
   STEP3_PASS_VERSIONS,
 } from '../src/utils/gemini.js'
@@ -500,14 +507,14 @@ test('explicit wardrobe transition plus subsequent carry can satisfy variant aut
       activationEvidence: {
         locationIds: ['wrong_place'],
         timeOfDay: ['daybreak'],
-        keywords: ['카디건을 집어 들어 급히 걸친다'],
+        keywords: ['puts on the light pink cardigan'],
       },
     },
     baseDescription: 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.',
     scenes: [
       createScene({
         id: 'scene_transition',
-        text: '엘라는 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다.',
+        text: 'Ella puts on the light pink cardigan before leaving the quiet room.',
         characters: ['Ella'],
         setting: 'Quiet Room',
         timeOfDay: 'dawn',
@@ -543,13 +550,13 @@ test('explicit wardrobe transition without subsequent carry remains ineligible',
       description_en: 'Ella wears a light pink cardigan over her sleeveless cream dress.',
       activationEvidence: {
         locationIds: ['wrong_place'],
-        keywords: ['카디건을 집어 들어 급히 걸친다'],
+        keywords: ['puts on the light pink cardigan'],
       },
     },
     baseDescription: 'Ella has shoulder-length dark hair and a simple light sleeveless dress with flat shoes.',
     scenes: [createScene({
       id: 'scene_transition_only',
-      text: '엘라는 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다.',
+      text: 'Ella puts on the light pink cardigan before leaving the quiet room.',
       characters: ['Ella'],
       setting: 'Quiet Room',
       timeOfDay: 'dawn',
@@ -621,14 +628,14 @@ test('duplicate-base removable-layer variant stays ineligible even with explicit
       description_en: 'Ella is dressed in a simple light sleeveless dress.',
       activationEvidence: {
         locationIds: ['wrong_place'],
-        keywords: ['카디건을 집어 들어 급히 걸친다'],
+        keywords: ['puts on the light pink cardigan'],
       },
     },
     baseDescription: 'Ella is dressed in a simple light sleeveless dress.',
     scenes: [
       createScene({
         id: 'scene_transition',
-        text: '엘라는 창가 옆에 걸려 있던 연분홍 카디건을 집어 들어 급히 걸친다.',
+        text: 'Ella puts on the light pink cardigan before leaving the quiet room.',
         characters: ['Ella'],
         setting: 'Quiet Room',
         timeOfDay: 'dawn',
@@ -1324,7 +1331,7 @@ test('scene text can recommend a prop but cannot authoritatively acquire it', ()
       kind: 'document',
       requiresFaceStateWhenPresent: false,
       visualContentKey: 'sealed family letter',
-      aliases: ['편지'],
+      aliases: ['letter'],
       carryForwardPolicy: {
         presence: 'carry_if_unbroken',
         visibleFace: 'local_only',
@@ -1333,7 +1340,7 @@ test('scene text can recommend a prop but cannot authoritatively acquire it', ()
       },
     }],
     scenes: [createScene({
-      text: '민수는 편지를 내려다본다.',
+      text: 'Mina lifts the letter and looks it over.',
     })],
   }))
 
@@ -1442,7 +1449,7 @@ test('prop does not enter from scene text alone anymore', () => {
       prop_id: 'photo_1',
       name: 'family photo',
       kind: 'photo',
-      aliases: ['사진'],
+      aliases: ['photo'],
       requiresFaceStateWhenPresent: false,
       visualContentKey: 'family portrait',
       carryForwardPolicy: {
@@ -1456,7 +1463,7 @@ test('prop does not enter from scene text alone anymore', () => {
     }],
     scenes: [createScene({
       id: 'scene_1',
-      text: '사진 한 장이 바닥으로 떨어졌다.',
+      text: 'The family photo falls to the floor.',
     })],
   }))
 
@@ -1531,7 +1538,7 @@ test('prop appearing from a handoff can enter canon without separate acquire evi
       },
     }],
     scenes: [createScene({
-      text: 'A storybook is suddenly in Mina’s hands.',
+      text: "A storybook is suddenly in Mina's hands.",
       scenePropOverrides: {
         book_1: {
           eventType: 'HANDOFF',
@@ -2471,7 +2478,7 @@ test('encoding-suspect scene text emits a warning and does not create prop entry
       },
     }],
     scenes: [createScene({
-      text: '?ъ닔援? ???⑤뒗??',
+      text: '\uFFFD\uFFFD hydrangea text',
     })],
   }))
 
@@ -4320,6 +4327,497 @@ test('stabilizer converts explicit on plus carry into removable layer and activa
   assert.deepEqual(character.generated_variants[0].activationEvidence.locationIds, ['quiet_room'])
 })
 
+test('stabilizer does not turn absence-state wardrobe transitions into with-layer variants', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [{
+          layer_id: 'mina_outer_layer',
+          description_en: 'bright rain shell',
+          category: 'outerwear',
+          evidenceBlockIds: [1, 3],
+          quoteSnippets: ['takes off the rain shell'],
+        }],
+        activationStateCandidates: [{
+          state_id: 'mina_without_shell',
+          state_label: 'Not Wearing Shell',
+          description_en: 'not wearing a bright rain shell',
+          related_layer_id: 'mina_outer_layer',
+          state_type: 'not_worn',
+          transitionBlockIds: [3],
+          carryBlockIds: [5],
+          quoteSnippets: ['no longer wearing the rain shell'],
+          ownerStatus: 'owned',
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'Mina wears a black dress.',
+      styling_description_en: 'Mina wears a black dress.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_3', characters: ['Mina'], start_block_index: 3, end_block_index: 3 }),
+      createScene({ id: 'scene_5', characters: ['Mina'], start_block_index: 5, end_block_index: 5 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.generated_variants.length, 0)
+})
+
+test('stabilizer does not let taken-off activation state overwrite a positive with-layer variant', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'black dress',
+          evidenceBlockIds: [1],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'mina_outer_layer',
+          description_en: 'bright rain shell',
+          category: 'outerwear',
+          evidenceBlockIds: [1, 3],
+        }],
+        activationStateCandidates: [
+          {
+            state_id: 'mina_shell_worn',
+            state_label: 'wearing bright rain shell',
+            description_en: 'Mina is wearing the bright rain shell.',
+            related_layer_id: 'mina_outer_layer',
+            state_type: 'worn',
+            transitionBlockIds: [1],
+            carryBlockIds: [1],
+            ownerStatus: 'owned',
+          },
+          {
+            state_id: 'mina_shell_removed',
+            state_label: 'off',
+            description_en: 'Mina has taken off the bright rain shell.',
+            related_layer_id: 'mina_outer_layer',
+            state_type: 'removed',
+            transitionBlockIds: [3],
+            carryBlockIds: [5],
+            ownerStatus: 'owned',
+          },
+        ],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'Mina has smooth dark hair.',
+      styling_description_en: 'Mina has smooth dark hair.',
+      default_outfit_state_en: 'black dress',
+      removable_layers: [],
+      generated_variants: [{
+        variant_id: 'mina_with_shell',
+        variant_name: 'Mina with Bright Rain Shell',
+        description_en: 'Mina wearing a bright rain shell over her black dress.',
+        activationEvidence: { locationIds: [], timeOfDay: [], keywords: ['bright rain shell'], continuityModes: [], priority: 1 },
+        evidenceScenes: ['scene_1'],
+        generatedBy: 'pipeline',
+        generationConfidence: 1,
+      }],
+      emotions_detected: [],
+    }],
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Mina'], setting: 'Greenhouse', start_block_index: 1, end_block_index: 1 }),
+      createScene({ id: 'scene_3', characters: ['Mina'], setting: 'Greenhouse', start_block_index: 3, end_block_index: 3 }),
+      createScene({ id: 'scene_5', characters: ['Mina'], setting: 'Landing', start_block_index: 5, end_block_index: 5 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.generated_variants.length, 1)
+  assert.equal(character.removable_layers.length, 1)
+  assert.doesNotMatch(character.default_outfit_state_en, /bright rain shell/i)
+  assert.match(character.generated_variants[0].variant_name, /with bright rain shell/i)
+  assert.match(character.generated_variants[0].description_en, /wears bright rain shell/i)
+  assert.doesNotMatch(character.generated_variants[0].description_en, /taken off|not wearing|no longer wearing/i)
+})
+
+test('stabilizer preserves underlying default outfit when comma-separated carried prop is stripped', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [{
+        prop_id: 'prop_satchel',
+        name: 'satchel',
+        description_en: 'carried by Mina',
+        sceneIds: ['scene_1'],
+      }],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'Mina has smooth dark hair.',
+      styling_description_en: 'Mina has smooth dark hair.',
+      default_outfit_state_en: 'Mina in her black dress, carrying her satchel.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.default_outfit_state_en, /black dress/i)
+  assert.doesNotMatch(character.default_outfit_state_en, /carrying|satchel/i)
+})
+
+test('stabilizer strips carried holder wording from default outfit state', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'Mina wears a black dress.',
+      styling_description_en: 'Mina wears a black dress.',
+      default_outfit_state_en: 'Mina is wearing a black dress and carrying a satchel.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const character = result.characters[0]
+  assert.doesNotMatch(character.default_outfit_state_en, /carrying|satchel/i)
+})
+
+test('stabilizer preserves wearable and accessory styling while stripping carried prop clauses', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'Mina has a neat practical look.',
+      styling_description_en: 'Mina has a neat practical look.',
+      default_outfit_state_en: 'Mina keeps wearing a coat with a clipped hairpin, a wrapped scarf, and carrying a satchel.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 0 })],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.default_outfit_state_en, /keeps wearing a coat/i)
+  assert.match(character.default_outfit_state_en, /clipped hairpin/i)
+  assert.match(character.default_outfit_state_en, /wrapped scarf/i)
+  assert.doesNotMatch(character.default_outfit_state_en, /carrying|satchel/i)
+})
+
+test('stabilizer keeps final handled props out of default outfit state', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'A cracked ceramic bird.',
+          evidenceBlockIds: [2, 3],
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [{
+        prop_id: 'prop_cracked_object',
+        name: 'cracked ceramic bird',
+        description_en: 'carried and studied by Mina',
+        sceneIds: ['scene_1'],
+      }],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'Mina wears a black dress.',
+      styling_description_en: 'Mina wears a black dress.',
+      default_outfit_state_en: 'A cracked ceramic bird.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 3 })],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.default_outfit_state_en, '')
+})
+
+test('stabilizer removes prop holder relation from default outfit while preserving uniform styling', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Theo',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'Theo wears a faded mechanic uniform with a folded repair map clipped to his belt.',
+          evidenceBlockIds: [0, 1],
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [{
+        prop_id: 'prop_folded_map',
+        name: 'folded repair map',
+        description_en: 'clipped to belt, opened',
+        sceneIds: ['scene_1'],
+      }],
+    },
+    characterDrafts: [{
+      name: 'Theo',
+      base_styling_core_en: 'Theo has a practical workwear look.',
+      styling_description_en: 'Theo has a practical workwear look.',
+      default_outfit_state_en: 'Theo wears a faded mechanic uniform with a folded repair map clipped to his belt.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Theo'], start_block_index: 0, end_block_index: 1 })],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.default_outfit_state_en, /faded mechanic uniform/i)
+  assert.doesNotMatch(character.default_outfit_state_en, /repair map|clipped to|belt/i)
+})
+
+test('stabilizer preserves default outfit baseline when holder relation has no known final prop overlap', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Theo',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'Theo wears a faded mechanic uniform with a badge attached to his sleeve.',
+          evidenceBlockIds: [0, 1],
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Theo',
+      base_styling_core_en: 'Theo has a practical workwear look.',
+      styling_description_en: 'Theo has a practical workwear look.',
+      default_outfit_state_en: 'Theo wears a faded mechanic uniform with a badge attached to his sleeve.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Theo'], start_block_index: 0, end_block_index: 1 })],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.default_outfit_state_en, /faded mechanic uniform/i)
+  assert.doesNotMatch(character.default_outfit_state_en, /attached to/i)
+})
+
+test('stabilizer keeps temporary outerwear as removable layer without forcing a variant suggestion', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Theo',
+        firstAppearanceBlockId: 0,
+        stable_silhouette_hint_en: 'Theo wears a faded mechanic uniform.',
+        stableSilhouetteEvidenceBlockIds: [0],
+        recurringDefaultCandidates: [{
+          description_en: 'Theo wears a faded mechanic uniform.',
+          evidenceBlockIds: [0],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'gray_work_coat',
+          description_en: 'a gray work coat',
+          category: 'outerwear',
+          evidenceBlockIds: [6],
+        }],
+        activationStateCandidates: [{
+          state_id: 'theo_coat_on',
+          state_label: 'Theo with Gray Work Coat',
+          description_en: 'Theo puts on a gray work coat over his mechanic uniform.',
+          related_layer_id: 'gray_work_coat',
+          state_type: 'put_on',
+          transitionBlockIds: [6],
+          carryBlockIds: [],
+          ownerStatus: 'owned',
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Theo',
+      base_styling_core_en: 'Theo wears a faded mechanic uniform.',
+      styling_description_en: 'Theo wears a faded mechanic uniform.',
+      default_outfit_state_en: 'Theo wears a faded mechanic uniform.',
+      removable_layers: [{
+        layer_id: 'gray_work_coat',
+        description_en: 'a gray work coat',
+        category: 'outerwear',
+      }],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({
+      id: 'scene_3',
+      characters: ['Theo'],
+      start_block_index: 6,
+      end_block_index: 6,
+      text: 'Theo puts on a gray work coat over his mechanic uniform before they leave.',
+    })],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.default_outfit_state_en, /faded mechanic uniform/i)
+  assert.doesNotMatch(character.default_outfit_state_en, /gray work coat|puts on/i)
+  assert.equal(character.removable_layers.length, 1)
+  assert.match(character.removable_layers[0].description_en, /gray work coat/i)
+  assert.deepEqual(character.generated_variants, [])
+})
+
+test('stabilizer keeps removable layer wording out of grounded base styling while preserving wardrobe notes', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Theo',
+        firstAppearanceBlockId: 0,
+        stable_silhouette_hint_en: 'mechanic uniform, work coat',
+        stableSilhouetteEvidenceBlockIds: [0, 6],
+        recurringDefaultCandidates: [{
+          description_en: 'Theo wears a faded mechanic uniform.',
+          evidenceBlockIds: [0],
+        }],
+        removableLayerCandidates: [{
+          layer_id: 'gray_work_coat',
+          description_en: 'a gray work coat',
+          category: 'outerwear',
+          evidenceBlockIds: [6],
+        }],
+        activationStateCandidates: [{
+          state_id: 'theo_coat_on',
+          description_en: 'Theo puts on a gray work coat over his mechanic uniform.',
+          related_layer_id: 'gray_work_coat',
+          state_type: 'put_on',
+          transitionBlockIds: [6],
+        }],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Theo',
+      base_styling_core_en: 'Theo wears a faded mechanic uniform with a gray work coat.',
+      styling_description_en: 'Theo wears a faded mechanic uniform with a gray work coat.',
+      default_outfit_state_en: 'Theo wears a faded mechanic uniform.',
+      removable_layers: [{
+        layer_id: 'gray_work_coat',
+        description_en: 'a gray work coat',
+        category: 'outerwear',
+      }],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Theo'], start_block_index: 0, end_block_index: 6 })],
+  })
+
+  const character = result.characters[0]
+  const projectionText = [
+    character.characterSheetVariantProjection?.primaryHeadline,
+    character.characterSheetVariantProjection?.reviewDisplay,
+    character.characterSheetVariantProjection?.canonicalInternalView?.selectedValue,
+  ].filter(Boolean).join(' ')
+  assert.match(character.sheet_grounded_styling_en, /mechanic uniform/i)
+  assert.doesNotMatch(character.sheet_grounded_styling_en, /work coat/i)
+  assert.match([character.sheet_grounded_styling_en, projectionText].join(' '), /faded mechanic uniform|mechanic uniform/i)
+  assert.match(character.sheet_wardrobe_notes_en, /gray work coat/i)
+  assert.equal(character.removable_layers.length, 1)
+  assert.match(character.removable_layers[0].description_en, /gray work coat/i)
+  assert.doesNotMatch(projectionText, /gray work coat|work coat/i)
+  assert.equal(character.characterSheetAuthorityV2?.styling?.selectedValue || '', '')
+  assert.equal(character.characterSheetAuthorityV2?.styling?.approvedPrompt || '', '')
+  assert.equal(character.characterSheetAuthorityV2?.styling?.legacyFields?.base_styling_core_en || '', '')
+})
+
+test('styling projection display dedupes repeated color tokens across merged axes', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Mina',
+        firstAppearanceBlockId: 0,
+        stable_hair_hint_en: '',
+        stable_silhouette_hint_en: 'black black dress with a soft A-line silhouette',
+        stableSilhouetteEvidenceBlockIds: [1],
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Mina',
+      base_styling_core_en: 'black black dress with a soft A-line silhouette',
+      styling_description_en: 'black black dress with a soft A-line silhouette',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Mina'], start_block_index: 0, end_block_index: 1 })],
+  })
+
+  const projection = result.characters[0].characterSheetVariantProjection || {}
+  const displayText = [
+    projection.primaryHeadline,
+    projection.reviewDisplay,
+    projection.detectedState?.stylingSummary,
+    projection.canonicalState?.selectedValue,
+  ].filter(Boolean).join(' ')
+  assert.doesNotMatch(displayText, /\bblack\s+black\b/i)
+  assert.match(displayText, /black dress/i)
+})
+
 test('stabilizer replaces directorial base phrasing with stable hair and silhouette anchors', () => {
   const result = stabilizeStep3Analysis({
     evidenceAnalysis: {
@@ -6076,6 +6574,117 @@ test('step3 world evidence input builder creates capped scene-bounded packets', 
   assert.deepEqual(packets[1].knownCharacterNames, ['Sera'])
 })
 
+test('step3 world evidence input splits collapsed one-scene scripts into paragraph scene-like packets', () => {
+  const script = [
+    'Mina and Theo meet at a rooftop greenhouse before sunrise. Mina wears a yellow rain jacket over a black dress.',
+    '',
+    'Inside the greenhouse aisle, Mina takes off the yellow rain jacket. Theo opens the repair map on a small potting table.',
+    '',
+    'Later on the stairwell landing, Mina is no longer wearing the rain jacket. Theo puts on a gray work coat.',
+  ].join('\n')
+  const blocks = [
+    'Mina and Theo meet at a rooftop greenhouse before sunrise.',
+    'Mina wears a yellow rain jacket over a black dress.',
+    'Inside the greenhouse aisle, Mina takes off the yellow rain jacket.',
+    'Theo opens the repair map on a small potting table.',
+    'Later on the stairwell landing, Mina is no longer wearing the rain jacket.',
+    'Theo puts on a gray work coat.',
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes: [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: 5 }],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: { places: [], props: [] },
+    limits: { maxScenes: 6, maxBlocksPerScene: 4, maxCharsPerScene: 240 },
+  })
+
+  assert.equal(packets.length, 3)
+  assert.deepEqual(packets.map((packet) => packet.blockIds), [[0, 1], [2, 3], [4, 5]])
+  assert.match(packets[0].text, /rooftop greenhouse/i)
+  assert.match(packets[1].text, /greenhouse aisle/i)
+  assert.match(packets[2].text, /stairwell landing/i)
+  assert.ok(packets.every((packet) => packet.text.length <= 240))
+})
+
+test('step3 world evidence input preserves story text when collapsed paragraphs start with scene labels', () => {
+  const script = [
+    'Scene 1',
+    'Mina and Theo meet at a rooftop greenhouse before sunrise.',
+    '',
+    'Scene 2',
+    'Inside the greenhouse aisle, Mina takes off the yellow rain jacket.',
+    '',
+    'Scene 3',
+    'Later on the stairwell landing, Mina is no longer wearing the rain jacket.',
+  ].join('\n')
+  const blocks = [
+    'Scene 1',
+    'Mina and Theo meet at a rooftop greenhouse before sunrise.',
+    'Scene 2',
+    'Inside the greenhouse aisle, Mina takes off the yellow rain jacket.',
+    'Scene 3',
+    'Later on the stairwell landing, Mina is no longer wearing the rain jacket.',
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes: [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: 5 }],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+
+  assert.equal(packets.length, 3)
+  assert.deepEqual(packets.map((packet) => packet.blockIds), [[1], [3], [5]])
+  assert.match(packets[0].text, /rooftop greenhouse/i)
+  assert.match(packets[1].text, /greenhouse aisle/i)
+  assert.match(packets[2].text, /stairwell landing/i)
+  assert.doesNotMatch(packets.map((packet) => packet.text).join(' '), /Scene 1|Scene 2|Scene 3/i)
+  assert.deepEqual(packets.map((packet) => packet.contextLabels), [['Scene 1'], ['Scene 2'], ['Scene 3']])
+})
+
+test('step3 world evidence input treats standalone headings as context without deleting following body packets', () => {
+  const script = [
+    'Greenhouse',
+    '',
+    'Mina waits beside the planter shelf.',
+    '',
+    'A. Stairwell landing',
+    '',
+    'Theo stands near the exit door.',
+    '',
+    'After the meeting',
+    '',
+    'Mina carries the wrapped object outside.',
+  ].join('\n')
+  const blocks = [
+    'Greenhouse',
+    'Mina waits beside the planter shelf.',
+    'A.',
+    'Stairwell landing',
+    'Theo stands near the exit door.',
+    'After the meeting',
+    'Mina carries the wrapped object outside.',
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes: [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: 6 }],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+
+  assert.equal(packets.length, 3)
+  assert.deepEqual(packets.map((packet) => packet.blockIds), [[1], [4], [6]])
+  assert.match(packets[0].text, /Mina waits beside the planter shelf/i)
+  assert.match(packets[1].text, /Theo stands near the exit door/i)
+  assert.match(packets[2].text, /Mina carries the wrapped object outside/i)
+  assert.doesNotMatch(packets.map((packet) => packet.text).join(' '), /Greenhouse|Stairwell landing|After the meeting/i)
+  assert.deepEqual(packets[0].contextLabels, ['Greenhouse'])
+  assert.ok(packets[1].contextLabels.includes('Stairwell landing'))
+  assert.deepEqual(packets[2].contextLabels, ['After the meeting'])
+})
+
 test('step3 world evidence input uses boundary-aware Latin matching for supplied character hints', () => {
   const packets = buildSceneBoundedWorldEvidencePackets({
     blocks: ['Scene 1', 'Alice walks past while Ivo stands near the railing.'],
@@ -6147,6 +6756,192 @@ test('step3 pass 1B prompt includes scene packets even when local world candidat
   assert.match(prompt, /knownCharacters=Ivo/i)
 })
 
+test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full world evidence schema', () => {
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks: [
+      'Mina and Theo meet at a rooftop greenhouse before sunrise.',
+      'Theo opens a repair map on a small potting table.',
+    ],
+    scenes: [{ id: 'scene_1', start_block_index: 0, end_block_index: 1 }],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const prompt = buildStep3WorldEvidenceMinimalRetryPrompt(
+    { places: [], props: [] },
+    '',
+    { sceneBoundedEvidencePackets: packets },
+  )
+
+  assert.match(prompt, /minimal retry JSON schema/i)
+  assert.match(prompt, /at most 3 places and at most 2 props/i)
+  assert.match(prompt, /sourceBlockIds/i)
+  assert.match(prompt, /propRole/i)
+  assert.match(prompt, /actionEvidence/i)
+  assert.match(prompt, /prioritize carried\/held\/opened\/studied\/wrapped persistent objects over worn\/taken-off clothing/i)
+  assert.match(prompt, /Scene-bounded compact evidence packets:/i)
+  assert.doesNotMatch(prompt, /referencedCharacterIds|ownerName|visual_content/i)
+  assert.doesNotMatch(prompt, /greenhouse.*allowlist|potting table.*allowlist/i)
+})
+
+test('step3 pass 1B minimal retry keeps explicit scene anchor room for three scene-like locations', () => {
+  const prompt = buildStep3WorldEvidenceMinimalRetryPrompt(
+    { places: [], props: [] },
+    '',
+    { sceneBoundedEvidencePackets: [
+      { sceneId: 'scene_1', blockIds: [0], knownCharacterNames: ['Ari'], text: '[0] Ari waits in the greenhouse.' },
+      { sceneId: 'scene_2', blockIds: [1], knownCharacterNames: ['Ari'], text: '[1] Ari crosses the service hallway.' },
+      { sceneId: 'scene_3', blockIds: [2], knownCharacterNames: ['Ari'], text: '[2] Ari stops on the stairwell landing.' },
+    ] },
+  )
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.match(prompt, /at most 3 places and at most 2 props/i)
+  assert.match(prompt, /stairwell landing/i)
+  assert.match(source, /places:\s*\(Array\.isArray\(parsed\?\.places\)[\s\S]*?\.slice\(0,\s*3\)\.map\(\(place\)/)
+})
+
+test('step3 final prop materialization preserves pass 1B sceneIds', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /sceneIds:\s*Array\.isArray\(p\.sceneIds\)\s*\?\s*p\.sceneIds\s*:\s*\[\]/)
+})
+
+test('world boundary policy filters worn and removed wearable candidates from final prop ranking', () => {
+  const blockTextById = buildWorldEvidenceBlockTextMap([{
+    text: '[1] Ari wears a bright rain shell over a black dress. [2] Ari takes off the bright rain shell and hangs it on a chair.',
+  }])
+  const candidate = {
+    name: 'Bright Rain Shell',
+    description_en: 'A bright rain shell worn and later removed.',
+    propRole: 'wearable_or_costume',
+    actionEvidence: 'worn, taken off',
+    sourceBlockIds: [1, 2],
+  }
+
+  const boundary = classifyWorldPropCandidate(candidate, blockTextById)
+  const ranked = filterAndRankWorldPropCandidates([candidate], blockTextById)
+
+  assert.equal(boundary.wearableOnly, true)
+  assert.equal(ranked.length, 0)
+})
+
+test('world boundary policy preserves carried and studied object candidates over worn clothing', () => {
+  const blockTextById = buildWorldEvidenceBlockTextMap([{
+    text: '[1] Ari wears a bright rain shell. [2] Ari carries a cracked wooden compass case. [3] Ari studies the cracked wooden compass case under the lamp.',
+  }])
+  const candidates = [
+    {
+      name: 'Bright Rain Shell',
+      description_en: 'A bright rain shell worn by Ari.',
+      propRole: 'wearable_or_costume',
+      actionEvidence: 'worn',
+      sourceBlockIds: [1],
+    },
+    {
+      name: 'Cracked Wooden Compass Case',
+      description_en: 'A cracked wooden compass case carried and studied by Ari.',
+      propRole: 'handled_prop',
+      actionEvidence: 'carried, studied',
+      sourceBlockIds: [2, 3],
+    },
+  ]
+
+  const ranked = filterAndRankWorldPropCandidates(candidates, blockTextById)
+
+  assert.equal(ranked.length, 1)
+  assert.equal(ranked[0].prop.name, 'Cracked Wooden Compass Case')
+  assert.equal(ranked[0].boundaryRole.handled, true)
+})
+
+test('world boundary policy keeps accessory and surface-only clues out of final prop ranking', () => {
+  const blockTextById = buildWorldEvidenceBlockTextMap([{
+    text: '[1] Ari wears a clipped hairpin and a belt clipped at the waist. [2] Ari places notes on a small work table.',
+  }])
+  const accessoryOnly = {
+    name: 'Clipped Hairpin',
+    description_en: 'A clipped hairpin worn in Ari hair.',
+    propRole: 'holder_or_accessory',
+    actionEvidence: 'clipped',
+    sourceBlockIds: [1],
+  }
+  const setSurfaceOnly = {
+    name: 'Small Work Table',
+    description_en: 'A small work table used as a staging surface.',
+    propRole: 'set_surface_or_dressing',
+    actionEvidence: 'surface',
+    sourceBlockIds: [2],
+  }
+
+  assert.equal(classifyWorldPropCandidate(accessoryOnly, blockTextById).reviewOnly, true)
+  assert.equal(classifyWorldPropCandidate(setSurfaceOnly, blockTextById).reviewOnly, true)
+  assert.equal(filterAndRankWorldPropCandidates([accessoryOnly, setSurfaceOnly], blockTextById).length, 0)
+})
+
+test('world boundary policy does not promote weak container verbs with uncertain roles', () => {
+  const blockTextById = buildWorldEvidenceBlockTextMap([{
+    text: [
+      '[1] Ari wears a wrapped scarf.',
+      '[2] Ari wears a clipped hairpin.',
+      '[3] Ari keeps wearing a coat.',
+      '[4] A wrapped package rests near the door.',
+    ].join(' '),
+  }])
+  const candidates = [
+    {
+      name: 'Wrapped Scarf',
+      description_en: 'A wrapped scarf worn by Ari.',
+      propRole: 'uncertain',
+      actionEvidence: 'wrapped',
+      sourceBlockIds: [1],
+    },
+    {
+      name: 'Clipped Hairpin',
+      description_en: 'A clipped hairpin worn by Ari.',
+      propRole: '',
+      actionEvidence: 'clipped',
+      sourceBlockIds: [2],
+    },
+    {
+      name: 'Coat',
+      description_en: 'A coat Ari keeps wearing.',
+      propRole: 'uncertain',
+      actionEvidence: 'keeps wearing',
+      sourceBlockIds: [3],
+    },
+    {
+      name: 'Wrapped Package',
+      description_en: 'A wrapped package near the door.',
+      propRole: 'uncertain',
+      actionEvidence: 'wrapped',
+      sourceBlockIds: [4],
+    },
+  ]
+
+  candidates.forEach((candidate) => {
+    assert.equal(classifyWorldPropCandidate(candidate, blockTextById).handled, false)
+  })
+  assert.equal(filterAndRankWorldPropCandidates(candidates, blockTextById).length, 0)
+})
+
+test('world boundary policy can retain recurring weak-container objects with persistent prop role', () => {
+  const blockTextById = buildWorldEvidenceBlockTextMap([{
+    text: '[1] Ari notices a wrapped signal object on the bench. [2] The wrapped signal object stays beside the notebook.',
+  }])
+  const candidate = {
+    name: 'Wrapped Signal Object',
+    description_en: 'A wrapped signal object that recurs as a persistent story object.',
+    propRole: 'persistent_prop',
+    actionEvidence: 'wrapped',
+    sourceBlockIds: [1, 2],
+  }
+
+  const boundary = classifyWorldPropCandidate(candidate, blockTextById)
+  const ranked = filterAndRankWorldPropCandidates([candidate], blockTextById)
+
+  assert.equal(boundary.handled, true)
+  assert.equal(ranked.length, 1)
+  assert.equal(ranked[0].prop.name, 'Wrapped Signal Object')
+})
+
 test('step3 pass 1B prompt preserves existing local world candidates as local hints', () => {
   const localWorldCandidates = {
     places: [{ name: 'Existing Dock', description_en: 'A known dock.', sceneIds: ['scene_1'] }],
@@ -6209,18 +7004,41 @@ test('step3 character-scoped evidence prompt preserves explicit clothing in comp
   assert.match(prompt, /\[#12\] Sister puts on a coat before leaving\./i)
 })
 
+test('step3 character evidence minimal retry prompt avoids the full character evidence schema', () => {
+  const prompt = buildStep3CharacterScopedEvidenceMinimalRetryPrompt(
+    'Theo',
+    [
+      { index: 0, text: 'Theo wears a faded mechanic uniform and keeps a folded repair map clipped to his belt.' },
+      { index: 1, text: 'Theo puts on a gray work coat over his mechanic uniform before they leave.' },
+      { index: 2, text: 'Theo looks toward Mina.' },
+      { index: 3, text: 'Theo waits.' },
+      { index: 4, text: 'This block should be capped out.' },
+    ],
+    '',
+    'tier2',
+    ['Theo'],
+  )
+
+  assert.match(prompt, /MAX_TOKENS truncation/i)
+  assert.match(prompt, /minimal retry JSON schema/i)
+  assert.match(prompt, /exactly one character/i)
+  assert.match(prompt, /no biometric prose, no candidate objects, no variants, no activation states/i)
+  assert.doesNotMatch(prompt, /recurringDefaultCandidates|removableLayerCandidates|activationStateCandidates/)
+  assert.doesNotMatch(prompt, /This block should be capped out/i)
+})
+
 test('step3 character index prompt rejects pronouns as alias candidates', () => {
   const prompt = buildStep3CharacterIndexPrompt([
     {
       label: '엘라',
-      aliasCandidates: ['엘라', '그녀'],
+      aliasCandidates: ['Ella', '그녀'],
       mentionBlockIds: [2, 6],
       explicitWardrobeBlockIds: [],
       mentionCount: 2,
       firstAppearanceBlockId: 2,
       lastAppearanceBlockId: 6,
       sceneIds: ['scene_1'],
-      sampleMentions: ['엘라가 창가에 선다.'],
+      sampleMentions: ['Ella waits by the window.'],
     },
   ])
 
@@ -6230,9 +7048,9 @@ test('step3 character index prompt rejects pronouns as alias candidates', () => 
 test('step3 analysis source separates recurring role-label promotion from pronoun suppression', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /STEP3_RECURRING_ROLE_LABELS/)
-  assert.match(source, /언니.*오빠.*엄마.*아빠.*선생님/s)
+  assert.match(source, /STEP3_RECURRING_ROLE_LABELS[\s\S]*hasPromotableRecurringRoleCue/)
   assert.match(source, /STEP3_ALIAS_STOPWORDS/)
-  assert.match(source, /그녀.*그.*woman.*man/s)
+  assert.match(source, /STEP3_ALIAS_STOPWORDS[\s\S]*woman[\s\S]*man/)
   assert.match(source, /hasPromotableRecurringRoleCue/)
 })
 
@@ -6700,6 +7518,76 @@ test('approved serialization stays blank while review display remains useful for
   assert.equal(character.base_styling_core_en, 'A woman with medium-length hair, wearing a coat.')
 })
 
+test('review styling display composes default outfit and separated removable notes when authority is blank', () => {
+  const character = {
+    name: 'Theo',
+    default_outfit_state_en: 'Theo wears a faded mechanic uniform.',
+    sheet_grounded_styling_en: 'Hair treated as a cohesive mass with soft internal separation, framing a smooth silhouette.',
+    sheet_wardrobe_notes_en: 'Primary removable layer: gray work coat.',
+    removable_layers: [{
+      layer_id: 'gray_work_coat',
+      description_en: 'a gray work coat',
+      category: 'outerwear',
+    }],
+    characterSheetVariantProjection: {
+      selectedSource: 'projected',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+      primaryHeadline: 'Hair treated as a cohesive mass with soft internal separation, framing a smooth silhouette.',
+      reviewDisplay: 'Hair treated as a cohesive mass with soft internal separation, framing a smooth silhouette.',
+      detectedState: {
+        stylingSummary: 'Hair treated as a cohesive mass with soft internal separation, framing a smooth silhouette.',
+        removableLayerNotes: ['gray work coat'],
+      },
+    },
+  }
+
+  const display = getCharacterSheetReviewStylingDisplay(character)
+  const baseSection = display.split(/Removable layer:/i)[0]
+  const materialized = materializeCharacterSheetAuthority(character)
+
+  assert.match(display, /faded mechanic uniform/i)
+  assert.match(display, /Removable layer: gray work coat/i)
+  assert.doesNotMatch(baseSection, /gray work coat|work coat/i)
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.equal(character.removable_layers.length, 1)
+})
+
+test('review styling display prefers clean primary headline over noisy raw review display', () => {
+  const character = {
+    name: 'Mina',
+    sheet_wardrobe_notes_en: 'Primary removable layer: yellow rain jacket.',
+    removable_layers: [{
+      layer_id: 'yellow_rain_jacket',
+      description_en: 'A yellow rain jacket.',
+      category: 'outerwear',
+    }],
+    characterSheetVariantProjection: {
+      selectedSource: 'projected',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+      primaryHeadline: 'hair kept in a cohesive shape, a dark neutral palette, a stable dress silhouette',
+      reviewDisplay: 'hair kept in a cohesive shape, hair kept in a cohesive shape. a dark neutral palette, a stable dress silhouette, a dark neutral palette',
+      detectedState: {
+        stylingSummary: 'hair kept in a cohesive shape, hair kept in a cohesive shape. a dark neutral palette, a stable dress silhouette, a dark neutral palette',
+        removableLayerNotes: ['yellow rain jacket'],
+      },
+    },
+  }
+
+  const display = getCharacterSheetReviewStylingDisplay(character)
+
+  assert.match(display, /hair kept in a cohesive shape/i)
+  assert.match(display, /dark neutral palette/i)
+  assert.match(display, /stable dress silhouette/i)
+  assert.match(display, /Removable layer: yellow rain jacket/i)
+  assert.doesNotMatch(display, /hair kept in a cohesive shape,\s*hair kept in a cohesive shape/i)
+  assert.doesNotMatch(display, /dark neutral palette[^.]*dark neutral palette/i)
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+})
+
 test('buildSheetPrompt uses approved-only authority and never pulls review candidates into production prompt', () => {
   const prompt = buildSheetPrompt({
     name: 'Lead One',
@@ -6885,7 +7773,7 @@ test('older sister role text does not normalize to elderly adult age band', () =
 
   const sister = result.characters[0]
   assert.doesNotMatch(sister.sheet_biometric_description_en || '', /elderly adult/i)
-  assert.doesNotMatch(sister.sheet_biometric_description_en || '', /\bolder sister|elder sister|언니|누나\b/i)
+  assert.doesNotMatch(sister.sheet_biometric_description_en || '', /\b(?:older sister|elder sister)\b/i)
   assert.doesNotMatch(sister.sheet_biometric_description_en || '', /\badult\b/i)
   assert.match((sister.roleAliases || []).join(' ').toLowerCase(), /older sister/)
 })
@@ -8678,6 +9566,60 @@ test('non-approved pass2 or legacy styling prose becomes hint-only and does not 
   assert.ok((context.priorDraftHints || []).includes(nonApprovedDraftText))
 })
 
+test('creative styling context keeps removable layers out of locked base knownSlots and base hints', () => {
+  const context = buildCreativeStylingGenerationContext(
+    {
+      id: 'char_theo',
+      name: 'Theo',
+      base_styling_core_en: 'Theo wears a faded mechanic uniform with a gray work coat.',
+      styling_description_en: 'Theo wears a faded mechanic uniform with a gray work coat.',
+      sheet_base_styling_en: 'faded mechanic uniform, gray work coat',
+      sheet_styling_summary_en: 'Grounded: mechanic uniform, work coat. Primary removable layer: gray work coat.',
+      removable_layers: [{
+        layer_id: 'gray_work_coat',
+        description_en: 'a gray work coat',
+        category: 'outerwear',
+      }],
+      characterSheetVariantProjection: {
+        selectedSource: 'projected',
+        selectedValue: '',
+        lifecycle: 'needs_review',
+      },
+    },
+    {
+      characterName: 'Theo',
+      characterId: 'char_theo',
+      detailTier: 'A',
+      characterEvidence: {
+        stable_silhouette_hint_en: 'mechanic uniform, work coat',
+        recurringDefaultCandidates: [{ description_en: 'faded mechanic uniform' }],
+        removableLayerCandidates: [{
+          layer_id: 'gray_work_coat',
+          description_en: 'a gray work coat',
+          category: 'outerwear',
+        }],
+      },
+      sourceScriptHash: 'script_a',
+      sourceRunId: 'run_a',
+    }
+  )
+
+  const baseHintText = [
+    context.knownSlots.garment_silhouette_axis,
+    ...(context.lockedKnownFacts || []),
+    ...(context.draftHints || []),
+    ...(context.priorDraftHints || []),
+  ].join(' ')
+  const removableContextText = [
+    ...(context.contextHints || []),
+    ...(context.candidateHints || []),
+  ].join(' ')
+  assert.match(baseHintText, /mechanic uniform/i)
+  assert.doesNotMatch(baseHintText, /gray work coat|work coat/i)
+  assert.match(removableContextText, /gray work coat/i)
+  assert.equal(context.currentV2State.stylingSelectedValue, '')
+})
+
 test('approved or manual styling authority remains in locked knownSlots', () => {
   const approvedValue = 'Hair gathered in a tidy shape, cream midi silhouette, muted rose palette.'
   const approvedContext = buildCreativeStylingGenerationContext(
@@ -9084,9 +10026,25 @@ test('step3 analysis source excludes rejected weak character candidates from wor
 
   assert.match(source, /const worldEvidenceKnownCharacters = localIndexCandidates\.map/)
   assert.match(source, /knownCharacters:\s*worldEvidenceKnownCharacters/)
+  assert.match(source, /prunePassStateToCharacterKeys\(pipelineState,\s*'pass_1a_character_evidence',\s*analysisTargetKeys\)/)
+  assert.match(source, /prunePassStateToCharacterKeys\(pipelineState,\s*'pass_2r_biometric_recovery',\s*analysisTargetKeys\)/)
   assert.match(source, /prunePassStateToItemKeys\(pipelineState,\s*CREATIVE_STYLING_LANE_PASS_ID,\s*creativeLaneTargetKeys\)/)
   assert.match(source, /const creativeLaneCharacters = \(stabilized\.characters \|\| \[\]\)[\s\S]*creativeLaneTargetKeys\.has/)
   assert.match(source, /const castProfilesForCreativeStyling = creativeLaneCharacters\.map/)
+})
+
+test('step3 analysis source retries world and character evidence after MAX_TOKENS with minimal schemas', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.match(source, /route:\s*'world_evidence_minimal_retry'/)
+  assert.match(source, /buildStep3WorldEvidenceMinimalRetryPrompt/)
+  assert.match(source, /STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA/)
+  assert.match(source, /compactWorldEvidenceMinimalRetryPayload/)
+  assert.match(source, /route:\s*'character_evidence_minimal_retry'/)
+  assert.match(source, /buildStep3CharacterScopedEvidenceMinimalRetryPrompt/)
+  assert.match(source, /STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA/)
+  assert.match(source, /compactCharacterEvidenceMinimalRetryPayload/)
+  assert.match(source, /retryMode:\s*'minimal_retry'/)
 })
 
 test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {

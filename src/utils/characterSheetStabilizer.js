@@ -14,12 +14,16 @@ const OUTERWEAR_RE = /\b(cardigan|coat|jacket|scarf|shawl|apron|hoodie|blazer|ve
 const FOOTWEAR_RE = /\b(shoes?|boots?|sandals?|sneakers?|heels?|loafers?|flats?|slippers?)\b/i
 const HAIR_RE = /\b(hair|hairstyle|bob|braid|ponytail|bangs|fringe|bun|wavy|curly|straight|layered|shoulder-length|long hair|short hair)\b/i
 const SILHOUETTE_RE = /\b(silhouette|a-line|fitted|loose|tailored|slim|oversized|midi|maxi|ankle-length|waistline|hemline|straight-cut|flared|pleated|dress|gown|skirt|trousers|pants)\b/i
-const ANTI_STATE_RE = /\b(without|no\s+\w+|base look only|base outfit only|plain base|without any)\b/i
+const ANTI_STATE_RE = /\b(without|no\s+\w+|no\s+longer\s+wearing|not\s+wearing|base look only|base outfit only|plain base|without any)\b/i
+const ABSENCE_WARDROBE_STATE_TYPE_RE = /^(?:off|removed|not_worn|not-worn|absent|without|no_layer)$/i
+const ABSENCE_WARDROBE_STATE_TEXT_RE = /\b(?:has\s+taken\s+off|have\s+taken\s+off|taken\s+off|takes?\s+off|taking\s+off|removed|removes?|no\s+longer\s+wearing|not\s+wearing|without)\b/i
 const PROP_LIKE_LAYER_RE = /\b(hydrangea|bouquet|flower|letter|photo|photograph|bottle|book|bag|basket|umbrella|boat|oar)\b/i
 const DIRECTORIAL_RE = /\b(moves? with the wind|windblown|flutters?|fluttering|streams? behind|glowing in|bathed in|illuminated by|caught in the breeze|blowing in the breeze|swaying|swayed by the wind|in the breeze|in dawn light|under the bright|soft dawn light)\b/i
 const TRANSIENT_BODY_ACTION_RE = /\b(standing|looking|bending|approaching|running|walking|leaning|reaching|turning|facing|toward|down|deck|gaze|gazes)\b/i
 const SCENE_LOCATION_STYLING_RE = /\b(on|at|in|inside|outside|toward|from|near|beside|by|through|room|window|table|alley|street|path|river|riverside|dock|pier|boat|deck|shore|waterside|scene|camera|gaze|looking|standing|running|walking|approaching|bending|reaching)\b/i
 const STATE_TRANSITION_RE = /\b(puts?\s+on|putting\s+on|slips?\s+on|slipping\s+on|throws?\s+on|throwing\s+on|takes?\s+off|taking\s+off|removes?|removed|buttons?|unbuttons?|wraps?|wrapped|dons?|donning|wears?\s+after)\b/i
+const CARRIED_PROP_STYLING_CLAUSE_RE = /\b(carries|carrying|carried|holds?|holding|held|opens?|opened|studies|studied|pockets?|pocketed|hands?|handed)\b/i
+const PROP_HOLDER_RELATION_STYLING_RE = /\b(?:carrying|carries|holding|holds|opening|opened|studying|studied|pocketing|pocketed|handing|handed|clipped\s+to|attached\s+to|tucked\s+into)\b/i
 const COLOR_RE = /\b(cream|pink|light pink|forest green|green|navy|dark navy|beige|brown|dark brown|blue|white|black)\b/i
 const FACE_STRUCTURE_RE = /\b(face|jaw|cheek|oval|round(?:ed)?|angular|soft face|sharp face|heart-shaped)\b/i
 const EYE_CONSTRUCTION_RE = /\b(eyes?|wide-set|close-set|almond(?:-shaped)?|round eyes?|hooded eyes?|heavy-lidded|double eyelids?|monolids?|clean outlines?|minimal internal detail|soft-lidded)\b/i
@@ -457,6 +461,27 @@ function buildStylingProjectionCompatMetadata(character = {}, decision = {}, mat
 function toStylingProjection(decision = {}, materialized = {}, character = {}, previousProjection = {}) {
   const previous = normalizeProjectionObject(previousProjection)
   const compat = buildStylingProjectionCompatMetadata(character, decision, materialized, previous)
+  const removableLayers = asArray(character?.removable_layers)
+  const normalizeDisplayValue = (value) => (
+    typeof value === 'string' ? sanitizePrimaryStylingHeadline(value, removableLayers, { allowRemovableLayer: true }) : value
+  )
+  const normalizedDetectedState = {
+    ...(decision?.detectedState || {}),
+    stylingSummary: normalizeDisplayValue(decision?.detectedState?.stylingSummary || ''),
+    removableLayerNotes: compat.detectedState.removableLayerNotes,
+    generatedVariantNotes: compat.detectedState.generatedVariantNotes,
+  }
+  const normalizedCanonicalState = {
+    ...(decision?.canonicalState || {}),
+    selectedValue: normalizeDisplayValue(decision?.canonicalState?.selectedValue || ''),
+    baseAppearance: compat.canonicalState.baseAppearance,
+  }
+  const normalizedCanonicalInternalView = normalizeDisplayValue(
+    decision?.canonicalInternalView || decision?.canonicalState || {}
+  )
+  const normalizedReviewDisplay = normalizeDisplayValue(
+    materialized?.diagnostics?.reviewDisplay?.styling || decision?.reviewDisplay || ''
+  )
   return {
     selectedSource: decision?.selectedSource || '',
     selectedValue: decision?.selectedValue || '',
@@ -475,22 +500,15 @@ function toStylingProjection(decision = {}, materialized = {}, character = {}, p
     headlineSource: compat.headlineSource,
     primaryHeadline: compat.primaryHeadline,
     activeVariantId: compat.activeVariantId,
-    canonicalInternalView: decision?.canonicalInternalView || decision?.canonicalState || {},
+    canonicalInternalView: normalizedCanonicalInternalView,
     authorIntent: {
       ...(decision?.authorIntent || {}),
       baseAppearanceHeadline: compat.authorIntent.baseAppearanceHeadline,
       baseAppearanceClauses: compat.authorIntent.baseAppearanceClauses,
     },
-    detectedState: {
-      ...(decision?.detectedState || {}),
-      removableLayerNotes: compat.detectedState.removableLayerNotes,
-      generatedVariantNotes: compat.detectedState.generatedVariantNotes,
-    },
+    detectedState: normalizedDetectedState,
     projectedState: decision?.projectedState || {},
-    canonicalState: {
-      ...(decision?.canonicalState || {}),
-      baseAppearance: compat.canonicalState.baseAppearance,
-    },
+    canonicalState: normalizedCanonicalState,
     diagnostics: {
       ...(previous?.diagnostics && typeof previous.diagnostics === 'object' ? previous.diagnostics : {}),
       ...(materialized?.diagnostics?.selectedSource || {}),
@@ -501,7 +519,7 @@ function toStylingProjection(decision = {}, materialized = {}, character = {}, p
         activeVariantId: compat.activeVariantId,
       },
     },
-    reviewDisplay: materialized?.diagnostics?.reviewDisplay?.styling || decision?.reviewDisplay || '',
+    reviewDisplay: normalizedReviewDisplay,
   }
 }
 
@@ -577,6 +595,90 @@ function pickReviewOrCandidateDisplay(materialized = {}, axis = 'biometric') {
 
 export function getCharacterSheetReviewBiometricDisplay(character = {}) {
   return pickReviewOrCandidateDisplay(materializeAuthority(character), 'biometric')
+}
+
+function normalizeReviewDisplayClause(value = '', removableLayers = [], { allowRemovableLayer = false } = {}) {
+  return sanitizePrimaryStylingHeadline(value, removableLayers, { allowRemovableLayer })
+}
+
+function appendUniqueReviewClause(clauses = [], value = '', { splitFragments = true } = {}) {
+  const clause = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(value))
+  if (!clause) return clauses
+  if (splitFragments) {
+    const fragments = splitStylingProjectionFragments(clause)
+      .filter((fragment) => !/^hair$/i.test(normalizeText(fragment)))
+    if (fragments.length > 1) {
+      fragments.forEach((fragment) => appendUniqueReviewClause(clauses, fragment, { splitFragments: false }))
+      return clauses
+    }
+  }
+  const key = normalizeText(clause).toLowerCase()
+  if (!key || clauses.some((entry) => normalizeText(entry).toLowerCase() === key)) return clauses
+  clauses.push(clause)
+  return clauses
+}
+
+function primaryCreativeStylingReviewSummary(character = {}, removableLayers = []) {
+  const stylingDrafts = character?.characterSheetCreativeDrafts?.styling
+  const primaryId = normalizeText(stylingDrafts?.primaryReviewCandidateId || '')
+  if (!primaryId) return ''
+  const candidate = asArray(stylingDrafts?.candidates)
+    .find((entry) => normalizeText(entry?.candidateId || '') === primaryId)
+  if (!candidate) return ''
+  const summary = normalizeText(
+    candidate?.views?.reviewSummary
+    || candidate?.value?.detailText
+    || ''
+  )
+  const normalized = normalizeReviewDisplayClause(summary, removableLayers, { allowRemovableLayer: true })
+  return normalized && !isLowInformationUnknownNote(normalized) ? normalized : ''
+}
+
+function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) {
+  const removableLayers = asArray(character?.removable_layers)
+  const projection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
+    ? character.characterSheetVariantProjection
+    : {}
+  const clauses = []
+  const primaryHeadline = normalizeReviewDisplayClause(projection?.primaryHeadline || '', removableLayers)
+  const defaultOutfit = normalizeReviewDisplayClause(character?.default_outfit_state_en || '', removableLayers)
+  const groundedHeadline = normalizeReviewDisplayClause(character?.sheet_grounded_styling_en || '', removableLayers)
+  const rawReview = normalizeReviewDisplayClause(
+    materialized?.diagnostics?.reviewDisplay?.styling
+    || projection?.reviewDisplay
+    || projection?.detectedState?.stylingSummary
+    || '',
+    removableLayers
+  )
+  const rawCandidate = normalizeReviewDisplayClause(materialized?.diagnostics?.candidateDisplay?.styling || '', removableLayers)
+
+  appendUniqueReviewClause(clauses, primaryHeadline, { splitFragments: false })
+  appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
+  appendUniqueReviewClause(clauses, groundedHeadline)
+  if (clauses.length === 0) {
+    appendUniqueReviewClause(clauses, rawReview, { splitFragments: false })
+    appendUniqueReviewClause(clauses, rawCandidate, { splitFragments: false })
+  }
+
+  const hasUsefulBaseOrDefault = clauses.some((entry) => {
+    const axis = stylingHeadlineAxisState(entry)
+    return Boolean(axis?.stylingFamily || axis?.silhouetteBodyCue || hasGarmentDetailCue(entry))
+  })
+  const creativeSummary = primaryCreativeStylingReviewSummary(character, removableLayers)
+  if (!hasUsefulBaseOrDefault && creativeSummary) {
+    appendUniqueReviewClause(clauses, `AI draft: ${creativeSummary}`, { splitFragments: false })
+  }
+
+  const removableNotes = uniq([
+    ...collectDetectedRemovableLayerNotes(character),
+    ...asArray(projection?.detectedState?.removableLayerNotes).map((entry) => cleanSentenceArtifacts(entry)),
+  ].filter(Boolean))
+  const removableClause = removableNotes.length > 0
+    ? `Removable layer${removableNotes.length > 1 ? 's' : ''}: ${removableNotes.join('; ')}`
+    : ''
+  appendUniqueReviewClause(clauses, removableClause, { splitFragments: false })
+
+  return cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(clauses.join('. ')))
 }
 
 function isProjectionDerivedLegacyAuthority(character = {}) {
@@ -797,7 +899,10 @@ export function getCharacterSheetDisplayStyling(character = {}) {
 }
 
 export function getCharacterSheetReviewStylingDisplay(character = {}) {
-  return pickReviewOrCandidateDisplay(materializeAuthority(character), 'styling')
+  const materialized = materializeAuthority(character)
+  const approved = sanitizeApprovedSheetText(materialized?.display?.styling || '')
+  if (approved) return approved
+  return composeReviewStylingFallbackDisplay(character, materialized)
 }
 
 function buildCanonicalInternalStylingSummary(clauses = []) {
@@ -1325,6 +1430,7 @@ function normalizeRepeatedStylingPhrases(value = '') {
   for (let i = 0; i < 4; i += 1) {
     text = text
       .replace(/\b((?:[a-z][\w'-]*\s+){1,16}[a-z][\w'-]*)(?:\s+\1\b)+/gi, '$1')
+      .replace(/\b([a-z][\w'-]*)\s+\1\b/gi, '$1')
       .replace(/\s{2,}/g, ' ')
       .trim()
   }
@@ -1344,9 +1450,19 @@ function stripStylingSecondaryLabelPrefix(value = '') {
 function removeRemovableLayerPhrases(value = '', removableLayers = []) {
   let text = normalizeText(value)
   if (!text) return ''
-  asArray(removableLayers)
-    .map((layer) => cleanArticlePrefix(layer?.description_en || layer?.layer_id || ''))
-    .filter(Boolean)
+  const descriptions = uniq(asArray(removableLayers)
+    .flatMap((layer) => {
+      const raw = cleanArticlePrefix(layer?.description_en || layer?.layer_id || '').replace(/[_-]+/g, ' ')
+      const words = normalizeText(raw).split(/\s+/).filter(Boolean)
+      const suffixes = words.length > 2
+        ? words.slice(1, -1).map((_, index) => words.slice(index + 1).join(' ')).filter((entry) => entry.split(/\s+/).length >= 2)
+        : []
+      return [raw, ...suffixes]
+    })
+    .map((entry) => cleanArticlePrefix(entry))
+    .filter(Boolean))
+  descriptions
+    .sort((left, right) => right.length - left.length)
     .forEach((description) => {
       const escapedDescription = escapeRegExp(description)
       text = text
@@ -3592,6 +3708,73 @@ function stripTransientOuterwearClauses(value = '', removableLayers = [], activa
   return cleanSentenceArtifacts(keptClauses.join('. '))
 }
 
+function stripCarriedPropStylingClauses(value = '') {
+  const normalized = normalizeNullableText(value)
+  if (!normalized) return ''
+  const carriedTailRe = /(?:\s*,\s*|\s+(?:and|while|with)\s+)(?:carrying|carries|holding|holds|opening|opened|studying|studied|pocketing|pocketed|handing|handed)\b[\s\S]*$/i
+  if (!CARRIED_PROP_STYLING_CLAUSE_RE.test(normalized)) return normalized
+  const trimmed = normalized
+    .replace(carriedTailRe, '')
+    .trim()
+  const keptClauses = splitIntoClauses(trimmed)
+    .filter((clause) => !CARRIED_PROP_STYLING_CLAUSE_RE.test(clause))
+  return cleanSentenceArtifacts(keptClauses.join('. '))
+}
+
+function knownPropNames(worldProps = []) {
+  return asArray(worldProps)
+    .map((prop) => cleanArticlePrefix(prop?.name || prop?.description_en || prop?.prop_id || ''))
+    .filter((value) => normalizeText(value).length >= 3)
+}
+
+function mentionsKnownProp(value = '', worldProps = []) {
+  const normalized = normalizeText(value).toLowerCase()
+  if (!normalized) return false
+  return knownPropNames(worldProps).some((name) => containsNormalized(normalized, name))
+}
+
+function stripHolderRelationTail(value = '') {
+  const normalized = normalizeNullableText(value)
+  if (!normalized || !PROP_HOLDER_RELATION_STYLING_RE.test(normalized)) return normalized
+  const withoutTail = normalized
+    .replace(/\s+(?:and|while|with)\s+[^.!?;]*(?:clipped\s+to|attached\s+to|tucked\s+into)[^.!?;]*/gi, '')
+    .trim()
+  if (withoutTail && withoutTail !== normalized) return cleanSentenceArtifacts(withoutTail)
+  const keptClauses = splitIntoClauses(normalized)
+    .filter((clause) => !PROP_HOLDER_RELATION_STYLING_RE.test(clause))
+  return cleanSentenceArtifacts(keptClauses.join('. '))
+}
+
+function stripKnownPropDefaultOutfitBleed(value = '', worldProps = []) {
+  const normalized = normalizeNullableText(value)
+  if (!normalized) return ''
+  const propNames = knownPropNames(worldProps)
+  const hasKnownProp = mentionsKnownProp(normalized, worldProps)
+  const hasPropRelation = PROP_HOLDER_RELATION_STYLING_RE.test(normalized)
+  if (!hasKnownProp) {
+    return hasPropRelation ? (stripHolderRelationTail(normalized) || normalized) : normalized
+  }
+  if (hasKnownProp) {
+    const propOnly = propNames.some((name) => {
+      const propName = cleanArticlePrefix(name).toLowerCase()
+      const text = cleanArticlePrefix(normalized).toLowerCase().replace(/[.!?]+$/g, '')
+      return text === propName || text === `${propName}.`
+    })
+    if (propOnly) return ''
+  }
+  let text = normalized
+  propNames.forEach((name) => {
+    const escaped = escapeRegExp(name)
+    text = text
+      .replace(new RegExp(`\\s+(?:and|while|with)\\s+[^.!?;]*\\b${escaped}\\b[^.!?;]*`, 'gi'), '')
+      .replace(new RegExp(`\\b(?:a\\s+|an\\s+|the\\s+)?${escaped}\\b\\s*(?:clipped\\s+to|attached\\s+to|tucked\\s+into|inside|on)\\s+[^.!?;]*`, 'gi'), '')
+  })
+  const keptClauses = splitIntoClauses(text)
+    .filter((clause) => !mentionsKnownProp(clause, worldProps))
+    .filter((clause) => !PROP_HOLDER_RELATION_STYLING_RE.test(clause))
+  return cleanSentenceArtifacts(keptClauses.join('. ')) || stripHolderRelationTail(text)
+}
+
 function stylingUtilityScore(value = '', removableLayers = []) {
   const normalized = cleanSentenceArtifacts(normalizeNullableText(value))
   if (!normalized) return Number.NEGATIVE_INFINITY
@@ -4004,6 +4187,7 @@ function buildUserFacingSheetStylingState({
   const cleanedPriorDefault = sanitizeCharacterOwnedStylingText(priorDefault)
   const cleanedBaseStyling = sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(baseStyling, removableLayers, evidence?.activationStateCandidates))
   const cleanedDefaultOutfit = sanitizeCharacterOwnedStylingText(stripTransientOuterwearClauses(defaultOutfit, removableLayers, evidence?.activationStateCandidates))
+  const groundedCandidateBaseStyling = sanitizePrimaryStylingHeadline(cleanedBaseStyling, removableLayers)
   const hair = pickAnchorClause(
     [evidence?.stable_hair_hint_en, cleanedBaseStyling, cleanedPriorBase, cleanedDefaultOutfit, cleanedPriorDefault],
     HAIR_RE,
@@ -4060,14 +4244,15 @@ function buildUserFacingSheetStylingState({
 
   const baseSentence = ensureSentence(cleanSentenceArtifacts(preferredBase))
   const wardrobeNotes = [defaultNote, removableNote].filter(Boolean).join(' ').trim()
-  const groundedStylingAnchors = sanitizeCharacterOwnedStylingText(
+  const groundedStylingAnchors = sanitizePrimaryStylingHeadline(
     [evidence?.stable_hair_hint_en, evidence?.stable_silhouette_hint_en, evidence?.stable_footwear_hint_en]
       .filter(Boolean)
-      .join('. ')
+      .join('. '),
+    removableLayers
   )
   const groundedBase = pickBestStylingCandidate([
     groundedStylingAnchors,
-    cleanedBaseStyling,
+    groundedCandidateBaseStyling,
   ], removableLayers)
   const styleDefaultBase = (
     recurringMainAuthorityState?.usePriorStylingDefault
@@ -4344,10 +4529,14 @@ function buildConservativeATierStylingHeadline({
   paletteFamily = '',
   stylingFamily = '',
 } = {}) {
-  const sourceText = [candidate, extractBaseAppearanceStylingSourceText(character)].filter(Boolean).join(' ')
+  const removableLayers = asArray(character?.removable_layers)
+  const sourceText = [
+    candidate,
+    sanitizePrimaryStylingHeadline(extractBaseAppearanceStylingSourceText(character), removableLayers),
+  ].filter(Boolean).join(' ')
   const candidateText = dedupeDisplayClauses(sanitizeCharacterOwnedStylingText(candidate) || candidate)
   const candidateProjection = buildTypedStylingClauseProjection(candidateText, {
-    removableLayers: asArray(character?.removable_layers),
+    removableLayers,
     allowRemovableLayer: false,
   })
   const normalizedCandidateCore = dedupeDisplayClauses(candidateProjection?.headline || candidateText)
@@ -5115,7 +5304,7 @@ function resolvePriorCharacter(existingCharacterPriors = [], characterName = '',
   return asArray(existingCharacterPriors).find((character) => normalizeText(character?.name).toLowerCase() === top) || null
 }
 
-function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterName = '', scenes = [], baseDescription = '', aliases = []) {
+function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterName = '', scenes = [], baseDescription = '', aliases = [], worldProps = []) {
   const explicitTransitionBlocks = new Set(
     asArray(evidence.activationStateCandidates).flatMap((candidate) => asArray(candidate.transitionBlockIds))
   )
@@ -5136,10 +5325,15 @@ function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterNam
 
   const draftDefault = normalizeNullableText(draft.default_outfit_state_en || prior?.default_outfit_state_en)
   const validateDefault = (value) => {
-    const normalized = cleanSentenceArtifacts(normalizeNullableText(value))
+    const rawDefault = normalizeNullableText(value)
+    const normalized = stripKnownPropDefaultOutfitBleed(
+      stripCarriedPropStylingClauses(rawDefault),
+      worldProps
+    )
     if (!normalized) return ''
     if (ANTI_STATE_RE.test(normalized)) return ''
-    if (!variantLooksDistinctFromBase(baseDescription, normalized)) return ''
+    const boundaryCleanupPreservedBaseline = normalizeText(rawDefault) !== normalizeText(normalized)
+    if (!boundaryCleanupPreservedBaseline && !variantLooksDistinctFromBase(baseDescription, normalized)) return ''
     if (OUTERWEAR_RE.test(normalized) && explicitTransitionBlocks.size > 0) return ''
     if (removableLayers.some((layer) => {
       const family = outerwearFamilyKey(layer?.description_en || layer?.layer_id || '')
@@ -5153,12 +5347,17 @@ function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterNam
 
   const eligibleCandidates = candidates.filter((candidate) => {
     if (candidate.hasExplicitTransition) return false
-    if (!variantLooksDistinctFromBase(baseDescription, candidate.description)) return false
-    if (ANTI_STATE_RE.test(candidate.description)) return false
+    const rawCandidateDescription = normalizeNullableText(candidate.description)
+    const candidateDescription = stripKnownPropDefaultOutfitBleed(rawCandidateDescription, worldProps)
+    if (!candidateDescription) return false
+    const boundaryCleanupPreservedBaseline = normalizeText(rawCandidateDescription) !== normalizeText(candidateDescription)
+    if (!boundaryCleanupPreservedBaseline && !variantLooksDistinctFromBase(baseDescription, candidateDescription)) return false
+    if (ANTI_STATE_RE.test(candidateDescription)) return false
     if (OUTERWEAR_RE.test(candidate.description) && removableLayers.some((layer) => {
       const family = outerwearFamilyKey(layer?.description_en || layer?.layer_id || '')
-      return family && containsNormalized(candidate.description, family)
+      return family && containsNormalized(candidateDescription, family)
     })) return false
+    candidate.description = candidateDescription
     return candidate.sceneCount > 1 || candidate.evidenceCount > 1
   })
 
@@ -5277,8 +5476,25 @@ function suppressAntiStateVariants(variants = []) {
   return variants.filter((variant) => {
     const name = normalizeText(variant?.variant_name)
     const description = normalizeText(variant?.description_en)
-    return !ANTI_STATE_RE.test(name) && !ANTI_STATE_RE.test(description)
+    return !ANTI_STATE_RE.test(name)
+      && !ANTI_STATE_RE.test(description)
+      && !isAbsenceWardrobeStateText(`${name} ${description}`)
   })
+}
+
+function isAbsenceWardrobeStateText(value = '') {
+  return ABSENCE_WARDROBE_STATE_TEXT_RE.test(normalizeText(value).toLowerCase())
+}
+
+function isAbsenceWardrobeStateCandidate(candidate = {}) {
+  const stateType = normalizeText(candidate?.state_type || candidate?.stateType || '').toLowerCase()
+  if (ABSENCE_WARDROBE_STATE_TYPE_RE.test(stateType)) return true
+  return isAbsenceWardrobeStateText([
+    candidate?.description_en,
+    candidate?.state_label,
+    candidate?.label,
+    candidate?.name,
+  ].map((value) => normalizeText(value)).filter(Boolean).join(' '))
 }
 
 function buildActivationReadyVariants({
@@ -5304,6 +5520,7 @@ function buildActivationReadyVariants({
     )
     if (matchedLayer && OUTERWEAR_RE.test(matchedLayer.description_en)) {
       const supportingCandidate = ownedActivationCandidates.find((candidate) => {
+        if (isAbsenceWardrobeStateCandidate(candidate)) return false
         const supportingLayer = findMatchingLayer([matchedLayer], candidate.related_layer_id, candidate.description_en)
         return Boolean(
           supportingLayer
@@ -5371,6 +5588,7 @@ function buildActivationReadyVariants({
   asArray(evidence.activationStateCandidates).forEach((candidate, index) => {
     const description = normalizeText(candidate.description_en)
     if (!description || ANTI_STATE_RE.test(description)) return
+    if (isAbsenceWardrobeStateCandidate(candidate)) return
     if (asArray(candidate.transitionBlockIds).length === 0) return
     if (asArray(candidate.carryBlockIds).length === 0) return
 
@@ -5422,6 +5640,7 @@ function stabilizeCharacterRecord({
   draft = {},
   scenes = [],
   existingCharacterPriors = [],
+  worldProps = [],
 }) {
   const sceneIndexByBlock = buildSceneIndexByBlock(scenes)
   const prior = resolvePriorCharacter(existingCharacterPriors, characterName, buildCharacterAliases(characterName, evidence, {}), scenes, evidence) || {}
@@ -5483,7 +5702,7 @@ function stabilizeCharacterRecord({
     }
   )
   const removableLayers = mergeRemovableLayers(filteredEvidence, draft, prior)
-  const defaultOutfit = chooseDefaultOutfit(filteredEvidence, draft, prior, characterName, scenes, baseStyling, aliases)
+  const defaultOutfit = chooseDefaultOutfit(filteredEvidence, draft, prior, characterName, scenes, baseStyling, aliases, worldProps)
   const generatedVariants = buildActivationReadyVariants({
     characterName,
     evidence: filteredEvidence,
@@ -5781,6 +6000,7 @@ export function stabilizeStep3Analysis({
     draft: draftMap.get(normalizeName(name)) || { name },
     scenes,
     existingCharacterPriors,
+    worldProps: asArray(evidenceAnalysis.props),
   }))
 
   const guardedCharacters = applyCrossCharacterBiometricGuard(

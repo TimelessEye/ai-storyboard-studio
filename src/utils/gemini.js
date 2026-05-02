@@ -377,6 +377,37 @@ export const STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA = {
   required: ['characters'],
 }
 
+export const STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    characters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          roleAliases: { type: 'ARRAY', items: { type: 'STRING' } },
+          ownedIdentityBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          explicitWardrobeBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          stable_hair_hint_en: { type: 'STRING' },
+          stable_silhouette_hint_en: { type: 'STRING' },
+          referencedPropIds: STEP3_PROP_ID_REF_SCHEMA,
+        },
+        required: [
+          'name',
+          'roleAliases',
+          'ownedIdentityBlockIds',
+          'explicitWardrobeBlockIds',
+          'stable_hair_hint_en',
+          'stable_silhouette_hint_en',
+          'referencedPropIds',
+        ],
+      },
+    },
+  },
+  required: ['characters'],
+}
+
 export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -409,6 +440,39 @@ export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
           ownerName: { type: 'STRING' },
         },
         required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content', 'sceneIds', 'referencedCharacterIds', 'ownerName'],
+      },
+    },
+  },
+  required: ['places', 'props'],
+}
+
+export const STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    places: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+        },
+        required: ['name', 'description_en', 'sourceBlockIds'],
+      },
+    },
+    props: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          propRole: { type: 'STRING' },
+          actionEvidence: { type: 'STRING' },
+        },
+        required: ['name', 'description_en', 'sourceBlockIds', 'propRole', 'actionEvidence'],
       },
     },
   },
@@ -514,7 +578,7 @@ export const STEP3_TOKEN_BUDGETS = {
 export const STEP3_PASS_VERSIONS = {
   pass_0_character_index: 'v2',
   pass_1a_character_evidence: 'v5',
-  pass_1b_world_evidence: 'v4',
+  pass_1b_world_evidence: 'v5',
   pass_2_character_synthesis: 'v4',
   pass_2c_creative_styling_generation: 'v3',
   pass_2r_biometric_recovery: 'v3',
@@ -1106,6 +1170,50 @@ Numbered script blocks:
 ${numberedBlocks}`
 }
 
+export function buildStep3CharacterScopedEvidenceMinimalRetryPrompt(characterName, blocks = [], customStyleDescription = '', tier = 'tier2', roleAliases = []) {
+  const cappedBlocks = (Array.isArray(blocks) ? blocks : []).slice(0, 4).map((block) => {
+    if (block && typeof block === 'object') {
+      const blockIndex = Number.isInteger(block.index) ? block.index : 0
+      const blockText = typeof block.text === 'string' ? block.text.slice(0, 200) : ''
+      return { index: blockIndex, text: blockText }
+    }
+    return block
+  })
+  const numberedBlocks = formatNumberedStep3Blocks(cappedBlocks)
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nStyle hint: ${characterShapeLanguage.slice(0, 180)}\n`
+    : ''
+
+  return `You are retrying PASS 1A after a MAX_TOKENS truncation for "${characterName}".
+
+Return ONLY the minimal retry JSON schema:
+{
+  "characters": [{
+    "name": "",
+    "roleAliases": [],
+    "ownedIdentityBlockIds": [],
+    "explicitWardrobeBlockIds": [],
+    "stable_hair_hint_en": "",
+    "stable_silhouette_hint_en": "",
+    "referencedPropIds": []
+  }]
+}
+
+Minimal retry rules:
+- exactly one character in characters[]
+- no biometric prose, no candidate objects, no variants, no activation states
+- use short phrases only; empty string is OK
+- preserve explicit clothing only as block ids and a compact silhouette hint when owner is clear
+- leave unsupported fields empty
+${shapeHintBlock}
+Focused character: ${characterName}
+Known aliases from index: ${(roleAliases || []).filter(Boolean).slice(0, 4).join(', ') || '(none)'}
+
+Minimal script blocks:
+${numberedBlocks}`
+}
+
 export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescription = '', options = {}) {
   const placeLines = (Array.isArray(candidates?.places) ? candidates.places : [])
     .map((place, index) => [
@@ -1183,6 +1291,56 @@ ${propLines || '(none)'}
 
 Scene-bounded compact evidence packets:
 ${scenePacketLines || '(none)'}`
+}
+
+export function buildStep3WorldEvidenceMinimalRetryPrompt(candidates = {}, customStyleDescription = '', options = {}) {
+  const packetLines = (Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : [])
+    .slice(0, 3)
+    .map((packet, index) => [
+      `[scene packet ${index + 1}]`,
+      `sceneId=${packet?.sceneId || ''}`,
+      `blockIds=${Array.isArray(packet?.blockIds) ? packet.blockIds.join(', ') : '(none)'}`,
+      `knownCharacters=${Array.isArray(packet?.knownCharacterNames) ? packet.knownCharacterNames.join(', ') : '(none)'}`,
+      `text=${String(packet?.text || '').slice(0, 420)}`,
+    ].join(' ; '))
+    .join('\n')
+  const localPlaceHints = (Array.isArray(candidates?.places) ? candidates.places : [])
+    .slice(0, 3)
+    .map((place) => place?.name)
+    .filter(Boolean)
+    .join(', ') || '(none)'
+  const localPropHints = (Array.isArray(candidates?.props) ? candidates.props : [])
+    .slice(0, 3)
+    .map((prop) => prop?.name || prop?.prop_id)
+    .filter(Boolean)
+    .join(', ') || '(none)'
+
+  return `You are retrying PASS 1B after MAX_TOKENS truncation.
+
+Return ONLY this minimal retry JSON schema:
+{
+  "places": [{ "name": "", "description_en": "", "sourceBlockIds": [] }],
+  "props": [{ "name": "", "description_en": "", "sourceBlockIds": [], "propRole": "", "actionEvidence": "" }]
+}
+
+Minimal retry rules:
+- at most 3 places and at most 2 props
+- short names, one short description phrase
+- sourceBlockIds must reference the packet block ids that support the item
+- propRole must be one of: handled_prop, persistent_prop, wearable_or_costume, holder_or_accessory, set_surface_or_dressing, uncertain
+- actionEvidence must be a short verb/context phrase such as carried, held, opened, studied, wrapped, worn, taken_off, clipped, on_table, or empty
+- no quotes, no relation graph, no holder graph, no long prose
+- do not extract every atmospheric noun
+- prioritize carried/held/opened/studied/wrapped persistent objects over worn/taken-off clothing
+- worn, put-on, taken-off, or no-longer-wearing outerwear/costume belongs to character wardrobe evidence, not final props
+- holder slots/accessories/set surfaces are lower priority than persistent handled objects
+- empty arrays are allowed when not supported
+
+Local place hints: ${localPlaceHints}
+Local prop hints: ${localPropHints}
+
+Scene-bounded compact evidence packets:
+${packetLines || '(none)'}`
 }
 
 export function buildCharacterSheetSynthesisPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {

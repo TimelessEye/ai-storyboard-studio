@@ -10,7 +10,9 @@ import {
   buildStep3CharacterIndexPrompt,
   buildStep3CharacterEvidencePrompt,
   buildStep3CharacterScopedEvidencePrompt,
+  buildStep3CharacterScopedEvidenceMinimalRetryPrompt,
   buildStep3WorldEvidencePrompt,
+  buildStep3WorldEvidenceMinimalRetryPrompt,
   buildCharacterSheetSynthesisPrompt,
   buildBiometricRecoveryPrompt,
   buildBiometricRecoverySchema,
@@ -19,8 +21,10 @@ import {
   buildRecurringMainProposalPrompt,
   STEP3_CHARACTER_INDEX_SCHEMA,
   STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA,
+  STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA,
   STEP3_CREATIVE_STYLING_LANE_SCHEMA,
   STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
+  STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA,
   SCENE_SPLIT_SCHEMA,
   CHARACTER_DESCRIPTION_SCHEMA,
   BIOMETRIC_RECOVERY_SCHEMA,
@@ -77,6 +81,10 @@ import {
   buildSceneBoundedWorldEvidencePackets,
   summarizeWorldEvidencePromptInput,
 } from '../utils/step3WorldEvidenceInput'
+import {
+  buildWorldEvidenceBlockTextMap,
+  filterAndRankWorldPropCandidates,
+} from '../utils/step3WorldBoundaryPolicy'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -308,6 +316,19 @@ function prunePassStateToItemKeys(state, passId, allowedKeys = new Set()) {
     if (!bucket || typeof bucket !== 'object') return
     Object.keys(bucket).forEach((itemKey) => {
       if (!allowed.has(itemKey)) delete bucket[itemKey]
+    })
+  })
+}
+
+function prunePassStateToCharacterKeys(state, passId, allowedKeys = new Set()) {
+  if (!state || typeof state !== 'object' || !passId) return
+  const allowed = allowedKeys instanceof Set ? allowedKeys : new Set()
+  ;['passOutputs', 'passDiagnostics'].forEach((bucketName) => {
+    const bucket = state?.[bucketName]?.[passId]
+    if (!bucket || typeof bucket !== 'object') return
+    Object.keys(bucket).forEach((itemKey) => {
+      const characterKey = normalizeNameToken(String(itemKey || '').split(':')[0])
+      if (!allowed.has(characterKey)) delete bucket[itemKey]
     })
   })
 }
@@ -590,6 +611,88 @@ function compactCharacterEvidencePayload(parsed = {}, scenes = []) {
         sceneIds: compactCandidateSceneIds(candidate, sceneIndexByBlock),
       })),
     })),
+  }
+}
+
+function compactCharacterEvidenceMinimalRetryPayload(parsed = {}, scenes = []) {
+  const sceneIndexByBlock = buildSceneIndexByBlockLocal(scenes)
+  return {
+    characters: (Array.isArray(parsed?.characters) ? parsed.characters : []).slice(0, 1).map((character) => {
+      const ownedIdentityBlockIds = compactBlockIds(character?.ownedIdentityBlockIds)
+      const explicitWardrobeBlockIds = compactBlockIds(character?.explicitWardrobeBlockIds)
+      return {
+      name: normalizeCandidateSurface(character?.name || ''),
+      roleAliases: capArray(character?.roleAliases, 3),
+      ownedIdentityBlockIds,
+      ambiguousIdentityBlockIds: [],
+      coreferenceClusterHints: [],
+      sceneIds: compactSceneIds([
+        ...ownedIdentityBlockIds.map((blockId) => sceneIndexByBlock.get(blockId)?.id),
+        ...explicitWardrobeBlockIds.map((blockId) => sceneIndexByBlock.get(blockId)?.id),
+      ]),
+      referencedPropIds: capArray(character?.referencedPropIds, 3),
+      biometric_hint_en: '',
+      faceStructureHintEn: '',
+      faceStructureEvidenceBlockIds: [],
+      eyeConstructionHintEn: '',
+      eyeConstructionEvidenceBlockIds: [],
+      browHintEn: '',
+      browEvidenceBlockIds: [],
+      noseMouthHintEn: '',
+      noseMouthEvidenceBlockIds: [],
+      facialFeatureHintEn: '',
+      facialFeatureEvidenceBlockIds: [],
+      bodyFrameHintEn: '',
+      bodyFrameEvidenceBlockIds: [],
+      ageBandHintEn: '',
+      ageBandEvidenceBlockIds: [],
+      skinToneHintEn: '',
+      skinToneEvidenceBlockIds: [],
+      distinctiveMarkers: [],
+      distinctiveMarkerEvidenceBlockIds: [],
+      stable_hair_hint_en: typeof character?.stable_hair_hint_en === 'string' ? character.stable_hair_hint_en.trim() : '',
+      stableHairEvidenceBlockIds: [],
+      stable_silhouette_hint_en: typeof character?.stable_silhouette_hint_en === 'string' ? character.stable_silhouette_hint_en.trim() : '',
+      stableSilhouetteEvidenceBlockIds: explicitWardrobeBlockIds,
+      stable_footwear_hint_en: '',
+      stableFootwearEvidenceBlockIds: [],
+      firstAppearanceBlockId: ownedIdentityBlockIds[0] ?? explicitWardrobeBlockIds[0] ?? -1,
+      recurringDefaultCandidates: [],
+      removableLayerCandidates: [],
+      activationStateCandidates: [],
+      }
+    }).filter((character) => character.name),
+  }
+}
+
+function compactWorldEvidenceMinimalRetryPayload(parsed = {}, scenes = [], sceneBoundedEvidencePackets = []) {
+  const toSceneIds = (blockIds = []) => extractSceneRefsForBlocks(compactBlockIds(blockIds, 8), scenes)
+  const blockTextById = buildWorldEvidenceBlockTextMap(sceneBoundedEvidencePackets)
+  const props = filterAndRankWorldPropCandidates(parsed?.props, blockTextById, { limit: 2 })
+    .map(({ prop, index }) => {
+      const name = typeof prop?.name === 'string' ? prop.name.trim() : ''
+      const key = normalizeNameToken(name) || `prop_${index + 1}`
+      return {
+        prop_id: `prop_${key}`,
+        name,
+        description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
+        asset_type: 'prop',
+        visual_content: '',
+        semantic_note_en: '',
+        sceneIds: toSceneIds(prop?.sourceBlockIds),
+        referencedCharacterIds: [],
+        ownerName: '',
+      }
+    })
+  return {
+    places: (Array.isArray(parsed?.places) ? parsed.places : []).slice(0, 3).map((place) => ({
+      name: typeof place?.name === 'string' ? place.name.trim() : '',
+      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+      sceneIds: toSceneIds(place?.sourceBlockIds),
+      referencedCharacterIds: [],
+      referencedPropIds: [],
+    })).filter((place) => place.name),
+    props,
   }
 }
 
@@ -4195,6 +4298,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         ],
       })).filter((entry) => entry.name)
       const sceneBoundedEvidencePackets = buildSceneBoundedWorldEvidencePackets({
+        script,
         blocks,
         scenes: analysisScenes,
         knownCharacters: worldEvidenceKnownCharacters,
@@ -4288,11 +4392,47 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           transform: compactWorldEvidencePayload,
           forceRefresh,
         })
-      } catch {
-        worldEvidenceOutput = mergeWorldEvidenceOutputs(
-          buildWorldEvidenceFromExistingState(data),
-          buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
-        )
+      } catch (error) {
+        if (isStep3MaxTokensError(error)) {
+          try {
+            worldEvidenceOutput = await runCachedStructuredPass({
+              pipelineState,
+              passId: 'pass_1b_world_evidence',
+              cacheKey: buildPassCacheKey({
+                passId: 'pass_1b_world_evidence',
+                scriptHash,
+                settingsHash,
+                extraHash: simpleHash({
+                  version: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
+                  retryMode: 'minimal_retry',
+                  worldEvidencePromptInputSummary,
+                }),
+              }),
+              prompt: buildStep3WorldEvidenceMinimalRetryPrompt(localWorldCandidates, data.customStyleDescription || '', {
+                sceneBoundedEvidencePackets,
+              }),
+              apiKey,
+              schema: STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA,
+              maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
+              transform: (parsed) => compactWorldEvidenceMinimalRetryPayload(parsed, analysisScenes, sceneBoundedEvidencePackets),
+              diagnosticMeta: {
+                route: 'world_evidence_minimal_retry',
+                retryCount: 1,
+              },
+              forceRefresh,
+            })
+          } catch {
+            worldEvidenceOutput = mergeWorldEvidenceOutputs(
+              buildWorldEvidenceFromExistingState(data),
+              buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+            )
+          }
+        } else {
+          worldEvidenceOutput = mergeWorldEvidenceOutputs(
+            buildWorldEvidenceFromExistingState(data),
+            buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+          )
+        }
       }
       pipelineState.candidateDiagnostics = {
         ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
@@ -4390,6 +4530,15 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             .filter(Boolean),
         },
       }
+      const analysisTargetKeys = new Set(
+        analysisCharacterIndexEntries
+          .map((entry) => normalizeNameToken(entry?.name || entry?.label || ''))
+          .filter(Boolean)
+      )
+      prunePassStateToCharacterKeys(pipelineState, 'pass_1a_character_evidence', analysisTargetKeys)
+      prunePassStateToCharacterKeys(pipelineState, 'pass_2_character_synthesis', analysisTargetKeys)
+      prunePassStateToCharacterKeys(pipelineState, 'pass_2r_biometric_recovery', analysisTargetKeys)
+      prunePassStateToCharacterKeys(pipelineState, CREATIVE_STYLING_LANE_PASS_ID, analysisTargetKeys)
       const characterEvidenceOutputs = await Promise.all(analysisCharacterIndexEntries.map(async (indexEntry) => {
         const tier = determineCharacterTier(indexEntry, authorityInputCharacters)
         const subsetBlocks = selectCharacterEvidenceSubsetBlocks(blocks, indexEntry, tier)
@@ -4429,7 +4578,50 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           return Array.isArray(output?.characters)
             ? { ...output.characters[0], analysisTier: tier }
             : null
-        } catch {
+        } catch (error) {
+          if (isStep3MaxTokensError(error)) {
+            try {
+              const retryBlocks = subsetBlocks.slice(0, 4)
+              const retryOutput = await runCachedStructuredPass({
+                pipelineState,
+                passId: 'pass_1a_character_evidence',
+                itemKey,
+                cacheKey: buildPassCacheKey({
+                  passId: 'pass_1a_character_evidence',
+                  scriptHash,
+                  settingsHash,
+                  extraHash: simpleHash({
+                    version: STEP3_PASS_VERSIONS.pass_1a_character_evidence,
+                    retryMode: 'minimal_retry',
+                    itemKey,
+                    tier,
+                    indexEntry,
+                    subsetBlockIds: retryBlocks.map((block) => block.index),
+                  }),
+                }),
+                prompt: buildStep3CharacterScopedEvidenceMinimalRetryPrompt(
+                  indexEntry?.name || '',
+                  retryBlocks,
+                  data.customStyleDescription || '',
+                  tier,
+                  indexEntry?.aliasCandidates || indexEntry?.roleAliases || []
+                ),
+                apiKey,
+                schema: STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA,
+                maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
+                transform: (parsed) => compactCharacterEvidenceMinimalRetryPayload(parsed, analysisScenes),
+                diagnosticMeta: {
+                  route: 'character_evidence_minimal_retry',
+                  characterName: indexEntry?.name || '',
+                  retryCount: 1,
+                },
+                forceRefresh,
+              })
+              return Array.isArray(retryOutput?.characters)
+                ? { ...retryOutput.characters[0], analysisTier: tier }
+                : null
+            } catch {}
+          }
           return {
             ...buildFallbackCharacterEvidenceFromIndex(indexEntry, blocks),
             analysisTier: tier,
@@ -5174,6 +5366,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         visual_content: p.visual_content || p.semantic_note_en || '',
         semantic_note_en: p.semantic_note_en || '',
         asset_type:     p.asset_type      || 'prop',
+        sceneIds:        Array.isArray(p.sceneIds) ? p.sceneIds : [],
         reference_image: null,
         variants: [],
       })).filter(p => p.name)
