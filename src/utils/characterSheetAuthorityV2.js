@@ -11,6 +11,63 @@ function normalizeText(value = '') {
   return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : ''
 }
 
+function isUserManualSource(value = '') {
+  const source = normalizeText(value).toLowerCase()
+  return ['user_edit', 'manual_edit', 'user', 'explicit_user_edit', 'explicit_manual_override'].includes(source)
+}
+
+function manualOverrideMetaForAxis(container = {}, axis = 'biometric') {
+  if (!container || typeof container !== 'object') return {}
+  const axisMeta = container?.[axis]
+  if (axisMeta && typeof axisMeta === 'object') return axisMeta
+  return {}
+}
+
+export function hasUserProvenancedManualOverride(character = {}, axis = 'biometric') {
+  if (!character || typeof character !== 'object') return false
+  const metaCandidates = [
+    manualOverrideMetaForAxis(character?.manualOverridesMeta, axis),
+    manualOverrideMetaForAxis(character?.manualOverrideMeta, axis),
+    manualOverrideMetaForAxis(character?.manualMeta, axis),
+  ]
+  return metaCandidates.some((meta) => (
+    isUserManualSource(meta?.source)
+    || meta?.userEdited === true
+    || meta?.userAuthored === true
+    || meta?.isUserEdit === true
+  ))
+}
+
+function pickUserProvenancedManualOverrideValue(axis = 'biometric', character = {}, context = {}) {
+  const sources = [
+    {
+      value: context?.manualOverride?.[axis],
+      meta: manualOverrideMetaForAxis(context?.manualOverridesMeta || context?.manualOverrideMeta, axis),
+    },
+    {
+      value: character?.manualOverrides?.[axis],
+      meta: manualOverrideMetaForAxis(character?.manualOverridesMeta, axis),
+    },
+    {
+      value: character?.manualOverride?.[axis],
+      meta: manualOverrideMetaForAxis(character?.manualOverrideMeta || character?.manualOverridesMeta, axis),
+    },
+  ]
+  for (const source of sources) {
+    const value = normalizeText(source?.value || '')
+    if (!value) continue
+    if (
+      isUserManualSource(source?.meta?.source)
+      || source?.meta?.userEdited === true
+      || source?.meta?.userAuthored === true
+      || source?.meta?.isUserEdit === true
+    ) {
+      return value
+    }
+  }
+  return ''
+}
+
 function splitClauses(value = '') {
   return normalizeText(value)
     .split(/[.;]\s*/g)
@@ -588,9 +645,7 @@ function inferStylingDetectedMeta(character = {}) {
 
 function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}, projection = {}) {
   const manualOverrideValue = normalizeText(
-    axis === 'biometric'
-      ? (context?.manualOverride?.biometric || '')
-      : (context?.manualOverride?.styling || '')
+    pickUserProvenancedManualOverrideValue(axis, character, context)
   )
   const projectionSelectedSource = normalizePriorSource(projection)
   const projectionSelectedValueRaw = normalizeText(projection?.selectedValue || projection?.userFacingDetailView || '')
@@ -599,8 +654,8 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
     : projectionSelectedValueRaw
 
   const manualValue = axis === 'biometric'
-    ? sanitizeBiometricCandidate(manualOverrideValue || (projectionSelectedSource === 'manual_override' ? projectionSelectedValue : ''))
-    : normalizeText(manualOverrideValue || (projectionSelectedSource === 'manual_override' ? projectionSelectedValue : ''))
+    ? sanitizeBiometricCandidate(manualOverrideValue)
+    : normalizeText(manualOverrideValue)
 
   const authorIntentValueRaw = normalizeText(
     axis === 'biometric'

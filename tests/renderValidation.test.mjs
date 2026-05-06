@@ -2,12 +2,22 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import {
+  buildStep3AdmissionInvariantResult,
+  canonicalizeKoreanCharacterMention,
+  classifyFinalCharacterProjectionCandidate,
+  classifyKoreanNarrativeEntityCandidate,
   countStep3ScriptSceneLikeUnits,
+  hasExplicitFinalCharacterPersistenceAuthority,
   hasStrongLatinCharacterContext,
+  hasKoreanParticipantMentionContext,
   hasStrongStep3CharacterCandidateEvidence,
+  looksLikeKoreanPredicateActionCandidate,
 } from '../src/utils/step3CandidateAdmission.js'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  compactWorldEvidenceMinimalRetryPayload,
+  buildWorldReviewCandidatesFromPackets,
+  buildWorldReviewCandidatesFromSourceEvidence,
   summarizeWorldEvidencePromptInput,
 } from '../src/utils/step3WorldEvidenceInput.js'
 import {
@@ -72,6 +82,7 @@ import {
 } from '../src/utils/gemini.js'
 import {
   buildCharacterEmotionState,
+  composeBiometricDescriptionFromSlots,
   buildCharacterStylingProjectionState,
   buildEvidenceSummary,
   getCharacterSheetApprovedBiometricProse,
@@ -83,6 +94,7 @@ import {
   getCharacterSheetDisplayBiometric,
   getCharacterSheetDisplayStyling,
   getActiveEmotionSelection,
+  enrichCharacterEquipmentEvidenceFromBlocks,
   mapAuthorityDecisionToProjectionStateful,
   STYLING_PROJECTION_MODES,
   stabilizeStep3Analysis,
@@ -4654,6 +4666,103 @@ test('stabilizer preserves default outfit baseline when holder relation has no k
   assert.doesNotMatch(character.default_outfit_state_en, /attached to/i)
 })
 
+test('stabilizer removes action and performance evidence from default outfit state', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'David',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'David plays a lyre and sings songs about God.',
+          evidenceBlockIds: [0, 1],
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'David',
+      base_styling_core_en: 'David has a compact young shepherd silhouette.',
+      styling_description_en: 'David has a compact young shepherd silhouette.',
+      default_outfit_state_en: 'David plays a lyre and sings songs about God.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['David'], start_block_index: 0, end_block_index: 1 })],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.default_outfit_state_en, '')
+})
+
+test('stabilizer removes weapon and equipment evidence from default outfit state', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Goliath',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'A large spear with an iron spearhead weighing about 40kg.',
+          evidenceBlockIds: [0, 1],
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Goliath',
+      base_styling_core_en: 'Goliath has a towering warrior silhouette.',
+      styling_description_en: 'Goliath has a towering warrior silhouette.',
+      default_outfit_state_en: 'A large spear with an iron spearhead weighing about 40kg.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Goliath'], start_block_index: 0, end_block_index: 1 })],
+  })
+
+  const character = result.characters[0]
+  assert.equal(character.default_outfit_state_en, '')
+})
+
+test('stabilizer preserves clothing baseline while stripping attached action or equipment tails', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'David',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'David wears a simple linen tunic and carries a sling.',
+          evidenceBlockIds: [0, 1],
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'David',
+      base_styling_core_en: 'David has a compact young shepherd silhouette.',
+      styling_description_en: 'David has a compact young shepherd silhouette.',
+      default_outfit_state_en: 'David wears a simple linen tunic and carries a sling.',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['David'], start_block_index: 0, end_block_index: 1 })],
+  })
+
+  const character = result.characters[0]
+  assert.match(character.default_outfit_state_en, /simple linen tunic/i)
+  assert.doesNotMatch(character.default_outfit_state_en, /sling|carries/i)
+})
+
 test('stabilizer keeps temporary outerwear as removable layer without forcing a variant suggestion', () => {
   const result = stabilizeStep3Analysis({
     evidenceAnalysis: {
@@ -4714,6 +4823,158 @@ test('stabilizer keeps temporary outerwear as removable layer without forcing a 
   assert.equal(character.removable_layers.length, 1)
   assert.match(character.removable_layers[0].description_en, /gray work coat/i)
   assert.deepEqual(character.generated_variants, [])
+})
+
+test('stabilizer keeps carried weapons out of removable layers while deduping wearable armor families', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Goliath',
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [],
+        removableLayerCandidates: [
+          { description_en: 'bronze greaves', category: 'armor', bodySlot: 'legs', evidenceBlockIds: [1] },
+          { description_en: 'bronze greaves on his legs', category: 'armor', bodySlot: 'legs', evidenceBlockIds: [2] },
+          { description_en: 'bronze helmet', category: 'armor', bodySlot: 'head', evidenceBlockIds: [3] },
+          { description_en: 'bronze scale armor covering his torso', category: 'armor', bodySlot: 'torso', evidenceBlockIds: [4] },
+          { description_en: 'large spear with an iron spearhead', category: 'weapon', evidenceBlockIds: [4] },
+          { description_en: 'javelin slung between his shoulders', category: 'weapon', evidenceBlockIds: [5] },
+        ],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Goliath',
+      base_styling_core_en: 'Goliath has a towering warrior silhouette.',
+      styling_description_en: 'Goliath has a towering warrior silhouette.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Goliath'], start_block_index: 0, end_block_index: 5 })],
+  })
+
+  const character = result.characters[0]
+  const layerText = character.removable_layers.map((layer) => layer.description_en).join(' | ')
+  assert.equal(character.removable_layers.filter((layer) => /greaves/i.test(layer.description_en)).length, 1)
+  assert.match(layerText, /bronze greaves/i)
+  assert.match(layerText, /bronze helmet/i)
+  assert.match(layerText, /scale armor/i)
+  assert.doesNotMatch(layerText, /large spear|iron spearhead|javelin/i)
+  const equipmentText = character.equipmentReviewCandidates.map((candidate) => candidate.label).join(' | ')
+  assert.match(equipmentText, /large spear/i)
+  assert.match(equipmentText, /iron spearhead/i)
+  assert.match(equipmentText, /javelin/i)
+  assert.ok(character.equipmentReviewCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+})
+
+test('structured equipment enrichment recovers wearable armor families and diagnostics without final props', () => {
+  const blocks = [
+    'The army waits in the valley.',
+    'Goliath is a very tall giant warrior.',
+    'He wore a bronze helmet and bronze scale armor over his torso.',
+    'Bronze greaves covered his legs and a bronze javelin was slung over his back.',
+    'He carried a large spear with an iron spearhead.',
+  ]
+  const enriched = enrichCharacterEquipmentEvidenceFromBlocks({
+    name: 'Goliath',
+    firstAppearanceBlockId: 1,
+    ownedIdentityBlockIds: [1, 3],
+    bodyFrameHintEn: 'very tall giant',
+    bodyFrameEvidenceBlockIds: [1],
+    stable_silhouette_hint_en: 'very tall giant',
+    stableSilhouetteEvidenceBlockIds: [1],
+    removableLayerCandidates: [
+      { description_en: 'bronze helmet', category: 'armor', bodySlot: 'head', evidenceBlockIds: [2] },
+      { description_en: 'bronze scale armor', category: 'armor', bodySlot: 'torso', evidenceBlockIds: [2] },
+      { description_en: 'bronze greaves', category: 'armor', bodySlot: 'legs', evidenceBlockIds: [3] },
+    ],
+    activationStateCandidates: [
+      { description_en: 'bronze javelin', category: 'weapon', evidenceBlockIds: [3] },
+      { description_en: 'large spear', category: 'weapon', evidenceBlockIds: [4] },
+    ],
+    equipmentReviewCandidates: [
+      { label: 'iron spearhead', category: 'equipment_weapon_review', reviewStatus: 'diagnostic_only', evidenceBlockIds: [4] },
+    ],
+  }, blocks)
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [enriched],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Goliath',
+      base_styling_core_en: 'Goliath has a towering warrior silhouette.',
+      styling_description_en: 'Goliath has a towering warrior silhouette.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Goliath'], start_block_index: 0, end_block_index: 4 })],
+  })
+
+  const character = result.characters[0]
+  const layerText = character.removable_layers.map((layer) => layer.description_en).join(' | ')
+  const equipmentText = character.equipmentReviewCandidates.map((candidate) => candidate.label).join(' | ')
+  assert.match(layerText, /bronze helmet/i)
+  assert.match(layerText, /bronze scale armor/i)
+  assert.match(layerText, /bronze greaves/i)
+  assert.doesNotMatch(layerText, /javelin|spear|iron spearhead/i)
+  assert.match(equipmentText, /bronze javelin/i)
+  assert.match(equipmentText, /large spear/i)
+  assert.match(equipmentText, /iron spearhead/i)
+  assert.deepEqual(result.props, [])
+  assert.ok(character.equipmentReviewCandidates.every((candidate) => candidate.sourceEvidenceKind === 'structured_model_equipment_metadata'))
+})
+
+test('step3 final character record preserves diagnostics-only equipment candidates without prompt leakage', () => {
+  const step3Source = readFileSync('src/components/Step3Analysis.jsx', 'utf8')
+  const step5Source = readFileSync('src/utils/step5PromptComposer.js', 'utf8')
+  const sheetPromptSource = readFileSync('src/utils/gemini.js', 'utf8')
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Armored Guard',
+        removableLayerCandidates: [
+          { description_en: 'bronze helmet', category: 'armor', bodySlot: 'head', evidenceBlockIds: [0] },
+        ],
+        equipmentReviewCandidates: [
+          { label: 'diagnostic carried equipment', category: 'equipment_weapon_review', reviewStatus: 'diagnostic_only', evidenceBlockIds: [1] },
+        ],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Armored Guard',
+      base_styling_core_en: 'Armored Guard has a guarded silhouette.',
+      styling_description_en: 'Armored Guard has a guarded silhouette.',
+      default_outfit_state_en: '',
+      removable_layers: [],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Armored Guard'], start_block_index: 0, end_block_index: 1 })],
+  })
+  const character = result.characters[0]
+  assert.deepEqual(result.props, [])
+  assert.match(character.removable_layers.map((layer) => layer.description_en).join(' | '), /bronze helmet/i)
+  assert.doesNotMatch(character.removable_layers.map((layer) => layer.description_en).join(' | '), /diagnostic carried equipment/i)
+  assert.match(character.equipmentReviewCandidates.map((candidate) => candidate.label).join(' | '), /diagnostic carried equipment/i)
+  assert.ok(character.equipmentReviewCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+  assert.ok(character.equipmentReviewCandidates.every((candidate) => candidate.sourceEvidenceKind === 'structured_model_equipment_metadata'))
+  assert.doesNotMatch(buildSheetPrompt(character, ['neutral'], 'webtoon'), /diagnostic carried equipment/i)
+
+  assert.match(step3Source, /function buildCharacterRecord\(\{[\s\S]*equipmentReviewCandidates = \[\]/)
+  assert.match(step3Source, /equipmentReviewCandidates:\s*Array\.isArray\(equipmentReviewCandidates\)\s*\?\s*equipmentReviewCandidates\.filter\(Boolean\)\s*:\s*\[\]/)
+  assert.match(step3Source, /equipmentReviewCandidates:\s*Array\.isArray\(c\.equipmentReviewCandidates\)\s*\?\s*c\.equipmentReviewCandidates\s*:\s*\[\]/)
+  assert.doesNotMatch(step5Source, /equipmentReviewCandidates/)
+  assert.doesNotMatch(sheetPromptSource, /equipmentReviewCandidates/)
 })
 
 test('stabilizer keeps removable layer wording out of grounded base styling while preserving wardrobe notes', () => {
@@ -6607,6 +6868,85 @@ test('step3 world evidence input splits collapsed one-scene scripts into paragra
   assert.ok(packets.every((packet) => packet.text.length <= 240))
 })
 
+test('step3 world evidence input samples across long collapsed narrative scripts', () => {
+  const paragraphs = Array.from({ length: 12 }, (_, index) => (
+    `Unit ${index + 1}\nAri crosses story space ${index + 1} and leaves a clear scene anchor behind.`
+  ))
+  const script = paragraphs.join('\n\n')
+  const blocks = paragraphs.flatMap((paragraph) => paragraph.split('\n'))
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes: [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: blocks.length - 1 }],
+    knownCharacters: [{ name: 'Ari' }],
+    localWorldCandidates: { places: [], props: [] },
+    limits: { maxScenes: 8, maxBlocksPerScene: 2, maxCharsPerScene: 220 },
+  })
+
+  assert.equal(packets.length, 8)
+  assert.ok(packets.some((packet) => packet.blockIds.some((blockId) => blockId > 15)))
+  assert.match(packets.at(-1).text, /story space 12/i)
+  assert.notDeepEqual(packets.map((packet) => packet.sceneId), Array.from({ length: 8 }, (_, index) => `step3_scene_1_unit_${index + 1}`))
+})
+
+test('step3 world evidence input preserves hinted units while sampling long scripts', () => {
+  const paragraphs = Array.from({ length: 12 }, (_, index) => (
+    `Unit ${index + 1}\nAri crosses story space ${index + 1} and leaves a clear scene anchor behind.`
+  ))
+  const script = paragraphs.join('\n\n')
+  const blocks = paragraphs.flatMap((paragraph) => paragraph.split('\n'))
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes: [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: blocks.length - 1 }],
+    knownCharacters: [{ name: 'Ari' }],
+    localWorldCandidates: {
+      places: [{ name: 'Hinted Late Anchor', sceneIds: ['step3_scene_1_unit_10'] }],
+      props: [],
+    },
+    limits: { maxScenes: 8, maxBlocksPerScene: 2, maxCharsPerScene: 220 },
+  })
+
+  assert.equal(packets.length, 8)
+  assert.ok(packets.some((packet) => packet.sceneId === 'step3_scene_1_unit_10'))
+  assert.ok(packets.find((packet) => packet.sceneId === 'step3_scene_1_unit_10')?.localHints?.places?.some((place) => place.name === 'Hinted Late Anchor'))
+})
+
+test('step3 world evidence input prioritizes Korean place cue units in long narrative scripts', () => {
+  const paragraphs = [
+    '\uB2E4\uC717\uC740 \uC870\uC6A9\uD55C \uC7A5\uC18C\uC5D0\uC11C \uC591\uC744 \uB3CC\uBCF4\uACE0 \uC788\uC5C8\uC5B4\uC694.',
+    '\uB2E4\uC717\uC740 \uB4E4\uD310\uC5D0\uC11C \uC218\uAE08\uC744 \uCF1C\uBA70 \uC591\uB4E4\uC744 \uC9C0\uCF30\uC5B4\uC694.',
+    '\uC544\uBC84\uC9C0\uB294 \uB2E4\uC717\uC744 \uD615\uB4E4\uC774 \uC788\uB294 \uACF3\uC73C\uB85C \uBCF4\uB0B4\uC694.',
+    '\uD615\uB4E4\uC740 \uBA40\uB9AC \uC804\uC7C1 \uC18C\uC2DD\uC744 \uB4E3\uACE0 \uC788\uC5C8\uC5B4\uC694.',
+    '\uC5D8\uB77C \uACE8\uC9DC\uAE30\uC5D0\uB294 \uC774\uC2A4\uB77C\uC5D8 \uAD70\uB300\uC640 \uBE14\uB808\uC14B \uAD70\uB300\uAC00 \uB9C8\uC8FC \uC11C \uC788\uC5C8\uC5B4\uC694.',
+    '\uBE14\uB808\uC14B \uC9C4\uC601\uC5D0\uC11C\uB294 \uACE8\uB9AC\uC557\uC774 \uD070 \uC18C\uB9AC\uB85C \uC678\uCCE4\uC5B4\uC694.',
+    '\uC774\uC2A4\uB77C\uC5D8 \uBC31\uC131\uC758 \uC9C4\uC740 \uB450\uB824\uC6C0\uC73C\uB85C \uC870\uC6A9\uD574\uC84C\uC5B4\uC694.',
+    '\uC804\uC7C1\uD130 \uD55C\uAC00\uC6B4\uB370\uC5D0\uC11C \uACE8\uB9AC\uC557\uC740 \uB2E4\uC2DC \uB3C4\uC804\uD588\uC5B4\uC694.',
+    '\uC0AC\uC6B8 \uC655\uC740 \uB2E4\uC717\uC5D0\uAC8C \uAC11\uC637\uC744 \uC785\uD600 \uBCF4\uC558\uC5B4\uC694.',
+    '\uB2E4\uC717\uC740 \uC791\uC740 \uB3CC \uB2E4\uC12F \uAC1C\uC640 \uBB3C\uB9E4\uB97C \uCC59\uACBC\uC5B4\uC694.',
+    '\uB2E4\uC717\uC740 \uB2E4\uC2DC \uC804\uC7C1\uD130\uB85C \uAC78\uC5B4 \uB098\uAC14\uC5B4\uC694.',
+    '\uC0AC\uB78C\uB4E4\uC740 \uACE8\uB9AC\uC557\uC744 \uBC14\uB77C\uBCF4\uBA70 \uC228\uC744 \uC8FD\uC600\uC5B4\uC694.',
+  ]
+  const script = paragraphs.join('\\n\\n')
+  const blocks = paragraphs
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes: [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: blocks.length - 1 }],
+    knownCharacters: [{ name: '\uB2E4\uC717' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const packetText = packets.map((packet) => packet.text).join(' ')
+
+  assert.ok(packets.length <= 8)
+  assert.match(packetText, /\uC870\uC6A9\uD55C \uC7A5\uC18C/u)
+  assert.match(packetText, /\uB4E4\uD310/u)
+  assert.match(packetText, /\uC5D8\uB77C \uACE8\uC9DC\uAE30/u)
+  assert.match(packetText, /\uC9C4/u)
+  assert.match(packetText, /\uC804\uC7C1\uD130/u)
+  assert.notDeepEqual(packets.map((packet) => packet.sceneId), Array.from({ length: 8 }, (_, index) => 'step3_scene_1_unit_' + (index + 1)))
+})
+
 test('step3 world evidence input preserves story text when collapsed paragraphs start with scene labels', () => {
   const script = [
     'Scene 1',
@@ -6773,17 +7113,20 @@ test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full w
   )
 
   assert.match(prompt, /minimal retry JSON schema/i)
-  assert.match(prompt, /at most 3 places and at most 2 props/i)
+  assert.match(prompt, /places-only salvage/i)
+  assert.match(prompt, /at most 6 places/i)
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v6')
   assert.match(prompt, /sourceBlockIds/i)
-  assert.match(prompt, /propRole/i)
-  assert.match(prompt, /actionEvidence/i)
-  assert.match(prompt, /prioritize carried\/held\/opened\/studied\/wrapped persistent objects over worn\/taken-off clothing/i)
+  assert.doesNotMatch(prompt, /"props"/i)
+  assert.doesNotMatch(prompt, /propRole/i)
+  assert.doesNotMatch(prompt, /actionEvidence/i)
+  assert.doesNotMatch(prompt, /prioritize carried\/held\/opened\/studied\/wrapped persistent objects over worn\/taken-off clothing/i)
   assert.match(prompt, /Scene-bounded compact evidence packets:/i)
   assert.doesNotMatch(prompt, /referencedCharacterIds|ownerName|visual_content/i)
   assert.doesNotMatch(prompt, /greenhouse.*allowlist|potting table.*allowlist/i)
 })
 
-test('step3 pass 1B minimal retry keeps explicit scene anchor room for three scene-like locations', () => {
+test('step3 pass 1B minimal retry keeps bounded room for multi-anchor scene locations', () => {
   const prompt = buildStep3WorldEvidenceMinimalRetryPrompt(
     { places: [], props: [] },
     '',
@@ -6793,11 +7136,190 @@ test('step3 pass 1B minimal retry keeps explicit scene anchor room for three sce
       { sceneId: 'scene_3', blockIds: [2], knownCharacterNames: ['Ari'], text: '[2] Ari stops on the stairwell landing.' },
     ] },
   )
-  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\step3WorldEvidenceInput.js', 'utf8')
 
-  assert.match(prompt, /at most 3 places and at most 2 props/i)
+  assert.match(prompt, /at most 6 places/i)
   assert.match(prompt, /stairwell landing/i)
-  assert.match(source, /places:\s*\(Array\.isArray\(parsed\?\.places\)[\s\S]*?\.slice\(0,\s*3\)\.map\(\(place\)/)
+  assert.match(source, /WORLD_EVIDENCE_MINIMAL_RETRY_PLACE_LIMIT = 6/)
+  assert.match(source, /props:\s*\[\]/)
+})
+
+test('step3 pass 1B minimal retry prompt uses the bounded selected packet coverage, not only the first three packets', () => {
+  const packets = [
+    { sceneId: 'scene_1', blockIds: [0], knownCharacterNames: ['David'], text: '[0] David is introduced.' },
+    { sceneId: 'scene_2', blockIds: [13], knownCharacterNames: ['David'], text: '[13] David waits in a quiet place.' },
+    { sceneId: 'scene_3', blockIds: [21], knownCharacterNames: ['David'], text: '[21] David watches sheep in the field.' },
+    { sceneId: 'scene_4', blockIds: [29], knownCharacterNames: ['David'], text: '[29] The armies camp in the Valley of Elah.' },
+    { sceneId: 'scene_5', blockIds: [41], knownCharacterNames: ['Goliath'], text: '[41] Goliath steps forward.' },
+    { sceneId: 'scene_6', blockIds: [62], knownCharacterNames: ['David'], text: '[62] David remembers earlier danger.' },
+    { sceneId: 'scene_7', blockIds: [66], knownCharacterNames: ['David'], text: '[66] David walks toward the battlefield.' },
+    { sceneId: 'scene_8', blockIds: [139], knownCharacterNames: ['Saul'], text: '[139] The Israelite army watches.' },
+    { sceneId: 'scene_9', blockIds: [180], knownCharacterNames: [], text: `[180] ${'x'.repeat(480)}TAIL_SHOULD_NOT_APPEAR` },
+  ]
+  const prompt = buildStep3WorldEvidenceMinimalRetryPrompt(
+    { places: [], props: [] },
+    '',
+    { sceneBoundedEvidencePackets: packets },
+  )
+
+  assert.ok(prompt.includes('Selected packet coverage: 8/9; packet text capped at 220 chars each'))
+  assert.match(prompt, /Valley of Elah/i)
+  assert.match(prompt, /battlefield/i)
+  assert.match(prompt, /Israelite army/i)
+  assert.doesNotMatch(prompt, /TAIL_SHOULD_NOT_APPEAR/i)
+  assert.ok(prompt.length < 2600)
+})
+
+test('step3 world packet selection preserves adjacent opposing camp evidence within the cap', () => {
+  const paragraphs = [
+    'David is introduced to the story.',
+    'David waits in a quiet place.',
+    'David watches sheep in the field.',
+    'The Philistine army encamped on one side of the Valley of Elah.',
+    'The Israelite army encamped on the other side of the Valley of Elah.',
+    'Goliath steps forward with heavy armor.',
+    'David remembers earlier danger.',
+    'David walks toward the battlefield.',
+    'The crowd cheers after the battle.',
+  ]
+  const script = paragraphs.join('\n\n')
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks: paragraphs,
+    scenes: [{ id: 'collapsed_scene', start_block_index: 0, end_block_index: paragraphs.length - 1 }],
+    knownCharacters: [{ name: 'David' }, { name: 'Goliath' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const packetText = packets.map((packet) => packet.text).join(' ')
+  const prompt = buildStep3WorldEvidenceMinimalRetryPrompt(
+    { places: [], props: [] },
+    '',
+    { sceneBoundedEvidencePackets: packets },
+  )
+
+  assert.ok(packets.length <= 8)
+  assert.match(packetText, /Philistine army encamped/i)
+  assert.match(packetText, /Israelite army encamped/i)
+  assert.match(prompt, /Selected packet coverage: 8\/8/i)
+  assert.match(prompt, /Philistine army encamped/i)
+  assert.match(prompt, /Israelite army encamped/i)
+  assert.doesNotMatch(prompt, /"props"/i)
+  assert.notDeepEqual(packets.map((packet) => packet.blockIds[0]), [0, 1, 2, 3, 4, 5, 6, 7])
+})
+
+test('step3 world review candidates preserve animal and creature evidence as diagnostics only', () => {
+  const reviewCandidates = buildWorldReviewCandidatesFromPackets([
+    {
+      sceneId: 'step3_scene_1_unit_1',
+      blockIds: [21],
+      text: '[21] David watches sheep in the field.',
+    },
+    {
+      sceneId: 'step3_scene_1_unit_2',
+      blockIds: [62, 63],
+      text: '[62] A lion and a bear threaten the sheep.',
+    },
+  ])
+  const labels = reviewCandidates.map((candidate) => candidate.label)
+
+  assert.ok(labels.includes('sheep'))
+  assert.ok(labels.includes('lion'))
+  assert.ok(labels.includes('bear'))
+  assert.ok(reviewCandidates.every((candidate) => candidate.category === 'animal_creature_review'))
+  assert.ok(reviewCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+})
+
+test('step3 pass 1B minimal places retry keeps places-only output bounded above three anchors', () => {
+  const result = compactWorldEvidenceMinimalRetryPayload({
+    places: [
+      'Quiet Place',
+      'Field',
+      'Valley of Elah',
+      'Philistine Camp',
+      'Israelite Camp',
+      'Battlefield',
+      'Overflow Place',
+    ].map((name, index) => ({
+      name,
+      description_en: `place ${index + 1}`,
+      sourceBlockIds: [index],
+    })),
+    props: [{ name: 'Sheep', description_en: 'livestock', sourceBlockIds: [1] }],
+  }, [createScene({ id: 'scene_all', start_block_index: 0, end_block_index: 10 })])
+
+  assert.equal(result.places.length, 6)
+  assert.deepEqual(result.props, [])
+  assert.equal(result.places.at(-1).name, 'Battlefield')
+})
+
+test('step3 world review diagnostics can preserve animal evidence outside selected packets', () => {
+  const blocks = [
+    'David watches sheep in the field.',
+    'David walks to the next place.',
+    'A lion and a bear threaten the flock later in the story.',
+  ]
+  const script = blocks.join('\n\n')
+  const reviewCandidates = buildWorldReviewCandidatesFromSourceEvidence({
+    script,
+    blocks,
+    scenes: [{ id: 'scene_1', start_block_index: 0, end_block_index: 2 }],
+    sceneBoundedEvidencePackets: [{
+      sceneId: 'step3_scene_1_unit_1',
+      blockIds: [0],
+      text: '[0] David watches sheep in the field.',
+    }],
+  })
+  const labels = reviewCandidates.map((candidate) => candidate.label.toLowerCase())
+
+  assert.ok(labels.includes('sheep'))
+  assert.ok(labels.includes('lion'))
+  assert.ok(labels.includes('bear'))
+  assert.ok(reviewCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+})
+
+test('step3 world review diagnostics scan full script evidence when saved projects have no blocks', () => {
+  const script = [
+    '\uB2E4\uC717\uC740 \uB4E4\uD310\uC5D0\uC11C \uC591\uC744 \uC9C0\uCF30\uC5B4\uC694.',
+    '\uD6C4\uBC18\uC5D0\uB294 \uC0AC\uC790\uC640 \uACF0\uC774 \uBB34\uB9AC\uB97C \uC704\uD611\uD588\uC5B4\uC694.',
+  ].join('\n\n')
+  const reviewCandidates = buildWorldReviewCandidatesFromSourceEvidence({
+    script,
+    blocks: [],
+    scenes: [],
+    sceneBoundedEvidencePackets: [],
+  })
+  const labels = reviewCandidates.map((candidate) => candidate.label || candidate.name || '')
+
+  assert.ok(labels.includes('\uC591'))
+  assert.ok(labels.includes('\uC0AC\uC790'))
+  assert.ok(labels.includes('\uACF0'))
+  assert.ok(reviewCandidates.every((candidate) => candidate.category === 'animal_creature_review'))
+  assert.ok(reviewCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+})
+
+test('step3 pass 1B minimal places retry adapter ignores schema-outside props', () => {
+  const result = compactWorldEvidenceMinimalRetryPayload({
+    places: [{
+      name: 'Valley of Elah',
+      description_en: 'battle valley',
+      sourceBlockIds: [4],
+    }],
+    props: [{
+      name: 'Sheep',
+      description_en: 'livestock in the field',
+      sourceBlockIds: [2],
+      propRole: 'persistent_prop',
+      actionEvidence: 'grazing',
+    }],
+  }, [
+    createScene({ id: 'scene_1', start_block_index: 0, end_block_index: 3 }),
+    createScene({ id: 'scene_2', start_block_index: 4, end_block_index: 8 }),
+  ])
+
+  assert.deepEqual(result.props, [])
+  assert.equal(result.places.length, 1)
+  assert.equal(result.places[0].name, 'Valley of Elah')
+  assert.deepEqual(result.places[0].sceneIds, ['scene_2'])
 })
 
 test('step3 final prop materialization preserves pass 1B sceneIds', () => {
@@ -7152,6 +7674,340 @@ test('step3 trusted existing aliases remain stronger than Latin surface checks',
   }, options), false)
 })
 
+test('step3 existing-character trust requires value-backed manual or approved authority', () => {
+  const step3Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const trustedEntryBody = step3Source.slice(
+    step3Source.indexOf('function isTrustedExistingCharacterEntry'),
+    step3Source.indexOf('function buildExistingCharacterAliasMap'),
+  )
+  assert.doesNotMatch(step3Source, /Boolean\(character\?\.manualOverride \|\| character\?\.manualOverrides\)/)
+  assert.match(step3Source, /hasExplicitFinalCharacterPersistenceAuthority\(character/)
+  assert.match(step3Source, /manualOverridesMeta:\s*\{[\s\S]*source:\s*'user_edit'/)
+  assert.doesNotMatch(trustedEntryBody, /hasTrustedAuthority/)
+  assert.doesNotMatch(trustedEntryBody, /source === 'manual_override'/)
+
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({ name: 'Milo', manualOverrides: {} }), false)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({ name: 'Milo', manualOverride: {} }), false)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({ name: 'Milo', manualOverrides: { styling: '   ' } }), false)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({ name: 'Milo', manualOverrides: { styling: 'user-selected silhouette' } }), false)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    manualOverrides: { styling: 'user-selected silhouette' },
+    manualOverridesMeta: { styling: { source: 'user_edit' } },
+  }), true)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    manualOverrides: { biometric: 'user-selected face notes' },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
+  }), true)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    manualOverride: { styling: 'user-selected legacy styling' },
+    manualOverrideMeta: { styling: { source: 'user_edit' } },
+  }), true)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      lifecycle: 'approved',
+    },
+  }), false)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      lifecycle: 'approved',
+      selectedValue: 'manual biometric notes',
+    },
+  }), false)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    manualOverrides: { biometric: 'manual biometric notes' },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      lifecycle: 'approved',
+      selectedValue: 'manual biometric notes',
+    },
+  }), true)
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({
+    name: 'Milo',
+    characterSheetAuthorityV2: {
+      biometric: {
+        selectedSource: 'trusted_prior',
+        lifecycle: 'approved',
+        selectedValue: 'approved prior biometric',
+      },
+    },
+  }), true)
+
+  const weakExistingMention = {
+    label: 'Milo',
+    sampleMentions: ['Milo.'],
+    sourceTypes: ['latin_name_surface'],
+  }
+  assert.equal(hasStrongStep3CharacterCandidateEvidence(weakExistingMention, {
+    existingAliasMap: new Map(),
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: () => false,
+  }), false)
+  assert.equal(hasStrongStep3CharacterCandidateEvidence(weakExistingMention, {
+    existingAliasMap: new Map([['milo', 'Milo']]),
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: () => false,
+  }), true)
+})
+
+test('step3 Korean character admission rejects predicate and action tokens while preserving valid names', () => {
+  const david = '\uB2E4\uC717'
+  const saul = '\uC0AC\uC6B8'
+  const goliath = '\uACE8\uB9AC\uC557'
+  const called = '\uBD88\uB800\uC5B4\uC694'
+  const fight = '\uC2F8\uC6B8'
+  const options = {
+    existingAliasMap: new Map(),
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: (sample = '') => new RegExp([david, saul, goliath, '\uC655', '\uC18C\uB144', '\uAC70\uC778'].join('|'), 'u').test(sample),
+  }
+
+  const accepted = [
+    { label: david, sampleMentions: [david + '\uC740 \uC591\uC744 \uCE58\uB294 \uC18C\uB144\uC774\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: saul, sampleMentions: ['\uC774\uC2A4\uB77C\uC5D8 \uC655 ' + saul + '\uC774 ' + david + '\uC744 ' + called + '.'], sourceTypes: ['hangul_token'] },
+    { label: goliath, sampleMentions: [goliath + '\uC740 \uD070 \uAC70\uC778\uC73C\uB85C \uC11C \uC788\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+  ].filter((entry) => hasStrongStep3CharacterCandidateEvidence(entry, options)).map((entry) => entry.label)
+
+  const rejected = [
+    { label: called, sampleMentions: [david + '\uC744 ' + called + '.', saul + '\uC655\uC774 ' + david + '\uC744 ' + called + '.'], sourceTypes: ['hangul_token'] },
+    { label: fight, sampleMentions: [goliath + '\uACFC ' + fight + ' \uC218 \uC788\uB294 \uC6A9\uAE30\uB97C \uC8FC\uC138\uC694.', '\uB098\uC640 ' + fight + ' \uC790\uAC00 \uC788\uB290\uB0D0.', '\uC790\uC2E0\uC758 \uAC11\uC637\uACFC ' + fight + ' \uBB34\uAE30\uB97C \uC8FC\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+  ].filter((entry) => !hasStrongStep3CharacterCandidateEvidence(entry, options)).map((entry) => entry.label)
+
+  assert.deepEqual(accepted, [david, saul, goliath])
+  assert.deepEqual(rejected, [called, fight])
+  assert.equal(looksLikeKoreanPredicateActionCandidate(called, david + '\uC744 ' + called + '.'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(fight, goliath + '\uACFC ' + fight + ' \uC218 \uC788\uB294 \uC6A9\uAE30\uB97C \uC8FC\uC138\uC694.'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(fight, '\uB108\uD76C \uC911\uC5D0\uC11C \uB098\uC640 ' + fight + ' \uC790\uAC00 \uC788\uB290\uB0D0?!'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(fight, '\uC790\uC2E0\uC758 \uAC11\uC637\uACFC ' + fight + ' \uBB34\uAE30\uB97C \uC8FC\uC5C8\uC5B4\uC694.'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(saul, saul + ' \uC655\uC740 ' + david + '\uC744 ' + called + '.'), false)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(saul, '\uC655 ' + saul + '\uC740 ' + david + '\uC744 ' + called + '.'), false)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(david + '\uC774\uC5D0\uC694', david + '\uC774\uC5D0\uC694.'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(saul + '\uC655\uC774', saul + '\uC655\uC774 ' + david + '\uC744 ' + called + '.'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(saul, saul + '\uC655\uC774 ' + david + '\uC744 ' + called + '.'), false)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(goliath + '\uC774\uC5C8\uC5B4\uC694', goliath + '\uC774\uC5C8\uC5B4\uC694.'), true)
+  assert.equal(looksLikeKoreanPredicateActionCandidate(goliath, goliath + '\uC774\uC5C8\uC5B4\uC694.'), false)
+})
+
+test('step3 Korean mention policy canonicalizes particles and defers groups without admitting ordinary targets', () => {
+  const david = '\uB2E4\uC717'
+  const saul = '\uC0AC\uC6B8'
+  const goliath = '\uACE8\uB9AC\uC557'
+  const olderBrother = '\uD615'
+  const olderBrothers = '\uD615\uB4E4'
+  const philistine = '\uBE14\uB808\uC14B'
+  const israel = '\uC774\uC2A4\uB77C\uC5D8'
+  const fight = '\uC2F8\uC6B8'
+
+  assert.deepEqual(
+    [goliath + '\uC740', goliath + '\uC774', goliath + '\uACFC', goliath + '\uB3C4'].map((value) => canonicalizeKoreanCharacterMention(value)),
+    [goliath, goliath, goliath, goliath]
+  )
+  assert.deepEqual(
+    [david + '\uC774', david + '\uC740', david + '\uACFC'].map((value) => canonicalizeKoreanCharacterMention(value)),
+    [david, david, david]
+  )
+
+  const options = {
+    existingAliasMap: new Map(),
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: (sample = '') => new RegExp([david, saul, goliath, '\uC655', '\uC18C\uB144', '\uAC70\uC778', '\uB300\uC7A5', '\uC804\uC0AC', '\uBAA9\uB3D9'].join('|'), 'u').test(sample),
+  }
+  const accepted = [
+    { label: david + '\uC774', sampleMentions: [david + '\uC774 \uC18D\uD55C ' + israel + ' \uBC31\uC131\uB4E4\uACFC \uD568\uAED8 \uC788\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: david, sampleMentions: ['\uC18C\uB144 ' + david + '\uC740 ' + saul + ' \uC655\uC5D0\uAC8C \uBD88\uB824 \uAC14\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: saul, sampleMentions: ['\uC655 ' + saul + '\uC774 ' + david + '\uC744 \uBD88\uB800\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: saul, sampleMentions: [israel + ' \uBC31\uC131\uC744 \uC774\uB044\uB294 \uC655 ' + saul + '\uB3C4 ' + david + '\uC744 \uBCF4\uC558\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: goliath + '\uC740', sampleMentions: [goliath + '\uC740 \uD070 \uAC70\uC778\uC774\uC790 \uC804\uC0AC\uC600\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: goliath, sampleMentions: [philistine + ' \uAD70\uB300\uC758 \uB300\uC7A5 ' + goliath + '\uC740 \uD070 \uAC70\uC778\uC774\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+  ].filter((entry) => hasStrongStep3CharacterCandidateEvidence(entry, options)).map((entry) => canonicalizeKoreanCharacterMention(entry.label))
+  assert.deepEqual(accepted, [david, david, saul, saul, goliath, goliath])
+
+  assert.equal(classifyKoreanNarrativeEntityCandidate(david, '\uC18C\uB144 ' + david + '\uC740 ' + saul + ' \uC655\uC5D0\uAC8C \uBD88\uB824 \uAC14\uC5B4\uC694.').entityType, 'character')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(saul, israel + ' \uBC31\uC131\uC744 \uC774\uB044\uB294 \uC655 ' + saul + '\uB3C4 ' + david + '\uC744 \uBCF4\uC558\uC5B4\uC694.').entityType, 'character')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(goliath, philistine + ' \uAD70\uB300\uC758 \uB300\uC7A5 ' + goliath + '\uC740 \uD070 \uAC70\uC778\uC774\uC5C8\uC5B4\uC694.').entityType, 'character')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(olderBrother, david + '\uC758 \uB450 ' + olderBrother + '\uC740 \uC804\uC7C1\uD130\uC5D0 \uC788\uC5C8\uC5B4\uC694.').entityType, 'role_group')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(olderBrothers, olderBrothers + '\uC740 \uC804\uC7C1\uD130\uC5D0\uC11C \uD568\uAED8 \uC788\uC5C8\uC5B4\uC694.').entityType, 'role_group')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(philistine, philistine + ' \uAD70\uB300\uAC00 ' + israel + ' \uC9C4\uC601\uC744 \uD5A5\uD574 \uC678\uCCE4\uC5B4\uC694.').entityType, 'group_faction')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(israel, israel + ' \uAD70\uB300\uAC00 \uC804\uC7C1\uD130\uC5D0 \uBAA8\uC600\uC5B4\uC694.').entityType, 'group_faction')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(fight, '\uB108\uD76C \uC911\uC5D0\uC11C \uB098\uC640 ' + fight + ' \uC790\uAC00 \uC788\uB290\uB0D0?!').entityType, 'reject')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(fight, '\uC790\uC2E0\uC758 \uAC11\uC637\uACFC ' + fight + ' \uBB34\uAE30\uB97C \uC8FC\uC5C8\uC5B4\uC694.').entityType, 'reject')
+  assert.equal(hasKoreanParticipantMentionContext(goliath, [goliath + '\uC740 \uD070 \uAC70\uC778\uC774\uC790 ' + philistine + '\uC758 \uB300\uC7A5\uC774\uC5C8\uC5B4\uC694.']), true)
+  assert.equal(hasKoreanParticipantMentionContext('\uBB34\uAE30', ['\uC790\uC2E0\uC758 \uAC11\uC637\uACFC ' + fight + ' \uBB34\uAE30\uB97C \uC8FC\uC5C8\uC5B4\uC694.']), false)
+})
+
+test('final character projection drops stale generated role and faction candidates unless explicit authority exists', () => {
+  const david = '\uB2E4\uC717'
+  const saul = '\uC0AC\uC6B8'
+  const goliath = '\uACE8\uB9AC\uC557'
+  const olderBrother = '\uD615'
+  const philistine = '\uBE14\uB808\uC14B'
+  const israel = '\uC774\uC2A4\uB77C\uC5D8'
+  const normalizeSurface = (value = '') => canonicalizeKoreanCharacterMention(String(value || '').trim())
+  const normalizeKey = (value = '') => normalizeSurface(value).toLowerCase()
+  const baseOptions = {
+    analysisTargetNames: [david, saul, goliath],
+    localAcceptedEntries: [
+      { label: david, sampleMentions: [david + '\uC774 \uC18D\uD55C ' + israel + ' \uBC31\uC131\uB4E4\uACFC \uD568\uAED8 \uC788\uC5C8\uC5B4\uC694.'] },
+      { label: saul, sampleMentions: ['\uC655 ' + saul + '\uC774 ' + david + '\uC744 \uBD88\uB800\uC5B4\uC694.'] },
+      { label: goliath, sampleMentions: [goliath + '\uC740 \uD070 \uAC70\uC778\uC73C\uB85C \uC11C \uC788\uC5C8\uC5B4\uC694.'] },
+    ],
+    diagnosticEntries: [
+      { label: olderBrother, entityType: 'role_group', rejectReason: 'role_group_deferred', sampleMentions: [david + '\uC758 ' + olderBrother + '\uC740 \uC804\uC7C1\uD130\uC5D0 \uC788\uC5C8\uC5B4\uC694.'] },
+      { label: philistine, entityType: 'group_faction', rejectReason: 'group_faction_deferred', sampleMentions: [philistine + ' \uAD70\uB300\uAC00 ' + israel + ' \uC9C4\uC601\uC744 \uD5A5\uD574 \uC678\uCCE4\uC5B4\uC694.'] },
+    ],
+    worldEvidencePackets: [{
+      text: david + '\uC758 ' + olderBrother + '\uC740 \uC804\uC7C1\uD130\uC5D0 \uC788\uC5C8\uC5B4\uC694. ' + philistine + ' \uAD70\uB300\uAC00 ' + israel + ' \uC9C4\uC601\uC744 \uD5A5\uD574 \uC678\uCCE4\uC5B4\uC694.',
+    }],
+    normalizeSurface,
+    normalizeKey,
+    classifyNarrativeEntity: classifyKoreanNarrativeEntityCandidate,
+    recurringRoleLabels: [olderBrother],
+  }
+
+  const names = [david, saul, goliath, olderBrother, philistine]
+  const projected = names.map((name) => classifyFinalCharacterProjectionCandidate({
+    ...baseOptions,
+    character: { name },
+    name,
+  }))
+  assert.deepEqual(
+    projected.filter((entry) => entry.retain).map((entry) => entry.normalizedName),
+    [david, saul, goliath]
+  )
+  assert.deepEqual(
+    projected.filter((entry) => !entry.retain).map((entry) => entry.rejectReason),
+    ['role_group_deferred', 'group_faction_deferred']
+  )
+
+  const emptyManualShell = classifyFinalCharacterProjectionCandidate({
+    ...baseOptions,
+    character: { name: olderBrother, manualOverrides: {} },
+    name: olderBrother,
+  })
+  assert.equal(emptyManualShell.retain, false)
+  assert.equal(emptyManualShell.rejectReason, 'role_group_deferred')
+  assert.equal(hasExplicitFinalCharacterPersistenceAuthority({ name: olderBrother, manualOverrides: {} }), false)
+
+  const actualManualValue = classifyFinalCharacterProjectionCandidate({
+    ...baseOptions,
+    character: {
+      name: olderBrother,
+      manualOverrides: { styling: 'user selected role participant sheet' },
+      manualOverridesMeta: { styling: { source: 'user_edit' } },
+    },
+    name: olderBrother,
+  })
+  assert.equal(actualManualValue.retain, true)
+  assert.equal(actualManualValue.hasExplicitPersistenceAuthority, true)
+
+  const approvedV2 = classifyFinalCharacterProjectionCandidate({
+    ...baseOptions,
+    character: {
+      name: philistine,
+      characterSheetAuthorityV2: {
+        biometric: {
+          selectedSource: 'detected_state',
+          lifecycle: 'approved',
+          selectedValue: 'approved individual character sheet',
+        },
+      },
+    },
+    name: philistine,
+  })
+  assert.equal(approvedV2.retain, true)
+
+  const trustedPrior = classifyFinalCharacterProjectionCandidate({
+    ...baseOptions,
+    character: {
+      name: olderBrother,
+      characterSheetBiometricProjection: {
+        selectedSource: 'trusted_prior',
+        lifecycle: 'approved',
+        selectedValue: 'trusted prior individual sheet',
+      },
+    },
+    name: olderBrother,
+  })
+  assert.equal(trustedPrior.retain, true)
+})
+
+test('step3 diagnostics preserve role and faction story actors outside ordinary character targets', () => {
+  const olderBrothers = '\uD615\uB4E4'
+  const david = '\uB2E4\uC717'
+  const philistine = '\uBE14\uB808\uC14B'
+  const israel = '\uC774\uC2A4\uB77C\uC5D8'
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.match(source, /deferred:\s*localCharacterCandidateBundle\.deferred/)
+  assert.match(source, /storyActorReviewCandidates:\s*buildDeferredStoryActorDiagnostics\(localCharacterCandidateBundle\)/)
+  assert.match(source, /deferred_non_individual_story_actor/)
+  assert.equal(classifyKoreanNarrativeEntityCandidate(olderBrothers, david + '\uC758 ' + olderBrothers + '\uC740 \uC804\uC7C1\uD130\uC5D0 \uC788\uC5C8\uC5B4\uC694.').entityType, 'role_group')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(philistine, philistine + ' \uAD70\uB300\uAC00 ' + israel + ' \uC9C4\uC601\uC744 \uD5A5\uD574 \uC678\uCCE4\uC5B4\uC694.').entityType, 'group_faction')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(israel, israel + ' \uAD70\uB300\uAC00 \uC804\uC7C1\uD130\uC5D0 \uBAA8\uC600\uC5B4\uC694.').entityType, 'group_faction')
+})
+
+test('biometric scaffold review prose uses neutral wording instead of gendered defaults', () => {
+  const prose = composeBiometricDescriptionFromSlots({
+    faceStructureHintEn: 'broad angular face',
+    eyeConstructionHintEn: 'large forward-facing eyes',
+    browHintEn: 'heavy brows',
+    noseMouthHintEn: 'strong nose and firm mouth',
+    bodyFrameHintEn: 'towering broad frame',
+  })
+
+  assert.match(prose, /The character's facial construction reads as/i)
+  assert.doesNotMatch(prose, /\bHer\b|\bHis\b/)
+})
+
+test('step3 admission invariant ignores dropped local noise but still blocks accepted targets disappearing', () => {
+  const david = '\uB2E4\uC717'
+  const called = '\uBD88\uB800\uC5B4\uC694'
+  const options = {
+    existingAliasMap: new Map(),
+    isRecurringRole: () => false,
+    hasHumanReferenceContext: (sample = '') => new RegExp([david, '\uC18C\uB144'].join('|'), 'u').test(sample),
+  }
+  const hasStrongCandidate = (entry) => hasStrongStep3CharacterCandidateEvidence(entry, options)
+  const normalizeCandidateKey = (value = '') => String(value || '').trim().toLowerCase()
+  const localNoiseDroppedByCap = [
+    { label: david, sampleMentions: [david + '\uC740 \uC591\uC744 \uCE58\uB294 \uC18C\uB144\uC774\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: called, sampleMentions: [david + '\uC744 ' + called + '.'], sourceTypes: ['hangul_token'] },
+  ]
+
+  const cleanResult = buildStep3AdmissionInvariantResult({
+    analysisCharacterIndexEntries: [localNoiseDroppedByCap[0]],
+    finalCharacters: [{ name: david }],
+    hasStrongCandidate,
+    normalizeCandidateKey,
+  })
+  assert.equal(cleanResult.message, '')
+  assert.deepEqual(cleanResult.acceptedHumanCandidates.map((entry) => entry.label), [david])
+
+  const missingAcceptedTarget = buildStep3AdmissionInvariantResult({
+    analysisCharacterIndexEntries: [localNoiseDroppedByCap[0]],
+    finalCharacters: [],
+    hasStrongCandidate,
+    normalizeCandidateKey,
+  })
+  assert.match(missingAcceptedTarget.message, new RegExp(david, 'u'))
+
+  const structuralRejectResult = buildStep3AdmissionInvariantResult({
+    analysisCharacterIndexEntries: [localNoiseDroppedByCap[1]],
+    finalCharacters: [],
+    hasStrongCandidate,
+    normalizeCandidateKey,
+  })
+  assert.equal(structuralRejectResult.message, '')
+})
+
 test('step3 recall sanity treats unlabeled multi-paragraph story input as scene-like for zero-location blocking', () => {
   const unlabeled = [
     'Mina waits near the greenhouse aisle.',
@@ -7259,6 +8115,9 @@ test('step3 analysis source canonicalizes final characters before precision gati
   assert.match(source, /function projectFinalCharacterRecordsForPrecision/)
   assert.match(source, /chars = projectFinalCharacterRecordsForPrecision\(chars, authorityInputCharacters, pipelineState\)/)
   assert.match(source, /finalCharacterProjection:/)
+  assert.match(source, /analysisTargetKeys/)
+  assert.match(source, /classifyFinalCharacterProjectionCandidate/)
+  assert.match(source, /deferred,/)
 })
 
 test('step3 analysis source sanitizes rerun authority input characters before prior resolution', () => {
@@ -7296,7 +8155,7 @@ test('step3 analysis source uses runAnalysis as the actual app-path verification
   assert.match(source, /const runVerificationHarness = useCallback\(async \(\) =>/)
   assert.match(source, /await runAnalysis\(\{\s*trigger:\s*`verification_harness_run_\$\{index \+ 1\}`/s)
   assert.match(source, /Step3 Verification/)
-  assert.match(source, /actual app path runAnalysis 기준 진단 및 3-run close gate/)
+  assert.match(source, /actual app path runAnalysis[\s\S]*3-run close gate/)
 })
 
 test('step3 analysis source adds skip rules before optional biometric recovery', () => {
@@ -7588,6 +8447,125 @@ test('review styling display prefers clean primary headline over noisy raw revie
   assert.equal(getCharacterSheetDisplayStyling(character), '')
 })
 
+test('review styling display removes malformed adjective-to-outfit joins without authority promotion', () => {
+  const character = {
+    name: 'David',
+    default_outfit_state_en: "David is in his simple shepherd's attire, consisting of a tunic and sandals.",
+    characterSheetVariantProjection: {
+      selectedSource: 'manual_override',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+      primaryHeadline: 'Hair treated as a cohesive mass with soft internal separation, framing a smooth, uncluttered silhouette',
+      reviewDisplay: "Hair treated as a cohesive mass with soft internal separation, framing a smooth, uncluttered silhouette. David is in his simple shepherd's attire, consisting of a tunic and sandals. uncluttered a simple tunic and sandals",
+      detectedState: {
+        stylingSummary: "Hair treated as a cohesive mass with soft internal separation, framing a smooth, uncluttered silhouette. David is in his simple shepherd's attire, consisting of a tunic and sandals. uncluttered a simple tunic and sandals",
+      },
+    },
+  }
+  const display = getCharacterSheetReviewStylingDisplay(character)
+
+  assert.match(display, /tunic and sandals/i)
+  assert.doesNotMatch(display, /uncluttered\s+a simple tunic/i)
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+})
+
+test('review styling display removes dangling axis labels and malformed fragment joins', () => {
+  const character = {
+    name: 'Goliath',
+    characterSheetVariantProjection: {
+      selectedSource: 'projected',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+      primaryHeadline: 'hair. a layered tunic silhouette, presenting a clean clothing silhouette',
+      reviewDisplay: 'hair. a layered tunic silhouette, presenting a clean clothing silhouette',
+    },
+  }
+  const display = getCharacterSheetReviewStylingDisplay(character)
+
+  assert.doesNotMatch(display, /^hair\b|\bhair[\s,.]+a layered/i)
+  assert.match(display, /layered tunic/i)
+  assert.match(display, /silhouette/i)
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+})
+
+test('review styling fallback does not promote AI draft text into the main styling paragraph', () => {
+  const stylingDraft = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateId: 'saul_style_draft',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    value: { detailText: 'royal robes with a muted palace palette' },
+    views: { reviewSummary: 'royal robes with a muted palace palette', uiBadge: 'AI draft' },
+  })
+  const character = {
+    name: 'Saul',
+    characterSheetCreativeDrafts: {
+      styling: {
+        primaryReviewCandidateId: 'saul_style_draft',
+        candidates: [stylingDraft],
+      },
+    },
+    characterSheetVariantProjection: {
+      selectedSource: 'projected',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+    },
+  }
+  const display = getCharacterSheetReviewStylingDisplay(character)
+
+  assert.match(character.characterSheetCreativeDrafts.styling.candidates[0].value.detailText, /royal robes/i)
+  assert.doesNotMatch(display, /AI draft|royal robes|palace palette/i)
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+})
+
+test('review styling fallback keeps body scale out of main styling display', () => {
+  const character = {
+    name: 'Goliath',
+    characterSheetVariantProjection: {
+      selectedSource: 'projected',
+      selectedValue: '',
+      lifecycle: 'needs_review',
+      primaryHeadline: 'A very tall giant, approximately 3 meters in height',
+      reviewDisplay: 'A very tall giant, approximately 3 meters in height',
+    },
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        candidateDisplay: {
+          biometric: 'The character has a very tall giant body frame, approximately 3 meters in height.',
+        },
+      },
+    },
+  }
+  const stylingDisplay = getCharacterSheetReviewStylingDisplay(character)
+  const biometricDisplay = getCharacterSheetReviewBiometricDisplay(character)
+
+  assert.equal(stylingDisplay, '')
+  assert.match(biometricDisplay, /very tall giant body frame/i)
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+})
+
+test('review biometric display dedupes repeated age-axis phrases without approving them', () => {
+  const character = {
+    name: 'Goliath',
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        reviewDisplay: { biometric: '' },
+        candidateDisplay: {
+          biometric: "large wide-set eyes, young-adult impression, young adult, young-adult impression. The character's young adult and a very tall giant frame",
+        },
+      },
+    },
+  }
+  const display = getCharacterSheetReviewBiometricDisplay(character)
+  const materialized = materializeCharacterSheetAuthority(character)
+
+  assert.equal((display.match(/young-adult impression/gi) || []).length, 1)
+  assert.doesNotMatch(display, /young-adult impression,\s*young adult,\s*young-adult impression/i)
+  assert.doesNotMatch(display, /young-adult impression,\s*The character's young adult/i)
+  assert.match(display, /very tall giant frame/i)
+  assert.equal(materialized.approvedPrompt.biometric, '')
+})
+
 test('buildSheetPrompt uses approved-only authority and never pulls review candidates into production prompt', () => {
   const prompt = buildSheetPrompt({
     name: 'Lead One',
@@ -7613,6 +8591,60 @@ test('step3 world review trace channels are not Step5 production prompt inputs',
 
   assert.doesNotMatch(step5Source, /worldMentionCandidates|worldReviewCandidates|worldRelationStates/)
   assert.doesNotMatch(renderStateSource, /worldMentionCandidates|worldReviewCandidates|worldRelationStates/)
+})
+
+test('sermon saved characters do not leak unprovenanced manual or review-only text into sheet prompts', () => {
+  const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
+  assert.equal((sermon.locations || []).length, 6)
+  assert.equal((sermon.props || []).length, 0)
+  const prompts = (sermon.characters || []).map((character) => buildSheetPrompt(character, ['neutral'], 'webtoon')).join('\n---\n')
+
+  assert.doesNotMatch(prompts, /AI draft:/i)
+  assert.doesNotMatch(prompts, /large forward-facing eyes with clear iris definition/i)
+  assert.doesNotMatch(prompts, /simple shepherd's attire/i)
+  assert.doesNotMatch(prompts, /Rugged giant, primal warrior/i)
+  assert.doesNotMatch(prompts, /young-adult impression/i)
+  assert.doesNotMatch(prompts, /uncluttered\s+a simple/i)
+})
+
+test('user-provenanced manual authority remains allowed in sheet prompts', () => {
+  const manualBiometric = 'rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines, thin understated brows, tiny nose and small mouth, compact head-to-body proportions'
+  const character = {
+    name: 'Manual Lead',
+    manualOverrides: { biometric: manualBiometric },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      selectedValue: manualBiometric,
+      userFacingDetailView: manualBiometric,
+    },
+  }
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.match(prompt, /rounded-soft face geometry/i)
+  assert.match(prompt, /\[BIOMETRIC IDENTITY\]: rounded-soft face geometry/i)
+})
+
+test('sermon saved world review candidates preserve animals as diagnostics only', () => {
+  const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
+  const worldEvidenceInput = sermon.step3AnalysisState?.candidateDiagnostics?.worldEvidenceInput || {}
+  const rawSavedLabels = (worldEvidenceInput.worldReviewCandidates || [])
+    .map((candidate) => candidate.label || candidate.name || '')
+    .join(' ')
+  const recomputedLabels = buildWorldReviewCandidatesFromSourceEvidence({
+    script: sermon.script || '',
+    blocks: sermon.blocks || [],
+    scenes: sermon.scenes || [],
+    sceneBoundedEvidencePackets: worldEvidenceInput.sceneBoundedEvidencePackets || [],
+  })
+    .map((candidate) => candidate.label || candidate.name || '')
+    .join(' ')
+
+  assert.equal((sermon.props || []).length, 0)
+  assert.equal(typeof rawSavedLabels, 'string')
+  assert.match(recomputedLabels, /\uC591/u)
+  assert.match(recomputedLabels, /\uC0AC\uC790/u)
+  assert.match(recomputedLabels, /\uACF0/u)
 })
 
 test('approved prompt path stays strict while edit/review path can use diagnostics display candidates', () => {
@@ -7721,6 +8753,123 @@ test('biometric state phrase stays non-approved and richer preferred candidate r
   assert.match(materialized.diagnostics.candidateDisplay.biometric || '', /rounded-soft face geometry|wide-set eyes|head-to-body/i)
   assert.doesNotMatch(materialized.diagnostics.reviewDisplay.biometric || '', /just[\s-]*wok(?:e|en)|sleepy|tired/i)
   assert.equal(materialized.biometricDecision.selectedSource, 'projected')
+})
+
+test('empty manual override shell does not approve biometric projection prose', () => {
+  const corruptedBiometric = 'large forward-facing eyes with clear iris definition and sparse lashes, brows, and tiny nose and small neutral mouth, brows. smaller compact impression, smaller compact impression, The character compact head-to-body ratio emphasizing head presence'
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'David',
+    manualOverrides: {},
+    biometric_description_en: corruptedBiometric,
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      selectedValue: corruptedBiometric,
+      userFacingDetailView: corruptedBiometric,
+      lifecycle: 'approved',
+    },
+  })
+
+  assert.notEqual(materialized.biometricDecision.selectedSource, 'manual_override')
+  assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+})
+
+test('unprovenanced non-empty manual override remains review-only and out of sheet prompt', () => {
+  const contaminatedManual = 'large wide-set eyes, young-adult impression, invented face scaffold'
+  const character = {
+    name: 'David',
+    manualOverrides: { biometric: contaminatedManual },
+    biometric_description_en: contaminatedManual,
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      selectedValue: contaminatedManual,
+      userFacingDetailView: contaminatedManual,
+      lifecycle: 'approved',
+    },
+  }
+  const materialized = materializeCharacterSheetAuthority(character)
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.notEqual(materialized.biometricDecision.selectedSource, 'manual_override')
+  assert.notEqual(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.doesNotMatch(prompt, /invented face scaffold|young-adult impression/i)
+})
+
+test('actual manual biometric override still approves through explicit manual value', () => {
+  const manualBiometric = 'rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines, thin understated brows, tiny nose and small mouth, compact head-to-body proportions'
+  const step3Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const manageSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\CharacterManageModal.jsx', 'utf8')
+  const materialized = materializeCharacterSheetAuthority({
+    name: 'Ella',
+    manualOverrides: { biometric: manualBiometric },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      selectedValue: manualBiometric,
+      userFacingDetailView: manualBiometric,
+    },
+  }, {
+    manualOverride: { biometric: manualBiometric },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
+  })
+
+  assert.equal(materialized.biometricDecision.selectedSource, 'manual_override')
+  assert.equal(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.legacyFields.biometric_description_en, manualBiometric)
+  assert.equal(materialized.approvedPrompt.biometric, manualBiometric)
+  assert.match(step3Source, /manualOverridesMeta:\s*\{[\s\S]*biometric:\s*\{\s*source:\s*'user_edit'/)
+  assert.match(step3Source, /manualOverridesMeta:\s*\{[\s\S]*styling:\s*\{\s*source:\s*'user_edit'/)
+  assert.match(manageSource, /manualOverridesMeta:\s*\{[\s\S]*biometric:\s*\{\s*source:\s*'user_edit'/)
+  assert.match(manageSource, /manualOverridesMeta:\s*\{[\s\S]*styling:\s*\{\s*source:\s*'user_edit'/)
+})
+
+test('biometric summary does not duplicate derived compact scale when body frame is present', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'David',
+        firstAppearanceBlockId: 0,
+        faceStructureHintEn: 'simplified oval-to-round face structure',
+        faceStructureEvidenceBlockIds: [0],
+        eyeConstructionHintEn: 'large forward-facing eyes',
+        eyeConstructionEvidenceBlockIds: [0],
+        browHintEn: 'thin understated brows',
+        browEvidenceBlockIds: [0],
+        noseMouthHintEn: 'tiny nose and small neutral mouth',
+        noseMouthEvidenceBlockIds: [0],
+        bodyFrameHintEn: 'compact head-to-body ratio emphasizing head presence',
+        bodyFrameEvidenceBlockIds: [0],
+        ageBandHintEn: 'young boy',
+        ageBandEvidenceBlockIds: [0],
+      }],
+      props: [],
+      places: [],
+    },
+    characterDrafts: [{
+      name: 'David',
+      biometric_description_en: '',
+      base_styling_core_en: '',
+      styling_description_en: '',
+      removable_layers: [],
+      generated_variants: [],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['David'], start_block_index: 0, end_block_index: 0 })],
+  })
+  const character = result.characters[0]
+  const summary = [
+    character.characterSheetPrincipleState?.userFacing?.preferredBiometricSummary || '',
+    character.characterSheetBiometricProjection?.reviewDisplay || '',
+    character.biometric_description_en || '',
+  ].join(' ')
+
+  assert.match(summary, /compact head-to-body ratio emphasizing head presence/i)
+  assert.doesNotMatch(summary, /smaller compact impression/i)
+  assert.doesNotMatch(summary, /compact impression,\s*compact impression/i)
 })
 
 test('biometric candidate sanitizer removes dangling seam artifacts after state phrase stripping', () => {
@@ -9131,6 +10280,24 @@ test('creative styling draft with boundary bleed is retained with review-only wa
   assert.equal(materialized.legacyFields.base_styling_core_en, '')
 })
 
+test('creative draft warning text dedupes repeated review warning phrases', () => {
+  const candidate = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateKind: 'design_default_candidate',
+    value: {
+      detailText: 'holding a letter while wearing a simple dress',
+    },
+    views: {
+      warningText: 'Boundary review required for review-only candidate. Boundary review required for review-only candidate.',
+    },
+    approvalBlockers: ['review_required'],
+  })
+  const repeatedCandidateWarnings = candidate.views.warningText.match(/Boundary review required for review-only candidate/g) || []
+
+  assert.equal(repeatedCandidateWarnings.length, 1)
+  assert.equal(candidate.authorityLevel, 'non_canonical')
+})
+
 test('creative styling lane output keeps boundary diagnostics without deleting candidate', () => {
   const candidates = generateCreativeStylingDraftCandidates({
     generatedOutput: {
@@ -9345,6 +10512,48 @@ test('creative draft read helper resolves slot primary review candidate only', (
   assert.equal(view.authorityLevel, 'non_canonical')
   assert.ok(Array.isArray(view.approvalBlockers))
   assert.ok(view.approvalBlockers.includes('review_required'))
+})
+
+test('stale biometric creative draft display neutralizes gendered scaffold pronouns', () => {
+  const staleCandidate = normalizeCreativeDraftCandidate({
+    slot: 'biometric',
+    candidateId: 'stale_biometric_candidate',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    sourceKind: 'pass_2r_recovery',
+    sourcePass: 'pass_2r_biometric_recovery',
+    approvalBlockers: ['enrichment_only_not_authority'],
+    value: {
+      detailText: 'Her facial construction reads as broad facial planes. Her supporting biometric anchors include compact proportions.',
+    },
+    views: {
+      reviewSummary: 'Her facial construction reads as broad facial planes.',
+      uiBadge: 'AI draft',
+    },
+  })
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_david', name: 'David' }, { sourceScriptHash: 'script_a' }),
+      biometric: {
+        candidates: [staleCandidate],
+        primaryReviewCandidateId: staleCandidate.candidateId,
+      },
+    },
+    { sourceScriptHash: 'script_a' }
+  )
+  const view = getCreativeDraftPrimaryReviewCandidate({
+    id: 'char_david',
+    name: 'David',
+    characterSheetCreativeDrafts: drafts,
+  }, 'biometric')
+  const normalizedCandidate = drafts.biometric.candidates[0]
+  assert.equal(view.hasCreativeDraft, true)
+  assert.doesNotMatch(normalizedCandidate.value.detailText, /\bHer facial\b|\bHis facial\b/)
+  assert.doesNotMatch(normalizedCandidate.views.reviewSummary, /\bHer facial\b|\bHis facial\b/)
+  assert.match(normalizedCandidate.views.reviewSummary, /The character's facial construction/)
+  assert.equal(staleCandidate.authorityLevel, 'non_canonical')
+  assert.ok(staleCandidate.prohibitedUsage.includes('production_prompt'))
 })
 
 test('creative draft read helper returns empty slot snapshot when candidate is missing', () => {
@@ -10036,7 +11245,7 @@ test('step3 analysis source excludes rejected weak character candidates from wor
 test('step3 analysis source retries world and character evidence after MAX_TOKENS with minimal schemas', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
 
-  assert.match(source, /route:\s*'world_evidence_minimal_retry'/)
+  assert.match(source, /route:\s*'world_evidence_minimal_places_retry'/)
   assert.match(source, /buildStep3WorldEvidenceMinimalRetryPrompt/)
   assert.match(source, /STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA/)
   assert.match(source, /compactWorldEvidenceMinimalRetryPayload/)
@@ -10044,7 +11253,14 @@ test('step3 analysis source retries world and character evidence after MAX_TOKEN
   assert.match(source, /buildStep3CharacterScopedEvidenceMinimalRetryPrompt/)
   assert.match(source, /STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA/)
   assert.match(source, /compactCharacterEvidenceMinimalRetryPayload/)
-  assert.match(source, /retryMode:\s*'minimal_retry'/)
+  assert.match(source, /retryMode:\s*'minimal_places_retry'/)
+})
+
+test('step3 analysis source passes the in-scope script into world review diagnostics', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.doesNotMatch(source, /script:\s*scriptText\b/)
+  assert.match(source, /buildWorldReviewCandidatesFromSourceEvidence\(\{\s*script,\s*blocks,\s*scenes:\s*analysisScenes,\s*sceneBoundedEvidencePackets,/)
 })
 
 test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {

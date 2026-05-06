@@ -33,6 +33,14 @@ function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '
   const manualValue = (nextBiometric || '').trim()
   return applyMaterializedCharacterSheetAuthority({
     ...character,
+    manualOverrides: {
+      ...(character?.manualOverrides && typeof character.manualOverrides === 'object' ? character.manualOverrides : {}),
+      biometric: manualValue,
+    },
+    manualOverridesMeta: {
+      ...(character?.manualOverridesMeta && typeof character.manualOverridesMeta === 'object' ? character.manualOverridesMeta : {}),
+      biometric: { source: 'user_edit' },
+    },
     biometric_description_en: manualValue,
     characterSheetBiometricProjection: {
       ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
@@ -45,6 +53,7 @@ function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '
   }, {
     detailTier: character?.characterSheetPrincipleState?.detailTier || '',
     manualOverride: { biometric: manualValue },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
   })
 }
 
@@ -52,6 +61,14 @@ function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
   const manualValue = (nextStyling || '').trim()
   return applyMaterializedCharacterSheetAuthority({
     ...character,
+    manualOverrides: {
+      ...(character?.manualOverrides && typeof character.manualOverrides === 'object' ? character.manualOverrides : {}),
+      styling: manualValue,
+    },
+    manualOverridesMeta: {
+      ...(character?.manualOverridesMeta && typeof character.manualOverridesMeta === 'object' ? character.manualOverridesMeta : {}),
+      styling: { source: 'user_edit' },
+    },
     base_styling_core_en: manualValue,
     characterSheetVariantProjection: {
       ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
@@ -65,6 +82,7 @@ function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
   }, {
     detailTier: character?.characterSheetPrincipleState?.detailTier || '',
     manualOverride: { styling: manualValue },
+    manualOverridesMeta: { styling: { source: 'user_edit' } },
   })
 }
 

@@ -141,10 +141,19 @@ function stripRemovableLayerFromBaseHint(value = '', removablePhrases = []) {
     .replace(/^[,.;:\s]+|[,.;:\s]+$/g, ''))
 }
 
+function splitWarningText(value = '') {
+  const normalized = normalizeText(value)
+  if (!normalized) return []
+  return normalized
+    .split(/(?<=[.!?])\s+|;\s*/)
+    .map((entry) => normalizeText(entry))
+    .filter(Boolean)
+}
+
 function joinWarningText(values = []) {
   return uniq(
     asArray(values)
-      .map((entry) => normalizeText(entry))
+      .flatMap((entry) => splitWarningText(entry))
       .filter(Boolean)
   ).join(' ')
 }
@@ -209,8 +218,19 @@ function canonicalLabelsFromText(value = '') {
   return [compact.slice(0, 64)]
 }
 
+function neutralizeBiometricReviewPronouns(text = '') {
+  const normalized = normalizeText(text)
+  if (!normalized) return ''
+  return normalized
+    .replace(/\b(?:Her|His)\s+facial\s+construction\s+reads\s+as\b/g, "The character's facial construction reads as")
+    .replace(/\b(?:Her|His)\s+facial\s+construction\b/g, "The character's facial construction")
+    .replace(/\b(?:Her|His)\s+supporting\s+biometric\s+anchors\s+include\b/g, "The character's supporting biometric anchors include")
+    .replace(/\b(?:Her|His)\s+supporting\s+biometric\s+anchors\b/g, "The character's supporting biometric anchors")
+}
+
 function normalizeCandidateValue(value = {}, slot = 'fullCharacter') {
-  const detailText = normalizeText(value?.detailText || value?.text || value?.raw || '')
+  const rawDetailText = normalizeText(value?.detailText || value?.text || value?.raw || '')
+  const detailText = slot === 'biometric' ? neutralizeBiometricReviewPronouns(rawDetailText) : rawDetailText
   const canonicalLabels = uniq([
     ...asArray(value?.canonicalLabels).map((entry) => normalizeText(entry).toLowerCase()),
     ...canonicalLabelsFromText(detailText),
@@ -757,6 +777,9 @@ export function normalizeCreativeDraftCandidate(candidate = {}, context = {}) {
   const slot = normalizeSlot(candidate?.slot || context?.slot)
   const normalizedValue = normalizeCandidateValue(candidate?.value || {}, slot)
   const detailText = normalizeText(normalizedValue?.detailText || '')
+  const reviewSummary = slot === 'biometric'
+    ? neutralizeBiometricReviewPronouns(candidate?.views?.reviewSummary || detailText)
+    : normalizeText(candidate?.views?.reviewSummary || detailText)
   const detailLevel = normalizeNameToken(candidate?.detailLevel) || classifyDetailLevel(detailText)
   const evidenceSupport = normalizeNameToken(candidate?.evidenceSupport) || 'none'
   const approvalBlockers = uniq([
@@ -795,7 +818,7 @@ export function normalizeCreativeDraftCandidate(candidate = {}, context = {}) {
     prohibitedUsage: withRequiredProhibitedUsage(candidate?.prohibitedUsage),
     value: normalizedValue,
     views: {
-      reviewSummary: normalizeText(candidate?.views?.reviewSummary || detailText),
+      reviewSummary,
       uiBadge: normalizeText(candidate?.views?.uiBadge || 'AI draft'),
       warningText: normalizeText(candidate?.views?.warningText),
     },

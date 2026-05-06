@@ -461,22 +461,8 @@ export const STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA = {
         required: ['name', 'description_en', 'sourceBlockIds'],
       },
     },
-    props: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          name: { type: 'STRING' },
-          description_en: { type: 'STRING' },
-          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
-          propRole: { type: 'STRING' },
-          actionEvidence: { type: 'STRING' },
-        },
-        required: ['name', 'description_en', 'sourceBlockIds', 'propRole', 'actionEvidence'],
-      },
-    },
   },
-  required: ['places', 'props'],
+  required: ['places'],
 }
 
 export const STEP3_CHARACTER_INDEX_SCHEMA = {
@@ -578,7 +564,7 @@ export const STEP3_TOKEN_BUDGETS = {
 export const STEP3_PASS_VERSIONS = {
   pass_0_character_index: 'v2',
   pass_1a_character_evidence: 'v5',
-  pass_1b_world_evidence: 'v5',
+  pass_1b_world_evidence: 'v6',
   pass_2_character_synthesis: 'v4',
   pass_2c_creative_styling_generation: 'v3',
   pass_2r_biometric_recovery: 'v3',
@@ -1294,14 +1280,21 @@ ${scenePacketLines || '(none)'}`
 }
 
 export function buildStep3WorldEvidenceMinimalRetryPrompt(candidates = {}, customStyleDescription = '', options = {}) {
-  const packetLines = (Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : [])
-    .slice(0, 3)
+  const allPackets = Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : []
+  const maxRetryPackets = Number.isFinite(options?.maxRetryPackets)
+    ? Math.max(1, Math.min(Math.floor(options.maxRetryPackets), 10))
+    : 8
+  const maxRetryPacketChars = Number.isFinite(options?.maxRetryPacketChars)
+    ? Math.max(120, Math.min(Math.floor(options.maxRetryPacketChars), 320))
+    : 220
+  const selectedPackets = allPackets.slice(0, maxRetryPackets)
+  const packetLines = selectedPackets
     .map((packet, index) => [
       `[scene packet ${index + 1}]`,
       `sceneId=${packet?.sceneId || ''}`,
       `blockIds=${Array.isArray(packet?.blockIds) ? packet.blockIds.join(', ') : '(none)'}`,
       `knownCharacters=${Array.isArray(packet?.knownCharacterNames) ? packet.knownCharacterNames.join(', ') : '(none)'}`,
-      `text=${String(packet?.text || '').slice(0, 420)}`,
+      `text=${String(packet?.text || '').slice(0, maxRetryPacketChars)}`,
     ].join(' ; '))
     .join('\n')
   const localPlaceHints = (Array.isArray(candidates?.places) ? candidates.places : [])
@@ -1319,27 +1312,24 @@ export function buildStep3WorldEvidenceMinimalRetryPrompt(candidates = {}, custo
 
 Return ONLY this minimal retry JSON schema:
 {
-  "places": [{ "name": "", "description_en": "", "sourceBlockIds": [] }],
-  "props": [{ "name": "", "description_en": "", "sourceBlockIds": [], "propRole": "", "actionEvidence": "" }]
+  "places": [{ "name": "", "description_en": "", "sourceBlockIds": [] }]
 }
 
 Minimal retry rules:
-- at most 3 places and at most 2 props
+- places-only salvage; do not return props in this retry
+- at most 6 places
 - short names, one short description phrase
 - sourceBlockIds must reference the packet block ids that support the item
-- propRole must be one of: handled_prop, persistent_prop, wearable_or_costume, holder_or_accessory, set_surface_or_dressing, uncertain
-- actionEvidence must be a short verb/context phrase such as carried, held, opened, studied, wrapped, worn, taken_off, clipped, on_table, or empty
 - no quotes, no relation graph, no holder graph, no long prose
 - do not extract every atmospheric noun
-- prioritize carried/held/opened/studied/wrapped persistent objects over worn/taken-off clothing
-- worn, put-on, taken-off, or no-longer-wearing outerwear/costume belongs to character wardrobe evidence, not final props
-- holder slots/accessories/set surfaces are lower priority than persistent handled objects
+- prioritize explicit scene/location anchors and set/environment anchors
 - empty arrays are allowed when not supported
 
 Local place hints: ${localPlaceHints}
-Local prop hints: ${localPropHints}
+Local prop hints, for context only: ${localPropHints}
 
 Scene-bounded compact evidence packets:
+Selected packet coverage: ${selectedPackets.length}/${allPackets.length}; packet text capped at ${maxRetryPacketChars} chars each.
 ${packetLines || '(none)'}`
 }
 
@@ -2022,7 +2012,8 @@ The reference image governs art style (line quality, shading, color treatment) o
   const lockProfile = principleState?.lockProfile || {}
   const referenceInfluencePolicy = principleState?.referenceInfluencePolicy || {}
   const castContrastProfile = principleState?.castContrastProfile || {}
-  const principleLines = [
+  const canUseSheetPrinciples = Boolean(biometric || baseStyling || variantDescription)
+  const principleLines = canUseSheetPrinciples ? [
     lockProfile?.silhouetteBodyFrame?.silhouetteFamily || lockProfile?.silhouetteBodyFrame?.bodyFrame
       ? `- Lock silhouette/body frame: ${[lockProfile?.silhouetteBodyFrame?.silhouetteFamily, lockProfile?.silhouetteBodyFrame?.bodyFrame].filter(Boolean).join('; ')}.`
       : '',
@@ -2036,7 +2027,7 @@ The reference image governs art style (line quality, shading, color treatment) o
     Number.isInteger(castContrastProfile?.minimumDistinctAxes)
       ? `- Preserve cast contrast. Do not collapse this character below ${castContrastProfile.minimumDistinctAxes} distinct cast-level axes when peers exist.`
       : '',
-  ].filter(Boolean)
+  ].filter(Boolean) : []
   const principleBlock = principleLines.length > 0
     ? `[CHARACTER SHEET PRINCIPLES]
 ${principleLines.join('\n')}`

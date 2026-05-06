@@ -5,6 +5,7 @@ import {
   variantLooksDistinctFromBase,
 } from './variantPolicy.js'
 import {
+  hasUserProvenancedManualOverride,
   materializeCharacterSheetAuthority,
   normalizeAuthoritySourceV2,
 } from './characterSheetAuthorityV2.js'
@@ -18,12 +19,19 @@ const ANTI_STATE_RE = /\b(without|no\s+\w+|no\s+longer\s+wearing|not\s+wearing|b
 const ABSENCE_WARDROBE_STATE_TYPE_RE = /^(?:off|removed|not_worn|not-worn|absent|without|no_layer)$/i
 const ABSENCE_WARDROBE_STATE_TEXT_RE = /\b(?:has\s+taken\s+off|have\s+taken\s+off|taken\s+off|takes?\s+off|taking\s+off|removed|removes?|no\s+longer\s+wearing|not\s+wearing|without)\b/i
 const PROP_LIKE_LAYER_RE = /\b(hydrangea|bouquet|flower|letter|photo|photograph|bottle|book|bag|basket|umbrella|boat|oar)\b/i
+const WEARABLE_ARMOR_LAYER_RE = /\b(?:armor|armour|helmet|greaves?|shin guards?|leg guards?|leg armor|leg protection|breastplate|mail|cuirass)\b|(?:투구|갑옷|정강이\s*보호대)/iu
+const ARMOR_HEAD_LAYER_RE = /\bhelmet\b|투구/iu
+const ARMOR_TORSO_LAYER_RE = /\b(?:scale\s+armor|mail|breastplate|cuirass|armor|armour)\b|(?:비늘\s*갑옷|갑옷)/iu
+const ARMOR_LEG_LAYER_RE = /\b(?:greaves?|shin guards?|leg guards?|leg armor|leg protection)\b|정강이\s*보호대/iu
 const DIRECTORIAL_RE = /\b(moves? with the wind|windblown|flutters?|fluttering|streams? behind|glowing in|bathed in|illuminated by|caught in the breeze|blowing in the breeze|swaying|swayed by the wind|in the breeze|in dawn light|under the bright|soft dawn light)\b/i
 const TRANSIENT_BODY_ACTION_RE = /\b(standing|looking|bending|approaching|running|walking|leaning|reaching|turning|facing|toward|down|deck|gaze|gazes)\b/i
 const SCENE_LOCATION_STYLING_RE = /\b(on|at|in|inside|outside|toward|from|near|beside|by|through|room|window|table|alley|street|path|river|riverside|dock|pier|boat|deck|shore|waterside|scene|camera|gaze|looking|standing|running|walking|approaching|bending|reaching)\b/i
 const STATE_TRANSITION_RE = /\b(puts?\s+on|putting\s+on|slips?\s+on|slipping\s+on|throws?\s+on|throwing\s+on|takes?\s+off|taking\s+off|removes?|removed|buttons?|unbuttons?|wraps?|wrapped|dons?|donning|wears?\s+after)\b/i
 const CARRIED_PROP_STYLING_CLAUSE_RE = /\b(carries|carrying|carried|holds?|holding|held|opens?|opened|studies|studied|pockets?|pocketed|hands?|handed)\b/i
 const PROP_HOLDER_RELATION_STYLING_RE = /\b(?:carrying|carries|holding|holds|opening|opened|studying|studied|pocketing|pocketed|handing|handed|clipped\s+to|attached\s+to|tucked\s+into)\b/i
+const DEFAULT_OUTFIT_CLOTHING_BASELINE_RE = /\b(?:dress|uniform|tunic|robe|shirt|blouse|trousers|pants|skirt|boots?|sandals?|shoes?|garments?|outfit)\b/i
+const DEFAULT_OUTFIT_ACTION_EVIDENCE_RE = /\b(?:plays?|playing|sings?|singing|performs?|performing|wields?|wielding|uses?|using|fights?|fighting|throws?|throwing|shoots?|shooting|strikes?|striking)\b/i
+const DEFAULT_OUTFIT_EQUIPMENT_EVIDENCE_RE = /\b(?:weapons?|spear(?:head)?|javelin|sword|shield|bow|arrow|sling|stone|stones|armor|armour|helmet|greaves?|instrument|lyre|harp|tool)\b/i
 const COLOR_RE = /\b(cream|pink|light pink|forest green|green|navy|dark navy|beige|brown|dark brown|blue|white|black)\b/i
 const FACE_STRUCTURE_RE = /\b(face|jaw|cheek|oval|round(?:ed)?|angular|soft face|sharp face|heart-shaped)\b/i
 const EYE_CONSTRUCTION_RE = /\b(eyes?|wide-set|close-set|almond(?:-shaped)?|round eyes?|hooded eyes?|heavy-lidded|double eyelids?|monolids?|clean outlines?|minimal internal detail|soft-lidded)\b/i
@@ -342,7 +350,22 @@ function collectDetectedRemovableLayerNotes(character = {}) {
   ]
     .map((value) => cleanSentenceArtifacts(value))
     .filter(Boolean)
-  return uniq([...explicitLayers, ...labelledNotes])
+  return dedupeRemovableLayerNotesByFamily([...explicitLayers, ...labelledNotes])
+}
+
+function dedupeRemovableLayerNotesByFamily(values = []) {
+  const kept = []
+  const seen = new Set()
+  asArray(values).forEach((value) => {
+    const note = cleanSentenceArtifacts(value)
+    if (!note) return
+    const family = removableLayerFamilyKey(note)
+    const key = family || normalizeText(note).toLowerCase()
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    kept.push(note)
+  })
+  return kept
 }
 
 function collectDetectedGeneratedVariantNotes(character = {}, removableLayers = []) {
@@ -593,16 +616,90 @@ function pickReviewOrCandidateDisplay(materialized = {}, axis = 'biometric') {
   return sanitizeApprovedSheetText(materialized?.diagnostics?.candidateDisplay?.[axis] || '')
 }
 
+function normalizeReviewOnlyDisplayArtifacts(value = '') {
+  let text = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(value))
+  if (!text) return ''
+  text = text
+    .replace(/^(?:hair|face|body|palette|silhouette|outfit|garment|styling)\.\s*/i, '')
+    .replace(/(^|[.!?;]\s*)(?:hair|face|body|palette|silhouette|outfit|garment|styling)\.\s+(?=(?:a|an|the)\s+)/gi, '$1')
+    .replace(/\byoung[- ]adult impression,\s*young adult,\s*young[- ]adult impression\b/gi, 'young-adult impression')
+    .replace(/\byoung[- ]adult impression,\s*young adult\b/gi, 'young-adult impression')
+    .replace(/\byoung[- ]adult impression,\s*The character's young[- ]adult and\s*/gi, 'young-adult impression; The character is ')
+    .replace(/\b(?:smooth|uncluttered|clean)\s+(?=(?:a|an|the)\s+)/gi, '')
+  const commaFragments = text.split(',').map((fragment) => cleanSentenceArtifacts(fragment)).filter(Boolean)
+  if (commaFragments.length > 1) {
+    const kept = commaFragments.filter((fragment) => !/^(?:hair|face|body|palette|silhouette|outfit|garment|styling)$/i.test(normalizeText(fragment)))
+    if (kept.length > 0) text = kept.join(', ')
+  }
+  text = text
+    .replace(/^A\s+([^,.;!?]{2,40}),\s+presenting\s+a\s+([^.!?;]+)$/i, 'A $1 $2')
+    .replace(/\b(A\s+[^.]*\bsilhouette)\.\s+presenting\s+a\s+[^.]*\bsilhouette\b/gi, '$1')
+    .replace(/\b(young[- ]adult impression),\s*young adult,\s*The character's young adult and\s*/gi, '$1; The character is ')
+    .replace(/\b(young adult),\s*The character's young adult and\s*/gi, '$1; The character is ')
+    .replace(/\b([a-z][\w'-]*)\s+\1\b/gi, '$1')
+  return cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(text))
+}
+
 export function getCharacterSheetReviewBiometricDisplay(character = {}) {
-  return pickReviewOrCandidateDisplay(materializeAuthority(character), 'biometric')
+  const materializedDisplay = pickReviewOrCandidateDisplay(materializeAuthority(character), 'biometric')
+  const directDiagnostics = normalizeText(
+    character?.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric
+    || character?.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.biometric
+    || ''
+  )
+  return normalizeReviewOnlyDisplayArtifacts(materializedDisplay || directDiagnostics)
+}
+
+function hasStylingOrGarmentCueForDisplay(value = '') {
+  const text = normalizeText(value)
+  return Boolean(
+    hasGarmentDetailCue(text)
+    || HAIR_RE.test(text)
+    || FOOTWEAR_RE.test(text)
+    || extractPaletteFamily(text)
+    || /\b(?:palette|color|uniform|robe|tunic|attire|clothing|garment|armor|armour)\b/i.test(text)
+  )
+}
+
+function isBodyScaleOnlyStylingFragment(value = '') {
+  const text = normalizeText(value)
+  return Boolean(
+    text
+    && /\b(?:very\s+tall|towering|giant|3\s*meters?|metres?|meters?\s+in\s+height|height|body\s*frame|compact\s+build|broad\s+frame|large\s+build)\b/i.test(text)
+    && !hasStylingOrGarmentCueForDisplay(text)
+  )
 }
 
 function normalizeReviewDisplayClause(value = '', removableLayers = [], { allowRemovableLayer = false } = {}) {
-  return sanitizePrimaryStylingHeadline(value, removableLayers, { allowRemovableLayer })
+  let normalized = normalizeReviewOnlyDisplayArtifacts(sanitizePrimaryStylingHeadline(value, removableLayers, { allowRemovableLayer }))
+  if (!normalized) return ''
+  normalized = normalizeReviewOnlyDisplayArtifacts(normalized.replace(/\bAI draft\s*:[\s\S]*?(?=\bRemovable layers?\s*:|$)/gi, ''))
+  if (!normalized) return ''
+  const fragments = splitStylingProjectionFragments(normalized)
+  if (fragments.length > 1) {
+    const kept = fragments.filter((fragment) => {
+      const text = normalizeText(fragment)
+      if (!text) return false
+      if (/^AI draft\s*:/i.test(text)) return false
+      if (/^Removable layers?\s*:/i.test(text)) return false
+      if (isBodyScaleOnlyStylingFragment(text)) return false
+      return true
+    })
+    normalized = normalizeReviewOnlyDisplayArtifacts(kept.join('. '))
+    if (!normalized) return ''
+  }
+  if (/^AI draft\s*:/i.test(normalized)) return ''
+  if (/^Removable layers?\s*:/i.test(normalized)) return ''
+  const hasStylingOrGarmentCue = Boolean(
+    hasStylingOrGarmentCueForDisplay(normalized)
+  )
+  const bodyScaleOnly = isBodyScaleOnlyStylingFragment(normalized) && !hasStylingOrGarmentCue
+  if (bodyScaleOnly) return ''
+  return normalized
 }
 
 function appendUniqueReviewClause(clauses = [], value = '', { splitFragments = true } = {}) {
-  const clause = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(value))
+  const clause = normalizeReviewOnlyDisplayArtifacts(value)
   if (!clause) return clauses
   if (splitFragments) {
     const fragments = splitStylingProjectionFragments(clause)
@@ -660,16 +757,7 @@ function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) 
     appendUniqueReviewClause(clauses, rawCandidate, { splitFragments: false })
   }
 
-  const hasUsefulBaseOrDefault = clauses.some((entry) => {
-    const axis = stylingHeadlineAxisState(entry)
-    return Boolean(axis?.stylingFamily || axis?.silhouetteBodyCue || hasGarmentDetailCue(entry))
-  })
-  const creativeSummary = primaryCreativeStylingReviewSummary(character, removableLayers)
-  if (!hasUsefulBaseOrDefault && creativeSummary) {
-    appendUniqueReviewClause(clauses, `AI draft: ${creativeSummary}`, { splitFragments: false })
-  }
-
-  const removableNotes = uniq([
+  const removableNotes = dedupeRemovableLayerNotesByFamily([
     ...collectDetectedRemovableLayerNotes(character),
     ...asArray(projection?.detectedState?.removableLayerNotes).map((entry) => cleanSentenceArtifacts(entry)),
   ].filter(Boolean))
@@ -678,7 +766,7 @@ function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) 
     : ''
   appendUniqueReviewClause(clauses, removableClause, { splitFragments: false })
 
-  return cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(clauses.join('. ')))
+  return normalizeReviewOnlyDisplayArtifacts(cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(clauses.join('. '))))
 }
 
 function isProjectionDerivedLegacyAuthority(character = {}) {
@@ -2495,17 +2583,17 @@ function buildBiometricScaffold(slots = {}) {
   const parts = buildBiometricScaffoldParts(slots)
   const sentences = []
   if (parts.faceParts.length > 0) {
-    sentences.push(`She has ${joinDescriptionList(parts.faceParts)}.`)
+    sentences.push(`The character has ${joinDescriptionList(parts.faceParts)}.`)
   }
   const ageLabel = parts.ageBand
     ? (/^(adult|elderly adult)$/i.test(parts.ageBand) ? `an ${parts.ageBand}` : `a ${parts.ageBand}`)
     : ''
   if (ageLabel && parts.supportParts.length > 0) {
-    sentences.push(`She reads as ${ageLabel} with ${joinDescriptionList(parts.supportParts)}.`)
+    sentences.push(`The character reads as ${ageLabel} with ${joinDescriptionList(parts.supportParts)}.`)
   } else if (ageLabel) {
-    sentences.push(`She reads as ${ageLabel}.`)
+    sentences.push(`The character reads as ${ageLabel}.`)
   } else if (parts.supportParts.length > 0) {
-    sentences.push(`She has ${joinDescriptionList(parts.supportParts)}.`)
+    sentences.push(`The character has ${joinDescriptionList(parts.supportParts)}.`)
   }
   if (parts.distinctiveMarkers.length > 0) {
     sentences.push(`Distinctive markers include ${joinDescriptionList(parts.distinctiveMarkers)}.`)
@@ -2517,13 +2605,13 @@ function buildConstrainedBiometricRewrite(scaffold = '', slots = {}) {
   const parts = buildBiometricScaffoldParts(slots)
   if (!scaffold) return ''
   const faceLead = parts.faceParts.length > 0
-    ? `Her facial construction reads as ${joinDescriptionList(parts.faceParts)}.`
+    ? `The character's facial construction reads as ${joinDescriptionList(parts.faceParts)}.`
     : ''
   const support = []
   if (parts.ageBand) support.push(`the age band reads as ${parts.ageBand}`)
   if (parts.supportParts.length > 0) support.push(joinDescriptionList(parts.supportParts))
   const supportLead = support.length > 0
-    ? `Her supporting biometric anchors include ${joinDescriptionList(support)}.`
+    ? `The character's supporting biometric anchors include ${joinDescriptionList(support)}.`
     : ''
   const markersLead = parts.distinctiveMarkers.length > 0
     ? `Distinctive markers include ${joinDescriptionList(parts.distinctiveMarkers)}.`
@@ -3775,6 +3863,30 @@ function stripKnownPropDefaultOutfitBleed(value = '', worldProps = []) {
   return cleanSentenceArtifacts(keptClauses.join('. ')) || stripHolderRelationTail(text)
 }
 
+function stripActionEquipmentDefaultOutfitBleed(value = '') {
+  const normalized = normalizeNullableText(value)
+  if (!normalized) return ''
+  let changed = false
+  const keptClauses = splitIntoClauses(normalized)
+    .map((clause) => {
+      const hasClothingBaseline = DEFAULT_OUTFIT_CLOTHING_BASELINE_RE.test(clause)
+      const hasActionOrEquipment = DEFAULT_OUTFIT_ACTION_EVIDENCE_RE.test(clause)
+        || DEFAULT_OUTFIT_EQUIPMENT_EVIDENCE_RE.test(clause)
+      if (!hasActionOrEquipment) return clause
+      if (!hasClothingBaseline) {
+        changed = true
+        return ''
+      }
+      const stripped = cleanSentenceArtifacts(clause
+        .replace(/\s+(?:and|while|with)\s+[^.!?;]*(?:plays?|playing|sings?|singing|performs?|performing|wields?|wielding|uses?|using|fights?|fighting|throws?|throwing|shoots?|shooting|strikes?|striking)\b[^.!?;]*/gi, '')
+        .replace(/\s+(?:and|while|with)\s+[^.!?;]*(?:weapons?|spear(?:head)?|javelin|sword|shield|bow|arrow|sling|stone|stones|armor|armour|helmet|greaves?|instrument|lyre|harp|tool)\b[^.!?;]*/gi, ''))
+      changed = changed || normalizeText(stripped) !== normalizeText(clause)
+      return stripped
+    })
+    .filter(Boolean)
+  return changed ? cleanSentenceArtifacts(keptClauses.join('. ')) : normalized
+}
+
 function stylingUtilityScore(value = '', removableLayers = []) {
   const normalized = cleanSentenceArtifacts(normalizeNullableText(value))
   if (!normalized) return Number.NEGATIVE_INFINITY
@@ -4237,7 +4349,7 @@ function buildUserFacingSheetStylingState({
   const removableDescriptions = asArray(removableLayers)
     .map((layer) => cleanSentenceArtifacts(normalizeNullableText(layer?.description_en)))
     .filter(Boolean)
-    .slice(0, 2)
+    .slice(0, 4)
   const removableNote = removableDescriptions.length > 0
     ? `Primary removable layer${removableDescriptions.length > 1 ? 's' : ''}: ${removableDescriptions.map((value) => cleanArticlePrefix(value)).join('; ')}.`
     : ''
@@ -4691,11 +4803,15 @@ function buildPreferredBiometricSummary({
     faceAxisDisplayLabel('browHintEn', biometricSlots?.browHintEn),
     faceAxisDisplayLabel('noseMouthHintEn', biometricSlots?.noseMouthHintEn),
   ].filter(Boolean).slice(0, 2)
+  const bodyFrame = normalizeText(biometricSlots?.bodyFrameHintEn)
+  const ageBand = normalizeText(biometricSlots?.ageBandHintEn)
   const silhouetteBody = [
-    normalizeText(biometricSlots?.bodyFrameHintEn),
+    bodyFrame,
     stylingFamilyDisplayLabel(stylingFamily),
   ].filter(Boolean).join(', ')
-  const scaleMaturity = relativeScaleDisplayLabel(relativeScale, biometricSlots?.ageBandHintEn, biometricSlots?.bodyFrameHintEn)
+  const scaleMaturity = bodyFrame
+    ? relativeScaleDisplayLabel('', ageBand, '')
+    : relativeScaleDisplayLabel(relativeScale, ageBand, '')
   const palette = paletteFamilyDisplayLabel(paletteFamily)
   const rest = restExpressionDisplayLabel(restExpressionBaseline)
 
@@ -5029,11 +5145,15 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
       selectedBase || principleState?.userFacing?.preferredStylingBase || '',
       removableLayers
     )
+    const hasManualBiometricProvenance = hasUserProvenancedManualOverride(character, 'biometric')
+    const hasManualStylingProvenance = hasUserProvenancedManualOverride(character, 'styling')
     const authorityCandidates = {
       biometric: [
         {
           selectedSource: 'manual_override',
-          selectedValue: currentBiometricProjectionSource === 'manual_override' ? currentBiometricProjectionValue : '',
+          selectedValue: currentBiometricProjectionSource === 'manual_override' && hasManualBiometricProvenance
+            ? currentBiometricProjectionValue
+            : '',
         },
         {
           selectedSource: 'author_intent',
@@ -5070,7 +5190,9 @@ function applyPrincipleStateLayer(characters = [], evidenceMap = new Map(), exis
       styling: [
         {
           selectedSource: 'manual_override',
-          selectedValue: currentStylingProjectionSource === 'manual_override' ? currentStylingProjectionValue : '',
+          selectedValue: currentStylingProjectionSource === 'manual_override' && hasManualStylingProvenance
+            ? currentStylingProjectionValue
+            : '',
         },
         {
           selectedSource: 'author_intent',
@@ -5326,9 +5448,11 @@ function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterNam
   const draftDefault = normalizeNullableText(draft.default_outfit_state_en || prior?.default_outfit_state_en)
   const validateDefault = (value) => {
     const rawDefault = normalizeNullableText(value)
-    const normalized = stripKnownPropDefaultOutfitBleed(
-      stripCarriedPropStylingClauses(rawDefault),
-      worldProps
+    const normalized = stripActionEquipmentDefaultOutfitBleed(
+      stripKnownPropDefaultOutfitBleed(
+        stripCarriedPropStylingClauses(rawDefault),
+        worldProps
+      )
     )
     if (!normalized) return ''
     if (ANTI_STATE_RE.test(normalized)) return ''
@@ -5348,7 +5472,9 @@ function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterNam
   const eligibleCandidates = candidates.filter((candidate) => {
     if (candidate.hasExplicitTransition) return false
     const rawCandidateDescription = normalizeNullableText(candidate.description)
-    const candidateDescription = stripKnownPropDefaultOutfitBleed(rawCandidateDescription, worldProps)
+    const candidateDescription = stripActionEquipmentDefaultOutfitBleed(
+      stripKnownPropDefaultOutfitBleed(rawCandidateDescription, worldProps)
+    )
     if (!candidateDescription) return false
     const boundaryCleanupPreservedBaseline = normalizeText(rawCandidateDescription) !== normalizeText(candidateDescription)
     if (!boundaryCleanupPreservedBaseline && !variantLooksDistinctFromBase(baseDescription, candidateDescription)) return false
@@ -5368,7 +5494,9 @@ function chooseDefaultOutfit(evidence = {}, draft = {}, prior = {}, characterNam
 function removePropLikeLayers(candidates = []) {
   return candidates.filter((candidate) => {
     const description = normalizeText(candidate?.description_en || candidate?.layer_id)
-    return description && !PROP_LIKE_LAYER_RE.test(description)
+    return description
+      && !PROP_LIKE_LAYER_RE.test(description)
+      && !(isStructuredEquipmentCandidate(candidate) && !isStructuredWearableArmorCandidate(candidate))
   })
 }
 
@@ -5379,10 +5507,82 @@ function outerwearFamilyKey(value = '') {
   return match ? match[1].toLowerCase() : ''
 }
 
+function candidateRoleText(candidate = {}) {
+  return [
+    candidate?.category,
+    candidate?.type,
+    candidate?.role,
+    candidate?.itemRole,
+    candidate?.propRole,
+    candidate?.layerRole,
+    candidate?.boundaryRole,
+    candidate?.semanticRole,
+    candidate?.objectRole,
+    candidate?.reviewRole,
+  ].map((value) => normalizeText(value).toLowerCase()).filter(Boolean).join(' ')
+}
+
+function candidateBodySlotText(candidate = {}) {
+  return [
+    candidate?.bodySlot,
+    candidate?.body_slot,
+    candidate?.slot,
+    candidate?.equipmentSlot,
+    candidate?.armorSlot,
+    candidate?.wearableSlot,
+  ].map((value) => normalizeText(value).toLowerCase()).filter(Boolean).join(' ')
+}
+
+function isStructuredEquipmentCandidate(candidate = {}) {
+  const roleText = candidateRoleText(candidate)
+  return Boolean(roleText && /\b(?:weapon|equipment|tool|handheld_prop|carried_equipment|equipment_weapon_review)\b/i.test(roleText))
+}
+
+function isStructuredWearableArmorCandidate(candidate = {}) {
+  const roleText = candidateRoleText(candidate)
+  const slotText = candidateBodySlotText(candidate)
+  if (/\b(?:weapon|handheld_prop|carried_equipment)\b/i.test(roleText)) return false
+  return Boolean(
+    /\b(?:armor|armour|wearable_armor|body_armor|protective_armor)\b/i.test(roleText)
+    || /\b(?:head|helmet|torso|chest|body|legs?|shin|greaves?)\b/i.test(slotText)
+  )
+}
+
+function wearableArmorFamilyKey(value = '', candidate = {}) {
+  const slotText = candidateBodySlotText(candidate)
+  if (/\b(?:leg|legs|shin|greaves?)\b/i.test(slotText)) return 'armor_leg_protection'
+  if (/\b(?:head|helmet)\b/i.test(slotText)) return 'armor_head_protection'
+  if (/\b(?:torso|chest|body)\b/i.test(slotText)) return 'armor_torso_protection'
+  const normalized = normalizeText(value).toLowerCase()
+  if (!normalized || !WEARABLE_ARMOR_LAYER_RE.test(normalized)) return ''
+  if (ARMOR_LEG_LAYER_RE.test(normalized)) return 'armor_leg_protection'
+  if (ARMOR_HEAD_LAYER_RE.test(normalized)) return 'armor_head_protection'
+  if (ARMOR_TORSO_LAYER_RE.test(normalized)) return 'armor_torso_protection'
+  if (isStructuredWearableArmorCandidate(candidate)) return 'armor_wearable'
+  return 'armor_wearable'
+}
+
+function removableLayerFamilyKey(value = '') {
+  const normalized = normalizeText(value).toLowerCase()
+  if (!normalized) return ''
+  const outerwear = outerwearFamilyKey(normalized)
+  if (outerwear) return outerwear
+  return wearableArmorFamilyKey(normalized)
+}
+
+function removableLayerCandidateFamilyKey(candidate = {}) {
+  const value = candidate?.description_en || candidate?.layer_id || candidate?.label || ''
+  const normalized = normalizeText(value).toLowerCase()
+  if (!normalized && !isStructuredWearableArmorCandidate(candidate)) return ''
+  const outerwear = outerwearFamilyKey(normalized)
+  if (outerwear) return outerwear
+  return wearableArmorFamilyKey(normalized, candidate)
+}
+
 function isGenericOuterwearDescription(value = '') {
   const normalized = cleanArticlePrefix(value).toLowerCase()
   if (!normalized) return false
-  const family = outerwearFamilyKey(normalized)
+  const family = removableLayerFamilyKey(normalized)
   if (!family) return false
   return normalized === family || normalized === `${family}.`
 }
@@ -5396,11 +5596,11 @@ function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
   const byKey = new Map()
   combined.forEach((candidate, index) => {
     const description = normalizeText(candidate?.description_en || '')
-    const familyKey = outerwearFamilyKey(description || candidate?.layer_id || '')
+    const familyKey = removableLayerCandidateFamilyKey(candidate)
     const key = slugify(description || candidate?.layer_id || familyKey || `layer_${index}`)
     if (byKey.has(key)) return
     if (familyKey) {
-      const familyEntry = Array.from(byKey.entries()).find(([, layer]) => outerwearFamilyKey(layer.description_en || layer.layer_id) === familyKey)
+      const familyEntry = Array.from(byKey.entries()).find(([, layer]) => removableLayerCandidateFamilyKey(layer) === familyKey)
       if (familyEntry) {
         const [existingKey, existingLayer] = familyEntry
         const currentIsGeneric = isGenericOuterwearDescription(description || candidate?.layer_id || '')
@@ -5431,6 +5631,95 @@ function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
     })
   })
   return Array.from(byKey.values())
+}
+
+function collectEquipmentReviewCandidates(evidence = {}) {
+  const combined = [
+    ...asArray(evidence.recurringDefaultCandidates).map((candidate) => ({ candidate, source: 'recurring_default' })),
+    ...asArray(evidence.removableLayerCandidates).map((candidate) => ({ candidate, source: 'removable_layer' })),
+    ...asArray(evidence.activationStateCandidates).map((candidate) => ({ candidate, source: 'activation_state' })),
+    ...asArray(evidence.equipmentReviewCandidates).map((candidate) => ({ candidate, source: 'equipment_review' })),
+  ]
+  const byKey = new Map()
+  combined.forEach(({ candidate, source }, index) => {
+    const description = cleanSentenceArtifacts(normalizeNullableText(candidate?.description_en || candidate?.label || candidate?.name))
+    const structuredEquipment = source === 'equipment_review' || isStructuredEquipmentCandidate(candidate)
+    if (!description || !structuredEquipment || isStructuredWearableArmorCandidate(candidate)) return
+    const key = slugify(description) || `equipment_${index}`
+    if (byKey.has(key)) return
+    byKey.set(key, {
+      label: description,
+      category: 'equipment_weapon_review',
+      reviewStatus: 'diagnostic_only',
+      reason: 'weapon_or_equipment_not_default_outfit_or_removable_layer',
+      sourceEvidenceKind: 'structured_model_equipment_metadata',
+      structuredCategory: normalizeText(candidate?.category || candidate?.type || ''),
+      structuredRole: normalizeText(candidate?.role || candidate?.propRole || candidate?.equipmentRole || ''),
+      evidenceBlockIds: asArray(candidate?.evidenceBlockIds),
+      transitionBlockIds: asArray(candidate?.transitionBlockIds),
+      carryBlockIds: asArray(candidate?.carryBlockIds),
+    })
+  })
+  return Array.from(byKey.values()).slice(0, 12)
+}
+
+function addUniqueCandidate(candidates = [], description = '', blockId = null, extra = {}) {
+  const cleanDescription = cleanSentenceArtifacts(normalizeNullableText(description))
+  if (!cleanDescription) return
+  const key = slugify(cleanDescription)
+  if (candidates.some((candidate) => slugify(candidate?.description_en || candidate?.label || '') === key)) return
+  candidates.push({
+    description_en: cleanDescription,
+    evidenceBlockIds: Number.isInteger(blockId) ? [blockId] : [],
+    ownerStatus: 'owned',
+    ...extra,
+  })
+}
+
+function addUniqueEquipmentReview(candidates = [], label = '', blockId = null) {
+  const cleanLabel = cleanSentenceArtifacts(normalizeNullableText(label))
+  if (!cleanLabel) return
+  const key = slugify(cleanLabel)
+  if (candidates.some((candidate) => slugify(candidate?.label || candidate?.description_en || '') === key)) return
+  candidates.push({
+    label: cleanLabel,
+      description_en: cleanLabel,
+      category: 'equipment_weapon_review',
+      reviewStatus: 'diagnostic_only',
+      reason: 'structured_weapon_or_equipment_not_final_prop',
+      sourceEvidenceKind: 'structured_model_equipment_metadata',
+      evidenceBlockIds: Number.isInteger(blockId) ? [blockId] : [],
+    })
+}
+
+export function enrichCharacterEquipmentEvidenceFromBlocks(characterEvidence = {}, blocks = []) {
+  // Deliberately ignore raw block text here; equipment routing must come from structured model role/category metadata.
+  const removableLayerCandidates = [...asArray(characterEvidence?.removableLayerCandidates)]
+  const equipmentReviewCandidates = [...asArray(characterEvidence?.equipmentReviewCandidates)]
+  ;[
+    ...asArray(characterEvidence?.recurringDefaultCandidates),
+    ...asArray(characterEvidence?.removableLayerCandidates),
+    ...asArray(characterEvidence?.activationStateCandidates),
+  ].forEach((candidate) => {
+    const description = normalizeNullableText(candidate?.description_en || candidate?.label || candidate?.name)
+    if (!description) return
+    if (isStructuredWearableArmorCandidate(candidate)) {
+      addUniqueCandidate(removableLayerCandidates, description, null, {
+        category: normalizeText(candidate?.category) || 'armor',
+        bodySlot: candidate?.bodySlot || candidate?.body_slot || candidate?.slot || '',
+      })
+      return
+    }
+    if (isStructuredEquipmentCandidate(candidate)) {
+      addUniqueEquipmentReview(equipmentReviewCandidates, description, null)
+    }
+  })
+
+  return {
+    ...characterEvidence,
+    removableLayerCandidates,
+    equipmentReviewCandidates,
+  }
 }
 
 function findMatchingLayer(layers = [], relatedLayerId = '', description = '') {
@@ -5772,6 +6061,7 @@ function stabilizeCharacterRecord({
     sheetSerializationState: sheetBiometricState.sheetSerializationState,
     sheetSerializationSource: sheetBiometricState.sheetSerializationSource,
     removable_layers: removableLayers,
+    equipmentReviewCandidates: collectEquipmentReviewCandidates(filteredEvidence),
     generated_variants: generatedVariants,
     emotions_detected: emotionState.emotions_detected,
     emotionMetadata: emotionState.emotionMetadata,

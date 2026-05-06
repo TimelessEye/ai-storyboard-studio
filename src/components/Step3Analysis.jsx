@@ -54,6 +54,7 @@ import {
   getCharacterSheetReviewBiometricDisplay,
   getCharacterSheetReviewStylingDisplay,
   getActiveEmotionSelection,
+  enrichCharacterEquipmentEvidenceFromBlocks,
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
 } from '../utils/characterSheetStabilizer'
@@ -73,18 +74,21 @@ import {
 } from '../utils/characterSheetCreativeDrafts'
 import {
   STEP3_LATIN_NAME_SURFACE_RE,
+  buildStep3AdmissionInvariantResult,
+  classifyKoreanNarrativeEntityCandidate,
+  classifyFinalCharacterProjectionCandidate,
   countStep3ScriptSceneLikeUnits as countStep3ScriptSceneLikeUnitsFromText,
+  hasExplicitFinalCharacterPersistenceAuthority,
   hasStrongLatinCharacterContext,
   hasStrongStep3CharacterCandidateEvidence,
+  looksLikeKoreanPredicateActionCandidate,
 } from '../utils/step3CandidateAdmission'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  compactWorldEvidenceMinimalRetryPayload,
+  buildWorldReviewCandidatesFromSourceEvidence,
   summarizeWorldEvidencePromptInput,
 } from '../utils/step3WorldEvidenceInput'
-import {
-  buildWorldEvidenceBlockTextMap,
-  filterAndRankWorldPropCandidates,
-} from '../utils/step3WorldBoundaryPolicy'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -422,26 +426,17 @@ function isTrustedExistingCharacterEntry(character = {}) {
   if (STEP3_PLACE_HINT_RE.test(canonicalName) || STEP3_PROP_HINT_RE.test(canonicalName)) return false
   if (STEP3_HUMAN_NAME_BLOCKLIST.has(canonicalName)) return false
   if (looksLikeCharacterPredicate(canonicalName)) return false
-  if (STEP3_RECURRING_ROLE_LABELS.has(key)) return true
-  const projections = [
-    character?.characterSheetBiometricProjection,
-    character?.characterSheetVariantProjection,
-  ].filter((projection) => projection && typeof projection === 'object')
-  const hasTrustedAuthority = projections.some((projection) => {
-    const source = mapAuthoritySourceV2(projection?.selectedSource || '')
-    const lifecycle = normalizeNameToken(projection?.lifecycle || '')
-    return (
-      source === 'manual_override'
-      || (lifecycle === 'approved' && ['author_intent', 'detected_state', 'trusted_prior'].includes(source))
-    )
+  const hasExplicitPersistenceAuthority = hasExplicitFinalCharacterPersistenceAuthority(character, {
+    normalizeAuthoritySource: mapAuthoritySourceV2,
   })
-  const hasManualCharacterSheet = Boolean(character?.manualOverride || character?.manualOverrides)
+  const hasRecurringMainAuthority = Boolean(character?.recurringMainAuthorityState?.recurringMain)
+  if (STEP3_RECURRING_ROLE_LABELS.has(key)) return hasExplicitPersistenceAuthority || hasRecurringMainAuthority
   if (STEP3_LATIN_NAME_SURFACE_RE.test(canonicalName)) {
-    return hasTrustedAuthority
-      || hasManualCharacterSheet
-      || Boolean(character?.recurringMainAuthorityState?.recurringMain)
+    return hasExplicitPersistenceAuthority || hasRecurringMainAuthority
   }
-  if (/^[가-힣]{2,5}$/u.test(canonicalName)) return true
+  if (/^[\uAC00-\uD7A3]{2,5}$/u.test(canonicalName)) {
+    return hasExplicitPersistenceAuthority || hasRecurringMainAuthority
+  }
   return false
 }
 
@@ -465,11 +460,19 @@ function buildExistingCharacterAliasMap(existingCharacters = []) {
   return aliasMap
 }
 
-function classifyCharacterCandidateLabel(rawLabel = '', existingAliasMap = new Map()) {
-  const normalizedLabel = normalizeCandidateSurface(rawLabel)
+function classifyCharacterCandidateLabel(rawLabel = '', existingAliasMap = new Map(), sample = '') {
+  const koreanClassification = classifyKoreanNarrativeEntityCandidate(rawLabel, sample)
+  const normalizedLabel = normalizeCandidateSurface(koreanClassification.canonicalLabel || rawLabel)
   const normalizedKey = normalizeNameToken(normalizedLabel)
   if (!normalizedKey) {
     return { entityType: 'reject', rejectReason: 'empty_label', canonicalLabel: '' }
+  }
+  if (['reject', 'role_group', 'group_faction'].includes(koreanClassification.entityType)) {
+    return {
+      entityType: koreanClassification.entityType,
+      rejectReason: koreanClassification.rejectReason || 'korean_narrative_entity_deferred',
+      canonicalLabel: normalizedLabel,
+    }
   }
   if (hasBlockedHumanCandidateKey(normalizedLabel)) {
     return { entityType: 'reject', rejectReason: 'blocked_human_candidate_key', canonicalLabel: normalizedLabel }
@@ -490,7 +493,7 @@ function classifyCharacterCandidateLabel(rawLabel = '', existingAliasMap = new M
       promotionReason: 'recurring_role_label',
     }
   }
-  if (looksLikeCharacterPredicate(normalizedLabel)) {
+  if (looksLikeCharacterPredicate(normalizedLabel) || looksLikeKoreanPredicateActionCandidate(normalizedLabel, sample)) {
     return { entityType: 'reject', rejectReason: 'non_entity_predicate', canonicalLabel: normalizedLabel }
   }
   if (STEP3_PLACE_HINT_RE.test(normalizedLabel)) {
@@ -665,35 +668,31 @@ function compactCharacterEvidenceMinimalRetryPayload(parsed = {}, scenes = []) {
   }
 }
 
-function compactWorldEvidenceMinimalRetryPayload(parsed = {}, scenes = [], sceneBoundedEvidencePackets = []) {
-  const toSceneIds = (blockIds = []) => extractSceneRefsForBlocks(compactBlockIds(blockIds, 8), scenes)
-  const blockTextById = buildWorldEvidenceBlockTextMap(sceneBoundedEvidencePackets)
-  const props = filterAndRankWorldPropCandidates(parsed?.props, blockTextById, { limit: 2 })
-    .map(({ prop, index }) => {
-      const name = typeof prop?.name === 'string' ? prop.name.trim() : ''
-      const key = normalizeNameToken(name) || `prop_${index + 1}`
-      return {
-        prop_id: `prop_${key}`,
-        name,
-        description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
-        asset_type: 'prop',
-        visual_content: '',
-        semantic_note_en: '',
-        sceneIds: toSceneIds(prop?.sourceBlockIds),
-        referencedCharacterIds: [],
-        ownerName: '',
-      }
+function buildDeferredStoryActorDiagnostics(characterCandidateBundle = {}) {
+  const sourceEntries = [
+    ...(Array.isArray(characterCandidateBundle?.deferred) ? characterCandidateBundle.deferred : []),
+    ...(Array.isArray(characterCandidateBundle?.rejected) ? characterCandidateBundle.rejected : [])
+      .filter((entry) => ['role_group', 'group_faction'].includes(entry?.entityType)),
+  ]
+  const byKey = new Map()
+  sourceEntries.forEach((entry) => {
+    const label = normalizeCandidateSurface(entry?.label || entry?.rawLabel || '')
+    const entityType = entry?.entityType || 'non_individual_story_actor'
+    const key = `${entityType}:${normalizeNameToken(label)}`
+    if (!label || byKey.has(key)) return
+    byKey.set(key, {
+      label,
+      rawMentionLabels: sanitizeAliasCandidates(entry?.rawMentionLabels || [entry?.rawLabel || label], 6),
+      entityType,
+      reviewStatus: 'deferred_non_individual_story_actor',
+      reason: entry?.deferredReason || entry?.rejectReason || `${entityType}_deferred`,
+      mentionBlockIds: compactBlockIds(entry?.mentionBlockIds || [], 12),
+      sceneIds: compactSceneIds(entry?.sceneIds || [], 6),
+      sampleMentions: capArray(entry?.sampleMentions || [], 3),
+      sourceTypes: capArray(entry?.sourceTypes || [], 6),
     })
-  return {
-    places: (Array.isArray(parsed?.places) ? parsed.places : []).slice(0, 3).map((place) => ({
-      name: typeof place?.name === 'string' ? place.name.trim() : '',
-      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
-      sceneIds: toSceneIds(place?.sourceBlockIds),
-      referencedCharacterIds: [],
-      referencedPropIds: [],
-    })).filter((place) => place.name),
-    props,
-  }
+  })
+  return Array.from(byKey.values())
 }
 
 function compactWorldEvidencePayload(parsed = {}) {
@@ -865,27 +864,35 @@ const STEP3_HUMAN_NAME_BLOCKLIST = new Set([
 function hasHumanReferenceContext(sample = '') {
   const text = typeof sample === 'string' ? sample : ''
   if (!text) return false
-  return /언니|오빠|누나|형|엄마|아빠|선생님|sister|brother|mother|father|teacher|말하|웃|울|걷|앉|서있|손을|눈을|얼굴|표정|미소/i.test(text)
+  return /언니|오빠|누나|형|엄마|아빠|아버지|어머니|선생님|왕|대장|장군|전사|거인|소년|소녀|아이|목동|sister|brother|mother|father|teacher|chief|warrior|giant|child|말하|외치|부르|웃|울|걷|앉|서있|나아가|믿고|손을|눈을|얼굴|표정|미소|키가/i.test(text)
 }
 
 function hasStrongCharacterCandidateEvidence(entry = {}, existingAliasMap = new Map()) {
+  const narrativeClassification = classifyKoreanNarrativeEntityCandidate(
+    entry?.label || entry?.name || entry?.rawLabel || '',
+    entry?.sampleMentions || []
+  )
+  if (['reject', 'role_group', 'group_faction'].includes(narrativeClassification.entityType)) return false
   return hasStrongStep3CharacterCandidateEvidence(entry, {
     normalizeSurface: normalizeCandidateSurface,
     normalizeKey: normalizeNameToken,
     existingAliasMap,
     isRecurringRole: (key) => STEP3_RECURRING_ROLE_LABELS.has(key),
     hasHumanReferenceContext,
+    isKoreanPredicateActionCandidate: looksLikeKoreanPredicateActionCandidate,
   })
 }
 
 function shouldAdmitHumanCandidateToken(rawLabel = '', sample = '', existingAliasMap = new Map()) {
-  const normalizedLabel = normalizeCandidateSurface(rawLabel)
+  const narrativeClassification = classifyKoreanNarrativeEntityCandidate(rawLabel, sample)
+  if (['reject', 'role_group', 'group_faction'].includes(narrativeClassification.entityType)) return false
+  const normalizedLabel = normalizeCandidateSurface(narrativeClassification.canonicalLabel || rawLabel)
   const key = normalizeNameToken(normalizedLabel)
   if (!key) return false
   if (STEP3_RECURRING_ROLE_LABELS.has(key)) return true
   if (hasBlockedHumanCandidateKey(normalizedLabel)) return false
   if (STEP3_ALIAS_STOPWORDS.has(key) || STEP3_CHARACTER_NON_ENTITY_STOPWORDS.has(key)) return false
-  if (looksLikeCharacterPredicate(normalizedLabel)) return false
+  if (looksLikeCharacterPredicate(normalizedLabel) || looksLikeKoreanPredicateActionCandidate(normalizedLabel, sample)) return false
   if (STEP3_PLACE_HINT_RE.test(normalizedLabel) || STEP3_PROP_HINT_RE.test(normalizedLabel)) return false
   if (STEP3_HUMAN_NAME_BLOCKLIST.has(normalizedLabel)) return false
   if (existingAliasMap.has(key)) return true
@@ -913,19 +920,24 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
     .filter((entry) => entry.canonicalName)
 
   const addMention = (label, blockId, sourceType = 'unknown', sample = '') => {
-    const normalizedLabel = normalizeCandidateSurface(label)
+    const narrativeClassification = classifyKoreanNarrativeEntityCandidate(label, sample)
+    const normalizedLabel = normalizeCandidateSurface(narrativeClassification.canonicalLabel || label)
     const key = normalizeNameToken(normalizedLabel)
     if (!key) return
     if (!rawCandidateMap.has(key)) {
       rawCandidateMap.set(key, {
         rawLabel: normalizedLabel,
+        rawMentionLabels: [],
         mentionBlockIds: [],
         explicitWardrobeBlockIds: [],
         sampleMentions: [],
         sourceTypes: [],
+        entityTypeHint: narrativeClassification.entityType || '',
+        rejectReasonHint: narrativeClassification.rejectReason || '',
       })
     }
     const entry = rawCandidateMap.get(key)
+    entry.rawMentionLabels.push(normalizeCandidateSurface(label))
     entry.mentionBlockIds.push(blockId)
     entry.sourceTypes.push(sourceType)
     if (sample) entry.sampleMentions.push(sample)
@@ -943,14 +955,24 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       if (matchedAlias) addMention(entry.canonicalName, blockId, 'approved_prior_match', sample)
     })
 
-    const hangulMatches = [...new Set(text.match(/[가-힣]{2,5}/gu) || [])]
+    const hangulMatches = [...new Set(text.match(/[가-힣]{2,8}/gu) || [])]
     hangulMatches.forEach((token) => {
-      if (!shouldAdmitHumanCandidateToken(token, sample, existingAliasMap)) return
+      const classification = classifyKoreanNarrativeEntityCandidate(token, sample)
+      if (['role_group', 'group_faction'].includes(classification.entityType)) {
+        addMention(token, blockId, `deferred_${classification.entityType}`, sample)
+        return
+      }
+      if (classification.entityType === 'reject') return
       addMention(token, blockId, 'hangul_token', sample)
     })
 
     STEP3_RECURRING_ROLE_LABELS.forEach((token) => {
       if (!text.includes(token)) return
+      const classification = classifyKoreanNarrativeEntityCandidate(token, sample)
+      if (['role_group', 'group_faction'].includes(classification.entityType)) {
+        addMention(token, blockId, `deferred_${classification.entityType}`, sample)
+        return
+      }
       addMention(token, blockId, 'recurring_role_label', sample)
     })
 
@@ -962,11 +984,33 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
   })
 
   ;[...rawCandidateMap.values()].forEach((entry) => {
-    const mentionBlockIds = compactBlockIds(entry.mentionBlockIds, 8)
+    const mentionBlockIds = compactBlockIds(entry.mentionBlockIds, 24)
     const sampleMentions = capArray(entry.sampleMentions, 2)
     const sourceTypes = capArray(entry.sourceTypes, 4)
+    const classification = classifyCharacterCandidateLabel(entry.rawLabel, existingAliasMap, sampleMentions.join(' '))
+    if (classification.entityType !== 'character') {
+      rejected.push({
+        label: classification.canonicalLabel || entry.rawLabel,
+        rawLabel: entry.rawLabel,
+        rawMentionLabels: sanitizeAliasCandidates(entry.rawMentionLabels || [], 6),
+        aliasCandidates: [],
+        mentionBlockIds,
+        explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
+        mentionCount: mentionBlockIds.length,
+        firstAppearanceBlockId: mentionBlockIds[0] ?? -1,
+        lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
+        sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
+        sampleMentions,
+        sourceTypes,
+        entityType: classification.entityType,
+        rejectReason: classification.rejectReason || entry.rejectReasonHint || 'non_character_narrative_entity',
+        promotionReason: '',
+      })
+      return
+    }
     const passesHumanAdmission = hasStrongCharacterCandidateEvidence({
       ...entry,
+      label: classification.canonicalLabel || entry.rawLabel,
       mentionBlockIds,
       sampleMentions,
       sourceTypes,
@@ -975,6 +1019,7 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       rejected.push({
         label: entry.rawLabel,
         rawLabel: entry.rawLabel,
+        rawMentionLabels: sanitizeAliasCandidates(entry.rawMentionLabels || [], 6),
         aliasCandidates: [],
         mentionBlockIds,
         explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
@@ -992,11 +1037,11 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       })
       return
     }
-    const classification = classifyCharacterCandidateLabel(entry.rawLabel, existingAliasMap)
     const compactEntry = {
       label: classification.canonicalLabel || entry.rawLabel,
       rawLabel: entry.rawLabel,
-      aliasCandidates: sanitizeAliasCandidates([entry.rawLabel], 4),
+      rawMentionLabels: sanitizeAliasCandidates(entry.rawMentionLabels || [], 6),
+      aliasCandidates: sanitizeAliasCandidates([entry.rawLabel, ...(entry.rawMentionLabels || [])], 6),
       mentionBlockIds,
       explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
       mentionCount: mentionBlockIds.length,
@@ -1031,7 +1076,7 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
     acceptedMap.set(canonicalKey, {
       ...existing,
       aliasCandidates: sanitizeAliasCandidates([...(existing.aliasCandidates || []), ...(compactEntry.aliasCandidates || []), compactEntry.rawLabel], 4),
-      mentionBlockIds: compactBlockIds([...(existing.mentionBlockIds || []), ...(compactEntry.mentionBlockIds || [])], 8),
+      mentionBlockIds: compactBlockIds([...(existing.mentionBlockIds || []), ...(compactEntry.mentionBlockIds || [])], 24),
       explicitWardrobeBlockIds: compactBlockIds([...(existing.explicitWardrobeBlockIds || []), ...(compactEntry.explicitWardrobeBlockIds || [])], 4),
       mentionCount: Math.max(Number(existing.mentionCount) || 0, Number(compactEntry.mentionCount) || 0),
       firstAppearanceBlockId: [existing.firstAppearanceBlockId, compactEntry.firstAppearanceBlockId].filter(Number.isInteger).sort((left, right) => left - right)[0] ?? -1,
@@ -1061,7 +1106,17 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
     .sort((left, right) => right.mentionCount - left.mentionCount)
     .slice(0, 24)
 
-  return { accepted, rejected, duplicateMerges }
+  return {
+    accepted,
+    rejected,
+    deferred: rejected
+      .filter((entry) => ['role_group', 'group_faction'].includes(entry?.entityType))
+      .map((entry) => ({
+        ...entry,
+        deferredReason: entry?.rejectReason || `${entry?.entityType || 'non_individual'}_deferred`,
+      })),
+    duplicateMerges,
+  }
 }
 
 export function buildLocalCharacterIndexCandidates(blocks = [], scenes = [], existingCharacters = []) {
@@ -1677,31 +1732,26 @@ function buildStep3AdmissionInvariantErrorMessage({
   finalCharacters = [],
   pipelineState = {},
 } = {}) {
-  const analyzedKeys = new Set((Array.isArray(analysisCharacterIndexEntries) ? analysisCharacterIndexEntries : [])
-    .map((entry) => normalizeCharacterCandidateKey(entry?.name || entry?.label || ''))
-    .filter(Boolean))
-  const finalKeys = new Set((Array.isArray(finalCharacters) ? finalCharacters : [])
-    .map((character) => normalizeCharacterCandidateKey(character?.name || ''))
-    .filter(Boolean))
-  const acceptedHumanCandidates = (Array.isArray(localIndexCandidates) ? localIndexCandidates : [])
-    .filter((entry) => hasStrongCharacterCandidateEvidence(entry, new Map()))
-  const missingAnalyzed = acceptedHumanCandidates.filter((entry) => !analyzedKeys.has(normalizeCharacterCandidateKey(entry?.label || entry?.name || '')))
-  const missingFinal = acceptedHumanCandidates.filter((entry) => !finalKeys.has(normalizeCharacterCandidateKey(entry?.label || entry?.name || '')))
+  const invariant = buildStep3AdmissionInvariantResult({
+    analysisCharacterIndexEntries,
+    finalCharacters,
+    hasStrongCandidate: (entry) => hasStrongCharacterCandidateEvidence(entry, new Map()),
+    normalizeCandidateKey: normalizeCharacterCandidateKey,
+    getEntryName: (entry) => entry?.label || entry?.name || '',
+  })
   if (pipelineState && typeof pipelineState === 'object') {
     pipelineState.candidateDiagnostics = {
       ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
       admissionInvariant: {
-        acceptedHumanCandidates: acceptedHumanCandidates.map((entry) => entry.label || entry.name).filter(Boolean),
-        analyzedCandidates: [...analyzedKeys],
-        finalCandidates: [...finalKeys],
-        missingAnalyzed: missingAnalyzed.map((entry) => entry.label || entry.name).filter(Boolean),
-        missingFinal: missingFinal.map((entry) => entry.label || entry.name).filter(Boolean),
+        acceptedHumanCandidates: invariant.acceptedHumanCandidates.map((entry) => entry.label || entry.name).filter(Boolean),
+        analyzedCandidates: invariant.analyzedCandidates,
+        finalCandidates: invariant.finalCandidates,
+        missingAnalyzed: invariant.missingAnalyzed.map((entry) => entry.label || entry.name).filter(Boolean),
+        missingFinal: invariant.missingFinal.map((entry) => entry.label || entry.name).filter(Boolean),
       },
     }
   }
-  const missing = [...new Set([...missingAnalyzed, ...missingFinal].map((entry) => entry.label || entry.name).filter(Boolean))]
-  if (missing.length === 0) return ''
-  return `Step3 admission invariant blocked accepted human candidates from disappearing after admission: ${missing.join(', ')}.`
+  return invariant.message
 }
 
 function selectCharacterEvidenceSubsetBlocks(blocks = [], indexEntry = {}, tier = 'tier1') {
@@ -2062,18 +2112,42 @@ function pickPreferredProjectedCharacter(left = {}, right = {}) {
   return rightScore > leftScore ? right : left
 }
 
+function finalProjectionDiagnosticEntries(pipelineState = null) {
+  const characterIndex = pipelineState?.candidateDiagnostics?.characterIndex || {}
+  const analysisTargetSelection = pipelineState?.candidateDiagnostics?.analysisTargetSelection || {}
+  return [
+    ...(['accepted', 'rejected', 'deferred'].flatMap((bucket) =>
+      (Array.isArray(characterIndex?.[bucket]) ? characterIndex[bucket] : [])
+        .map((entry) => ({ ...entry, diagnosticBucket: bucket }))
+    )),
+    ...(Array.isArray(analysisTargetSelection?.droppedByCap)
+      ? analysisTargetSelection.droppedByCap.map((entry) => ({ ...entry, diagnosticBucket: 'droppedByCap' }))
+      : []),
+  ]
+}
+
 function projectFinalCharacterRecordsForPrecision(characters = [], existingCharacters = [], pipelineState = null) {
   const trustedAliasMap = buildExistingCharacterAliasMap(existingCharacters)
   const localAcceptedEntries = Array.isArray(pipelineState?.candidateDiagnostics?.characterIndex?.accepted)
     ? pipelineState.candidateDiagnostics.characterIndex.accepted
     : []
+  const analysisTargetKeys = new Set(
+    (Array.isArray(pipelineState?.candidateDiagnostics?.analysisTargetSelection?.targetNames)
+      ? pipelineState.candidateDiagnostics.analysisTargetSelection.targetNames
+      : [])
+      .map((name) => normalizeCharacterCandidateKey(name))
+      .filter(Boolean)
+  )
   const localAcceptedByKey = new Map(
     localAcceptedEntries
       .map((entry) => [normalizeCharacterCandidateKey(entry?.label || entry?.name || entry?.rawLabel || ''), entry])
       .filter(([key]) => Boolean(key))
   )
+  const diagnosticEntries = finalProjectionDiagnosticEntries(pipelineState)
+  const worldEvidencePackets = pipelineState?.candidateDiagnostics?.worldEvidenceInput?.sceneBoundedEvidencePackets || []
   const acceptedMap = new Map()
   const rejected = []
+  const deferred = []
   const duplicateMerges = []
 
   ;(Array.isArray(characters) ? characters : []).forEach((character) => {
@@ -2112,6 +2186,30 @@ function projectFinalCharacterRecordsForPrecision(characters = [], existingChara
       })
       return
     }
+    const projectionDecision = classifyFinalCharacterProjectionCandidate({
+      character,
+      name: rawName,
+      analysisTargetNames: [...analysisTargetKeys],
+      localAcceptedEntries,
+      diagnosticEntries,
+      worldEvidencePackets,
+      normalizeSurface: normalizeCandidateSurface,
+      normalizeKey: normalizeCharacterCandidateKey,
+      classifyNarrativeEntity: classifyKoreanNarrativeEntityCandidate,
+      recurringRoleLabels: STEP3_RECURRING_ROLE_LABELS,
+      normalizeAuthoritySource: mapAuthoritySourceV2,
+    })
+    if (!projectionDecision.retain) {
+      const entry = {
+        name: rawName,
+        normalizedName: canonicalName,
+        rejectReason: projectionDecision.rejectReason,
+        entityType: projectionDecision.entityType,
+      }
+      rejected.push(entry)
+      deferred.push(entry)
+      return
+    }
     const nextCharacter = {
       ...character,
       name: canonicalName,
@@ -2134,6 +2232,7 @@ function projectFinalCharacterRecordsForPrecision(characters = [], existingChara
       ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
       finalCharacterProjection: {
         rejected,
+        deferred,
         duplicateMerges,
       },
     }
@@ -2928,6 +3027,7 @@ function buildCharacterRecord({
   sheetSerializationState = '',
   sheetSerializationSource = '',
   removable_layers = [],
+  equipmentReviewCandidates = [],
   authoritative_variants = [],
   generated_variants = [],
   emotions_detected = [],
@@ -2967,6 +3067,7 @@ function buildCharacterRecord({
     sheetSerializationState: sheetSerializationState || '',
     sheetSerializationSource: sheetSerializationSource || '',
     removable_layers: Array.isArray(removable_layers) ? removable_layers.filter(Boolean) : [],
+    equipmentReviewCandidates: Array.isArray(equipmentReviewCandidates) ? equipmentReviewCandidates.filter(Boolean) : [],
     baseStyleReviewRequired: false,
     emotionMetadata: emotionState.emotionMetadata,
     emotions: emotionState.emotions,
@@ -3028,6 +3129,14 @@ function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '
   const manualValue = (nextBiometric || '').trim()
   return applyMaterializedCharacterSheetAuthority({
     ...character,
+    manualOverrides: {
+      ...(character?.manualOverrides && typeof character.manualOverrides === 'object' ? character.manualOverrides : {}),
+      biometric: manualValue,
+    },
+    manualOverridesMeta: {
+      ...(character?.manualOverridesMeta && typeof character.manualOverridesMeta === 'object' ? character.manualOverridesMeta : {}),
+      biometric: { source: 'user_edit' },
+    },
     biometric_description_en: manualValue,
     characterSheetBiometricProjection: {
       ...(character?.characterSheetBiometricProjection && typeof character.characterSheetBiometricProjection === 'object'
@@ -3040,6 +3149,7 @@ function buildManualBiometricOverrideCharacter(character = {}, nextBiometric = '
   }, {
     detailTier: character?.characterSheetPrincipleState?.detailTier || '',
     manualOverride: { biometric: manualValue },
+    manualOverridesMeta: { biometric: { source: 'user_edit' } },
   })
 }
 
@@ -3047,6 +3157,14 @@ function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
   const manualValue = (nextStyling || '').trim()
   return applyMaterializedCharacterSheetAuthority({
     ...character,
+    manualOverrides: {
+      ...(character?.manualOverrides && typeof character.manualOverrides === 'object' ? character.manualOverrides : {}),
+      styling: manualValue,
+    },
+    manualOverridesMeta: {
+      ...(character?.manualOverridesMeta && typeof character.manualOverridesMeta === 'object' ? character.manualOverridesMeta : {}),
+      styling: { source: 'user_edit' },
+    },
     base_styling_core_en: manualValue,
     characterSheetVariantProjection: {
       ...(character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
@@ -3060,6 +3178,7 @@ function buildManualStylingOverrideCharacter(character = {}, nextStyling = '') {
   }, {
     detailTier: character?.characterSheetPrincipleState?.detailTier || '',
     manualOverride: { styling: manualValue },
+    manualOverridesMeta: { styling: { source: 'user_edit' } },
   })
 }
 
@@ -4332,13 +4451,21 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         characterIndex: {
           accepted: localCharacterCandidateBundle.accepted,
           rejected: localCharacterCandidateBundle.rejected,
+          deferred: localCharacterCandidateBundle.deferred,
           duplicateMerges: localCharacterCandidateBundle.duplicateMerges,
         },
         worldEvidenceInput: {
           localWorldCandidates,
           sceneBoundedEvidencePackets,
           pass1bPromptInputSummary: worldEvidencePromptInputSummary,
+          worldReviewCandidates: buildWorldReviewCandidatesFromSourceEvidence({
+              script,
+              blocks,
+              scenes: analysisScenes,
+              sceneBoundedEvidencePackets,
+            }),
         },
+        storyActorReviewCandidates: buildDeferredStoryActorDiagnostics(localCharacterCandidateBundle),
       }
       let characterIndexOutput
       try {
@@ -4404,7 +4531,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 settingsHash,
                 extraHash: simpleHash({
                   version: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
-                  retryMode: 'minimal_retry',
+                  retryMode: 'minimal_places_retry',
                   worldEvidencePromptInputSummary,
                 }),
               }),
@@ -4414,9 +4541,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               apiKey,
               schema: STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA,
               maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
-              transform: (parsed) => compactWorldEvidenceMinimalRetryPayload(parsed, analysisScenes, sceneBoundedEvidencePackets),
+              transform: (parsed) => compactWorldEvidenceMinimalRetryPayload(parsed, analysisScenes),
               diagnosticMeta: {
-                route: 'world_evidence_minimal_retry',
+                route: 'world_evidence_minimal_places_retry',
                 retryCount: 1,
               },
               forceRefresh,
@@ -4463,8 +4590,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       )
       const llmCharacterIndexEntries = (Array.isArray(characterIndexOutput?.characters) ? characterIndexOutput.characters : []).map((entry) => {
         const localEntry = localIndexByName.get(normalizeCharacterCandidateKey(entry?.name)) || {}
-        const classification = classifyCharacterCandidateLabel(entry?.name || '', existingAliasMap)
         const hasLocalSupport = Boolean(localEntry?.label) || (Array.isArray(localEntry?.mentionBlockIds) && localEntry.mentionBlockIds.length > 0)
+        const classification = classifyCharacterCandidateLabel(
+          entry?.name || '',
+          existingAliasMap,
+          (localEntry?.sampleMentions || []).join(' ')
+        )
         const hasTrustedPromotion = classification?.promotionReason === 'approved_prior_match' || classification?.promotionReason === 'recurring_role_label'
         if (classification?.entityType !== 'character') return null
         if (!hasLocalSupport && !hasTrustedPromotion) return null
@@ -4632,8 +4763,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         worldEvidenceOutput,
         buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
       )
+      const enrichedCharacterEvidenceOutputs = characterEvidenceOutputs
+        .filter(Boolean)
+        .map((characterEvidence) => enrichCharacterEquipmentEvidenceFromBlocks(characterEvidence, blocks))
       const evidenceParsed = {
-        characters: characterEvidenceOutputs.filter(Boolean),
+        characters: enrichedCharacterEvidenceOutputs,
         places: Array.isArray(mergedWorldEvidenceOutput?.places) ? mergedWorldEvidenceOutput.places : [],
         props: Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props : [],
       }
@@ -5296,6 +5430,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           sheetSerializationState: c.sheetSerializationState || '',
           sheetSerializationSource: c.sheetSerializationSource || '',
           removable_layers: Array.isArray(c.removable_layers) ? c.removable_layers : [],
+          equipmentReviewCandidates: Array.isArray(c.equipmentReviewCandidates) ? c.equipmentReviewCandidates : [],
           generated_variants: Array.isArray(c.generated_variants) ? c.generated_variants : [],
           emotionMetadata: c.emotionMetadata || null,
           emotions_detected: Array.isArray(c.emotions_detected) ? c.emotions_detected : [],
@@ -6403,4 +6538,3 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     </div>
   )
 }
-

@@ -5,6 +5,7 @@
   maxKnownCharacters: 8,
   maxHintsPerScene: 8,
 }
+const WORLD_EVIDENCE_MINIMAL_RETRY_PLACE_LIMIT = 6
 
 function compactText(value = '') {
   return String(value || '').replace(/\s+/g, ' ').trim()
@@ -46,6 +47,19 @@ function chunkScriptLikeStep3(script = '') {
 const SCENE_LABEL_PREFIX_RE = /^(scene\s+\d+)\b[\s:.)-]*/i
 const ENUMERATED_LABEL_PREFIX_RE = /^((?:\d+|[A-Z])\.)(?:\s+|$)/i
 const STORY_ACTION_RE = /\b(?:is|are|was|were|be|being|been|wears?|worn|takes?|puts?|removes?|carries?|holds?|opens?|studies?|waits?|stands?|walks?|meets?|leaves?|enters?|looks?|keeps?|stays?|hangs?|places?|drops?|hands?|pockets?)\b/i
+const WORLD_PACKET_PLACE_CUE_RE = /(?:\b(?:room|hallway|aisle|landing|field|valley|camp|army|armies|forces?|battlefield|street|road|path|forest|river|shore|deck|dock|village|palace|courtyard|market|school|hospital)\b|장소|공간|곳|방|집|길목|길\s*(?:위|아래|옆|앞|뒤|로|에|에서|을)|거리|골목|들판|벌판|숲|산속|산길|산\s*(?:위|아래|속|길|에|에서|으로)|강가|강변|강둑|바다|호수|골짜기|계곡|전쟁터|전장|진을\s*쳤|진으로|진영|군대|백성|마을|왕궁|뜰|광장|시장|교실|병실|옥상|계단)/iu
+const WORLD_PACKET_PLACE_CUE_CATEGORY_PATTERNS = [
+  ['generic_place', /(?:\b(?:room|hallway|aisle|landing)\b|장소|공간|곳|방|집|교실|병실|옥상|계단)/iu],
+  ['path_or_street', /(?:\b(?:street|road|path)\b|길목|길\s*(?:위|아래|옆|앞|뒤|로|에|에서|을)|거리|골목)/iu],
+  ['field_or_plain', /(?:\bfield\b|들판|벌판)/iu],
+  ['terrain_or_valley', /(?:\bvalley\b|골짜기|계곡|산속|산길|산\s*(?:위|아래|속|길|에|에서|으로))/iu],
+  ['camp_or_encampment', /(?:\b(?:camp|army|armies|forces?|encamp(?:ed|ment)?)\b|진을\s*쳤|진으로|진영|군대|백성)/iu],
+  ['battle_site', /(?:\bbattlefield\b|전쟁터|전장)/iu],
+  ['water_or_shore', /(?:\b(?:river|shore|deck|dock)\b|강가|강변|강둑|바다|호수)/iu],
+  ['settlement_or_building', /(?:\b(?:village|palace|courtyard|market|school|hospital)\b|마을|왕궁|뜰|광장|시장)/iu],
+]
+const WORLD_PACKET_CAMP_PAIR_CUE_RE = /(?:\b(?:camp|army|armies|forces?|encamp(?:ed|ment)?)\b|진을\s*쳤|진으로|진영|군대|백성)/iu
+const WORLD_ANIMAL_CREATURE_REVIEW_RE = /\b(?:sheep|livestock|herd|lion|bear|wolf|creature|animal)\b|(?:양|사자|곰|가축|짐승|동물)/giu
 
 function isLikelyStandaloneHeading(value = '') {
   const text = compactText(value)
@@ -132,8 +146,36 @@ function buildParagraphSceneLikeUnits(script = '', blocks = [], sourceScene = {}
   return units.length > 1 ? units : []
 }
 
+function buildScriptOnlySceneLikeUnits(script = '') {
+  const paragraphs = String(script || '')
+    .split(/\n\s*\n+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  const sourceParts = paragraphs.length > 1 ? paragraphs : chunkScriptLikeStep3(script)
+  const units = []
+  let pendingContextLabels = []
+  sourceParts.forEach((part, index) => {
+    const chunkAnalysis = analyzeSceneLikeChunk(part)
+    if (chunkAnalysis.contextLabel) pendingContextLabels = compactArray([...pendingContextLabels, chunkAnalysis.contextLabel], 8)
+    if (!chunkAnalysis.evidenceText) return
+    units.push({
+      id: `step3_script_unit_${index + 1}`,
+      sourceSceneId: 'step3_script',
+      blockIds: [],
+      text: chunkAnalysis.evidenceText,
+      contextLabels: pendingContextLabels,
+      stripHeadingText: false,
+    })
+    pendingContextLabels = []
+  })
+  return units.length > 0 ? units : []
+}
+
 function resolveEvidencePacketUnits({ script = '', scenes = [], blocks = [] } = {}) {
   const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  if (sourceBlocks.length === 0 && compactText(script)) {
+    return buildScriptOnlySceneLikeUnits(script)
+  }
   const sourceScenes = Array.isArray(scenes) && scenes.length > 0
     ? scenes
     : (sourceBlocks.length > 0 ? [{ id: 'step3_scene_1', start_block_index: 0, end_block_index: sourceBlocks.length - 1 }] : [])
@@ -147,6 +189,121 @@ function resolveEvidencePacketUnits({ script = '', scenes = [], blocks = [] } = 
     scene,
     stripHeadingText: false,
   }))
+}
+
+function pickCoverageIndexes(total = 0, limit = 8) {
+  const count = Math.max(0, Number(total) || 0)
+  const cap = Math.max(0, Number(limit) || 0)
+  if (count === 0 || cap === 0) return []
+  if (count <= cap) return Array.from({ length: count }, (_, index) => index)
+  const indexes = new Set()
+  indexes.add(0)
+  indexes.add(count - 1)
+  if (cap > 2) indexes.add(Math.floor((count - 1) / 2))
+  for (let slot = 1; indexes.size < cap && slot < cap - 1; slot += 1) {
+    indexes.add(Math.round((slot * (count - 1)) / (cap - 1)))
+  }
+  for (let index = 0; indexes.size < cap && index < count; index += 1) {
+    indexes.add(index)
+  }
+  return [...indexes].sort((left, right) => left - right).slice(0, cap)
+}
+
+function pickCoverageAnchorIndexes(total = 0) {
+  const count = Math.max(0, Number(total) || 0)
+  if (count === 0) return []
+  const anchors = new Set([0, count - 1])
+  return [...anchors].sort((left, right) => left - right)
+}
+
+function getUnitBlockIds(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
+  return Array.isArray(unit?.blockIds)
+    ? unit.blockIds.slice(0, maxBlocksPerScene)
+    : getSceneBlockIds(unit?.scene || {}, sourceBlocks, maxBlocksPerScene)
+}
+
+function getUnitCoverageText(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
+  if (typeof unit?.text === 'string' && unit.text.trim()) {
+    return compactText(unit.text)
+  }
+  const blockIds = getUnitBlockIds(unit, sourceBlocks, maxBlocksPerScene)
+  return blockIds
+    .map((blockId) => evidenceTextForBlock(sourceBlocks[blockId] || '', Boolean(unit?.stripHeadingText)))
+    .filter(Boolean)
+    .join(' ')
+}
+
+function unitHasWorldPlaceCue(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
+  return WORLD_PACKET_PLACE_CUE_RE.test(getUnitCoverageText(unit, sourceBlocks, maxBlocksPerScene))
+}
+
+function getWorldPlaceCueCategories(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
+  const text = getUnitCoverageText(unit, sourceBlocks, maxBlocksPerScene)
+  if (!text) return []
+  return WORLD_PACKET_PLACE_CUE_CATEGORY_PATTERNS
+    .filter(([, pattern]) => pattern.test(text))
+    .map(([category]) => category)
+}
+
+function unitHasCampOrArmyPairCue(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
+  return WORLD_PACKET_CAMP_PAIR_CUE_RE.test(getUnitCoverageText(unit, sourceBlocks, maxBlocksPerScene))
+}
+
+function addAdjacentCampPairUnits(selectedIndexes, units = [], index = 0, cap = 8, sourceBlocks = [], maxBlocksPerScene = 8) {
+  if (!unitHasCampOrArmyPairCue(units[index], sourceBlocks, maxBlocksPerScene)) return
+  ;[index - 1, index + 1].forEach((neighborIndex) => {
+    if (selectedIndexes.size >= cap) return
+    if (neighborIndex < 0 || neighborIndex >= units.length || selectedIndexes.has(neighborIndex)) return
+    if (unitHasCampOrArmyPairCue(units[neighborIndex], sourceBlocks, maxBlocksPerScene)) {
+      selectedIndexes.add(neighborIndex)
+    }
+  })
+}
+
+function unitHasLocalWorldHints(unit = {}, localWorldCandidates = {}) {
+  const sceneIds = [
+    compactText(unit?.id || ''),
+    compactText(unit?.sourceSceneId || ''),
+  ].filter(Boolean)
+  if (sceneIds.length === 0) return false
+  return ['places', 'props'].some((key) => (
+    (Array.isArray(localWorldCandidates?.[key]) ? localWorldCandidates[key] : [])
+      .some((hint) => hintMatchesScene(hint, sceneIds))
+  ))
+}
+
+function selectEvidencePacketUnits(evidenceUnits = [], limit = 8, localWorldCandidates = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
+  const units = Array.isArray(evidenceUnits) ? evidenceUnits : []
+  const cap = Math.max(0, Number(limit) || 0)
+  if (units.length <= cap) return units
+  const selectedIndexes = new Set()
+  units.forEach((unit, index) => {
+    if (selectedIndexes.size < cap && unitHasLocalWorldHints(unit, localWorldCandidates)) {
+      selectedIndexes.add(index)
+    }
+  })
+  pickCoverageAnchorIndexes(units.length).forEach((index) => {
+    if (selectedIndexes.size < cap) selectedIndexes.add(index)
+  })
+  const coveredPlaceCueCategories = new Set()
+  units.forEach((unit, index) => {
+    const categories = getWorldPlaceCueCategories(unit, sourceBlocks, maxBlocksPerScene)
+    const addsNewCategory = categories.some((category) => !coveredPlaceCueCategories.has(category))
+    if (selectedIndexes.size < cap && addsNewCategory) {
+      selectedIndexes.add(index)
+      categories.forEach((category) => coveredPlaceCueCategories.add(category))
+      if (categories.includes('camp_or_encampment')) {
+        addAdjacentCampPairUnits(selectedIndexes, units, index, cap, sourceBlocks, maxBlocksPerScene)
+      }
+    }
+  })
+  pickCoverageIndexes(units.length, cap).forEach((index) => {
+    if (selectedIndexes.size < cap) selectedIndexes.add(index)
+  })
+  for (let index = 0; selectedIndexes.size < cap && index < units.length; index += 1) {
+    selectedIndexes.add(index)
+  }
+  return units.filter((_, index) => selectedIndexes.has(index))
 }
 
 function collectKnownCharacterNamesForScene(sceneText = '', knownCharacters = [], limit = 8) {
@@ -229,17 +386,21 @@ export function buildSceneBoundedWorldEvidencePackets({
   const sourceBlocks = Array.isArray(blocks) ? blocks : []
   const evidenceUnits = resolveEvidencePacketUnits({ script, scenes, blocks: sourceBlocks })
   const resolvedLimits = { ...DEFAULT_WORLD_EVIDENCE_PACKET_LIMITS, ...(limits || {}) }
-  return evidenceUnits.slice(0, resolvedLimits.maxScenes).map((unit, index) => {
+  const selectedUnits = selectEvidencePacketUnits(evidenceUnits, resolvedLimits.maxScenes, localWorldCandidates, sourceBlocks, resolvedLimits.maxBlocksPerScene)
+  return selectedUnits.map((unit, index) => {
     const sceneId = compactText(unit?.id || `step3_scene_${index + 1}`)
     const sourceSceneId = compactText(unit?.sourceSceneId || sceneId)
-    const blockIds = Array.isArray(unit?.blockIds)
-      ? unit.blockIds.slice(0, resolvedLimits.maxBlocksPerScene)
-      : getSceneBlockIds(unit?.scene || {}, sourceBlocks, resolvedLimits.maxBlocksPerScene)
+    const blockIds = getUnitBlockIds(unit, sourceBlocks, resolvedLimits.maxBlocksPerScene)
     const blockExcerpts = blockIds.map((blockId) => ({
       blockId,
       text: capText(evidenceTextForBlock(sourceBlocks[blockId] || '', Boolean(unit?.stripHeadingText)), Math.ceil(resolvedLimits.maxCharsPerScene / Math.max(1, blockIds.length))),
     })).filter((entry) => entry.text)
-    const sceneText = capText(blockExcerpts.map((entry) => `[${entry.blockId}] ${entry.text}`).join(' '), resolvedLimits.maxCharsPerScene)
+    const sceneText = capText(
+      blockExcerpts.length > 0
+        ? blockExcerpts.map((entry) => `[${entry.blockId}] ${entry.text}`).join(' ')
+        : getUnitCoverageText(unit, sourceBlocks, resolvedLimits.maxBlocksPerScene),
+      resolvedLimits.maxCharsPerScene
+    )
     return {
       sceneId,
       blockIds,
@@ -276,5 +437,109 @@ export function summarizeWorldEvidencePromptInput({
       localPlaceHintCount: Array.isArray(packet?.localHints?.places) ? packet.localHints.places.length : 0,
       localPropHintCount: Array.isArray(packet?.localHints?.props) ? packet.localHints.props.length : 0,
     })),
+  }
+}
+
+export function buildWorldReviewCandidatesFromPackets(sceneBoundedEvidencePackets = []) {
+  const byKey = new Map()
+  ;(Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : []).forEach((packet) => {
+    const text = compactText(packet?.text || '')
+    if (!text) return
+    const matches = [...text.matchAll(WORLD_ANIMAL_CREATURE_REVIEW_RE)]
+    matches.forEach((match) => {
+      const label = compactText(match?.[0] || '')
+      const normalized = normalizeToken(label)
+      const key = `animal_creature_review:${normalized}:${(packet?.blockIds || []).join(',')}`
+      if (!label || byKey.has(key)) return
+      byKey.set(key, {
+        label,
+        category: 'animal_creature_review',
+        reviewStatus: 'diagnostic_only',
+        reason: 'animal_creature_or_livestock_not_ordinary_prop',
+        sourceBlockIds: compactArray(packet?.blockIds || [], 8),
+        sceneId: compactText(packet?.sceneId || ''),
+        sampleText: capText(text, 180),
+      })
+    })
+  })
+  return Array.from(byKey.values()).slice(0, 20)
+}
+
+export function buildWorldReviewCandidatesFromSourceEvidence({
+  script = '',
+  blocks = [],
+  scenes = [],
+  sceneBoundedEvidencePackets = [],
+  limits = {},
+} = {}) {
+  const byKey = new Map()
+  buildWorldReviewCandidatesFromPackets(sceneBoundedEvidencePackets).forEach((candidate) => {
+    const key = `${candidate.category}:${normalizeToken(candidate.label)}:${(candidate.sourceBlockIds || []).join(',')}`
+    byKey.set(key, candidate)
+  })
+
+  const sourceBlocks = Array.isArray(blocks) ? blocks : []
+  const evidenceUnits = resolveEvidencePacketUnits({ script, scenes, blocks: sourceBlocks })
+  const resolvedLimits = { ...DEFAULT_WORLD_EVIDENCE_PACKET_LIMITS, ...(limits || {}) }
+  evidenceUnits.forEach((unit) => {
+    const blockIds = getUnitBlockIds(unit, sourceBlocks, resolvedLimits.maxBlocksPerScene)
+    const text = capText(getUnitCoverageText(unit, sourceBlocks, resolvedLimits.maxBlocksPerScene), 360)
+    if (!text) return
+    const matches = [...text.matchAll(WORLD_ANIMAL_CREATURE_REVIEW_RE)]
+    matches.forEach((match) => {
+      const label = compactText(match?.[0] || '')
+      const normalized = normalizeToken(label)
+      const key = `animal_creature_review:${normalized}:${blockIds.join(',')}`
+      if (!label || byKey.has(key)) return
+      byKey.set(key, {
+        label,
+        category: 'animal_creature_review',
+        reviewStatus: 'diagnostic_only',
+        reason: 'animal_creature_or_livestock_not_ordinary_prop',
+        sourceBlockIds: compactArray(blockIds, 8),
+        sceneId: compactText(unit?.id || unit?.sourceSceneId || ''),
+        sampleText: capText(text, 180),
+      })
+    })
+  })
+
+  return Array.from(byKey.values()).slice(0, 30)
+}
+
+function compactBlockIdsForWorldRetry(values = [], max = 8) {
+  return compactArray(
+    (Array.isArray(values) ? values : []).filter((value) => Number.isInteger(value)),
+    max
+  ).sort((left, right) => left - right)
+}
+
+function extractSceneRefsForWorldRetryBlocks(blockIds = [], scenes = []) {
+  const refs = new Set()
+  const ids = compactBlockIdsForWorldRetry(blockIds, 32)
+  ;(Array.isArray(scenes) ? scenes : []).forEach((scene) => {
+    const start = Number.isInteger(scene?.start_block_index) ? scene.start_block_index : null
+    const end = Number.isInteger(scene?.end_block_index) ? scene.end_block_index : start
+    if (start === null || end === null) return
+    if (ids.some((blockId) => blockId >= start && blockId <= end) && scene?.id) {
+      refs.add(scene.id)
+    }
+  })
+  return Array.from(refs).slice(0, 6)
+}
+
+export function compactWorldEvidenceMinimalRetryPayload(parsed = {}, scenes = []) {
+  const toSceneIds = (blockIds = []) => extractSceneRefsForWorldRetryBlocks(
+    compactBlockIdsForWorldRetry(blockIds, 8),
+    scenes
+  )
+  return {
+    places: (Array.isArray(parsed?.places) ? parsed.places : []).slice(0, WORLD_EVIDENCE_MINIMAL_RETRY_PLACE_LIMIT).map((place) => ({
+      name: typeof place?.name === 'string' ? place.name.trim() : '',
+      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+      sceneIds: toSceneIds(place?.sourceBlockIds),
+      referencedCharacterIds: [],
+      referencedPropIds: [],
+    })).filter((place) => place.name),
+    props: [],
   }
 }
