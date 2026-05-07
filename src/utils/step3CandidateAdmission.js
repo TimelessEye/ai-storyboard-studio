@@ -215,6 +215,133 @@ export function buildStep3AdmissionInvariantResult({
   }
 }
 
+function narrativeEntityEvidenceScore(entry = {}) {
+  const mentionCount = Number(entry?.mentionCount) || 0
+  const blockCount = Array.isArray(entry?.mentionBlockIds) ? entry.mentionBlockIds.length : 0
+  const sampleCount = Array.isArray(entry?.sampleMentions) ? entry.sampleMentions.length : 0
+  const sourceCount = Array.isArray(entry?.sourceTypes) ? entry.sourceTypes.length : 0
+  return mentionCount + blockCount + sampleCount + sourceCount
+}
+
+function editDistance(left = '', right = '') {
+  const a = Array.from(String(left || ''))
+  const b = Array.from(String(right || ''))
+  const rows = a.length + 1
+  const cols = b.length + 1
+  const dp = Array.from({ length: rows }, () => Array(cols).fill(0))
+  for (let i = 0; i < rows; i += 1) dp[i][0] = i
+  for (let j = 0; j < cols; j += 1) dp[0][j] = j
+  for (let i = 1; i < rows; i += 1) {
+    for (let j = 1; j < cols; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      )
+    }
+  }
+  return dp[a.length][b.length]
+}
+
+function isHangulSurface(value = '') {
+  return /^[\uAC00-\uD7A3]{2,8}$/u.test(String(value || '').trim())
+}
+
+function narrativeEntityAliasConfidence(left = '', right = '', entityType = '') {
+  const leftLabel = canonicalizeKoreanCharacterMention(left)
+  const rightLabel = canonicalizeKoreanCharacterMention(right)
+  if (!leftLabel || !rightLabel) return 0
+  if (leftLabel === rightLabel) return 1
+  if (entityType !== 'group_faction') return 0
+  if (!isHangulSurface(leftLabel) || !isHangulSurface(rightLabel)) return 0
+  if (Math.min(Array.from(leftLabel).length, Array.from(rightLabel).length) < 3) return 0
+  if (Math.abs(Array.from(leftLabel).length - Array.from(rightLabel).length) > 1) return 0
+  return editDistance(leftLabel, rightLabel) <= 1 ? 0.85 : 0
+}
+
+function mergeUniqueValues(...groups) {
+  const values = []
+  groups.flat().forEach((value) => {
+    if (value === undefined || value === null || value === '') return
+    if (!values.includes(value)) values.push(value)
+  })
+  return values
+}
+
+function addUniqueAliasDiagnostic(target = [], diagnostic = {}) {
+  const label = String(diagnostic?.label || '').trim()
+  const possibleAliasOf = String(diagnostic?.possibleAliasOf || '').trim()
+  if (!label || !possibleAliasOf) return target
+  const exists = target.some((entry) => (
+    String(entry?.label || '').trim() === label
+    && String(entry?.possibleAliasOf || '').trim() === possibleAliasOf
+  ))
+  return exists ? target : [...target, diagnostic]
+}
+
+export function buildDeferredNarrativeEntityCanonicalGroups(entries = [], {
+  normalizeLabel = canonicalizeKoreanCharacterMention,
+  maxAliasDiagnostics = 6,
+} = {}) {
+  const groups = []
+  ;(Array.isArray(entries) ? entries : []).forEach((entry) => {
+    const entityType = String(entry?.entityType || 'non_individual_story_actor').trim() || 'non_individual_story_actor'
+    const rawLabel = String(entry?.label || entry?.rawLabel || '').trim()
+    const label = normalizeLabel(rawLabel)
+    if (!label) return
+    let matchedGroup = null
+    let confidence = 0
+    for (const group of groups) {
+      if (group.entityType !== entityType) continue
+      confidence = narrativeEntityAliasConfidence(group.canonicalLabel, label, entityType)
+      if (confidence > 0) {
+        matchedGroup = group
+        break
+      }
+    }
+    if (!matchedGroup) {
+      groups.push({
+        entityType,
+        canonicalLabel: label,
+        canonicalizationConfidence: 1,
+        members: [entry],
+        rawMentionLabels: mergeUniqueValues(entry?.rawMentionLabels || [], [rawLabel, label]),
+        possibleAliases: [],
+        evidenceScore: narrativeEntityEvidenceScore(entry),
+      })
+      return
+    }
+
+    const incomingScore = narrativeEntityEvidenceScore(entry)
+    const previousCanonical = matchedGroup.canonicalLabel
+    matchedGroup.members.push(entry)
+    matchedGroup.rawMentionLabels = mergeUniqueValues(matchedGroup.rawMentionLabels, entry?.rawMentionLabels || [], [rawLabel, label])
+    if (incomingScore > matchedGroup.evidenceScore) {
+      matchedGroup.canonicalLabel = label
+      matchedGroup.evidenceScore = incomingScore
+    }
+    const aliasLabel = matchedGroup.canonicalLabel === label ? previousCanonical : label
+    if (aliasLabel && aliasLabel !== matchedGroup.canonicalLabel) {
+      matchedGroup.possibleAliases = addUniqueAliasDiagnostic(matchedGroup.possibleAliases, {
+        label: aliasLabel,
+        possibleAliasOf: matchedGroup.canonicalLabel,
+        canonicalizationConfidence: confidence,
+        reason: 'near_match_same_entity_type',
+      }).slice(0, maxAliasDiagnostics)
+    }
+    matchedGroup.canonicalizationConfidence = Math.min(matchedGroup.canonicalizationConfidence, confidence)
+  })
+  return groups.map((group) => ({
+    entityType: group.entityType,
+    canonicalLabel: group.canonicalLabel,
+    rawMentionLabels: group.rawMentionLabels,
+    possibleAliases: group.possibleAliases,
+    canonicalizationConfidence: group.canonicalizationConfidence,
+    members: group.members,
+  }))
+}
+
 function defaultNormalizeAuthoritySource(value = '') {
   const source = String(value || '').trim().toLowerCase()
   if (source === 'manual_override') return 'manual_override'

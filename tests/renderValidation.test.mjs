@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 
 import {
   buildStep3AdmissionInvariantResult,
+  buildDeferredNarrativeEntityCanonicalGroups,
   canonicalizeKoreanCharacterMention,
   classifyFinalCharacterProjectionCandidate,
   classifyKoreanNarrativeEntityCandidate,
@@ -7843,6 +7844,81 @@ test('step3 Korean mention policy canonicalizes particles and defers groups with
   assert.equal(hasKoreanParticipantMentionContext('\uBB34\uAE30', ['\uC790\uC2E0\uC758 \uAC11\uC637\uACFC ' + fight + ' \uBB34\uAE30\uB97C \uC8FC\uC5C8\uC5B4\uC694.']), false)
 })
 
+test('step3 deferred story actor diagnostics groups near-match faction aliases without promoting them', () => {
+  const philistine = '\uBE14\uB808\uC14B'
+  const philistineTypo = '\uBE0C\uB808\uC14B'
+  const israel = '\uC774\uC2A4\uB77C\uC5D8'
+  const groups = buildDeferredNarrativeEntityCanonicalGroups([
+    {
+      label: philistine,
+      rawLabel: philistine,
+      entityType: 'group_faction',
+      rejectReason: 'group_faction_deferred',
+      mentionBlockIds: [27, 32, 34],
+      sampleMentions: [philistine + ' \uAD70\uB300\uAC00 \uC9C4\uC744 \uCCE4\uC5B4\uC694.'],
+    },
+    {
+      label: philistineTypo,
+      rawLabel: philistineTypo,
+      entityType: 'group_faction',
+      rejectReason: 'group_faction_deferred',
+      mentionBlockIds: [29],
+      sampleMentions: [philistineTypo + ' \uC0AC\uB78C\uB4E4\uC740 \uACE8\uC9DC\uAE30 \uB108\uBA38\uC5D0 \uC788\uC5C8\uC5B4\uC694.'],
+    },
+    {
+      label: israel,
+      rawLabel: israel,
+      entityType: 'group_faction',
+      rejectReason: 'group_faction_deferred',
+      mentionBlockIds: [35, 36],
+      sampleMentions: [israel + ' \uAD70\uB300\uB3C4 \uBAA8\uC600\uC5B4\uC694.'],
+    },
+  ])
+
+  assert.equal(groups.length, 2)
+  const philistineGroup = groups.find((group) => group.canonicalLabel === philistine)
+  assert.ok(philistineGroup)
+  assert.ok(philistineGroup.rawMentionLabels.includes(philistineTypo))
+  assert.equal(philistineGroup.possibleAliases[0]?.label, philistineTypo)
+  assert.equal(philistineGroup.possibleAliases[0]?.possibleAliasOf, philistine)
+  assert.equal(philistineGroup.entityType, 'group_faction')
+  assert.equal(groups.some((group) => group.entityType === 'character'), false)
+})
+
+test('step3 entity taxonomy cross-genre fixtures keep diagnostics role-based', () => {
+  const minsu = '\uBBFC\uC218'
+  assert.equal(
+    classifyKoreanNarrativeEntityCandidate(minsu, minsu + '\uAC00 \uAD50\uC2E4\uC5D0\uC11C \uCEF5\uC744 \uAC74\uB124\uC5C8\uC5B4\uC694.').entityType,
+    'character'
+  )
+
+  const creatureCandidates = buildWorldReviewCandidatesFromPackets([{
+    sceneId: 'forest_scene',
+    blockIds: [4],
+    text: '[4] A wolf watches from the trees and threatens the hikers.',
+  }])
+  assert.equal(creatureCandidates[0]?.category, 'animal_creature_review')
+  assert.equal(creatureCandidates[0]?.reviewStatus, 'diagnostic_only')
+
+  const blockTextById = new Map([
+    [1, 'Mina hands the cup to Joon.'],
+    [2, 'A cup sits on the table as set dressing.'],
+  ])
+  const handledCup = classifyWorldPropCandidate({
+    name: 'cup',
+    propRole: 'handled_prop',
+    sourceBlockIds: [1],
+  }, blockTextById)
+  const dressingCup = classifyWorldPropCandidate({
+    name: 'cup',
+    propRole: 'set_dressing',
+    sourceBlockIds: [2],
+  }, blockTextById)
+
+  assert.equal(handledCup.handled, true)
+  assert.equal(dressingCup.reviewOnly, true)
+})
+
 test('final character projection drops stale generated role and faction candidates unless explicit authority exists', () => {
   const david = '\uB2E4\uC717'
   const saul = '\uC0AC\uC6B8'
@@ -8628,6 +8704,7 @@ test('user-provenanced manual authority remains allowed in sheet prompts', () =>
 test('sermon saved world review candidates preserve animals as diagnostics only', () => {
   const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
   const worldEvidenceInput = sermon.step3AnalysisState?.candidateDiagnostics?.worldEvidenceInput || {}
+  const pass1bGlobalPayload = sermon.step3AnalysisState?.passOutputs?.pass_1b_world_evidence?.__global__?.payload || {}
   const rawSavedLabels = (worldEvidenceInput.worldReviewCandidates || [])
     .map((candidate) => candidate.label || candidate.name || '')
     .join(' ')
@@ -8641,7 +8718,11 @@ test('sermon saved world review candidates preserve animals as diagnostics only'
     .join(' ')
 
   assert.equal((sermon.props || []).length, 0)
-  assert.equal(typeof rawSavedLabels, 'string')
+  assert.equal((pass1bGlobalPayload.places || []).length, 6)
+  assert.match((pass1bGlobalPayload.places || []).map((place) => place.name || '').join(' '), /Valley of Elah/)
+  assert.match(rawSavedLabels, /\uC591/u)
+  assert.match(rawSavedLabels, /\uC0AC\uC790/u)
+  assert.match(rawSavedLabels, /\uACF0/u)
   assert.match(recomputedLabels, /\uC591/u)
   assert.match(recomputedLabels, /\uC0AC\uC790/u)
   assert.match(recomputedLabels, /\uACF0/u)

@@ -75,6 +75,7 @@ import {
 import {
   STEP3_LATIN_NAME_SURFACE_RE,
   buildStep3AdmissionInvariantResult,
+  buildDeferredNarrativeEntityCanonicalGroups,
   classifyKoreanNarrativeEntityCandidate,
   classifyFinalCharacterProjectionCandidate,
   countStep3ScriptSceneLikeUnits as countStep3ScriptSceneLikeUnitsFromText,
@@ -674,25 +675,28 @@ function buildDeferredStoryActorDiagnostics(characterCandidateBundle = {}) {
     ...(Array.isArray(characterCandidateBundle?.rejected) ? characterCandidateBundle.rejected : [])
       .filter((entry) => ['role_group', 'group_faction'].includes(entry?.entityType)),
   ]
-  const byKey = new Map()
-  sourceEntries.forEach((entry) => {
-    const label = normalizeCandidateSurface(entry?.label || entry?.rawLabel || '')
-    const entityType = entry?.entityType || 'non_individual_story_actor'
-    const key = `${entityType}:${normalizeNameToken(label)}`
-    if (!label || byKey.has(key)) return
-    byKey.set(key, {
-      label,
-      rawMentionLabels: sanitizeAliasCandidates(entry?.rawMentionLabels || [entry?.rawLabel || label], 6),
-      entityType,
-      reviewStatus: 'deferred_non_individual_story_actor',
-      reason: entry?.deferredReason || entry?.rejectReason || `${entityType}_deferred`,
-      mentionBlockIds: compactBlockIds(entry?.mentionBlockIds || [], 12),
-      sceneIds: compactSceneIds(entry?.sceneIds || [], 6),
-      sampleMentions: capArray(entry?.sampleMentions || [], 3),
-      sourceTypes: capArray(entry?.sourceTypes || [], 6),
+  return buildDeferredNarrativeEntityCanonicalGroups(sourceEntries)
+    .map((group) => {
+      const entries = Array.isArray(group?.members) ? group.members : []
+      const label = normalizeCandidateSurface(group?.canonicalLabel || '')
+      const entityType = group?.entityType || 'non_individual_story_actor'
+      if (!label) return null
+      const reasonEntry = entries.find((entry) => entry?.deferredReason || entry?.rejectReason) || {}
+      return {
+        label,
+        rawMentionLabels: sanitizeAliasCandidates(group?.rawMentionLabels || [label], 6),
+        entityType,
+        reviewStatus: 'deferred_non_individual_story_actor',
+        reason: reasonEntry?.deferredReason || reasonEntry?.rejectReason || `${entityType}_deferred`,
+        mentionBlockIds: compactBlockIds(entries.flatMap((entry) => entry?.mentionBlockIds || []), 12),
+        sceneIds: compactSceneIds(entries.flatMap((entry) => entry?.sceneIds || []), 6),
+        sampleMentions: capArray(entries.flatMap((entry) => entry?.sampleMentions || []), 3),
+        sourceTypes: capArray(entries.flatMap((entry) => entry?.sourceTypes || []), 6),
+        possibleAliases: capArray(group?.possibleAliases || [], 6),
+        canonicalizationConfidence: Number.isFinite(group?.canonicalizationConfidence) ? group.canonicalizationConfidence : 1,
+      }
     })
-  })
-  return Array.from(byKey.values())
+    .filter(Boolean)
 }
 
 function compactWorldEvidencePayload(parsed = {}) {
