@@ -16,9 +16,11 @@ import {
 } from '../src/utils/step3CandidateAdmission.js'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
   buildWorldReviewCandidatesFromPackets,
   buildWorldReviewCandidatesFromSourceEvidence,
+  materializeFinalLocationRecords,
   summarizeWorldEvidencePromptInput,
 } from '../src/utils/step3WorldEvidenceInput.js'
 import {
@@ -7116,7 +7118,7 @@ test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full w
   assert.match(prompt, /minimal retry JSON schema/i)
   assert.match(prompt, /places-only salvage/i)
   assert.match(prompt, /at most 6 places/i)
-  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v6')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v7')
   assert.match(prompt, /sourceBlockIds/i)
   assert.doesNotMatch(prompt, /"props"/i)
   assert.doesNotMatch(prompt, /propRole/i)
@@ -7323,9 +7325,101 @@ test('step3 pass 1B minimal places retry adapter ignores schema-outside props', 
   assert.deepEqual(result.places[0].sceneIds, ['scene_2'])
 })
 
-test('step3 final prop materialization preserves pass 1B sceneIds', () => {
-  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
-  assert.match(source, /sceneIds:\s*Array\.isArray\(p\.sceneIds\)\s*\?\s*p\.sceneIds\s*:\s*\[\]/)
+test('step3 full pass 1B adapter preserves source trace and bounded typed diagnostics', () => {
+  const result = compactWorldEvidencePayload({
+    places: [{
+      name: 'Ferry Deck',
+      description_en: 'main scene deck',
+      sceneIds: ['scene_ferry'],
+      sourceBlockIds: [4, 3, 4],
+      referencedCharacterIds: ['char_ivo'],
+      referencedPropIds: ['prop_envelope'],
+      candidateRole: 'location_anchor',
+      evidenceSummary: 'characters stand on the ferry deck',
+    }],
+    props: [{
+      prop_id: 'prop_envelope',
+      name: 'Sealed Envelope',
+      description_en: 'sealed red envelope',
+      asset_type: 'prop',
+      visual_content: 'red paper envelope',
+      sceneIds: ['scene_ferry'],
+      sourceBlockIds: [5],
+      referencedCharacterIds: ['char_ivo'],
+      ownerName: 'Ivo',
+      propRole: 'handled_prop',
+      actionEvidence: 'Ivo hands the envelope to Sera',
+      candidateRole: 'handled_prop',
+      evidenceSummary: 'handed between characters',
+    }],
+    worldEntityCandidates: [
+      {
+        label: 'Ferry railing',
+        normalizedLabel: 'ferry railing',
+        candidateRole: 'set_piece_or_structure',
+        reviewStatus: 'diagnostic_only',
+        reason: 'blocking anchor',
+        evidenceSummary: 'characters stand beside the railing',
+        sourceBlockIds: [4],
+        sceneIds: ['scene_ferry'],
+        confidence: 0.72,
+      },
+      {
+        label: 'Atmosphere',
+        candidateRole: 'set_dressing',
+        sourceBlockIds: [],
+      },
+      ...Array.from({ length: 30 }, (_, index) => ({
+        label: `Review candidate ${index}`,
+        candidateRole: 'set_dressing',
+        sourceBlockIds: [index + 10],
+      })),
+    ],
+  })
+
+  assert.deepEqual(result.places[0].sourceBlockIds, [3, 4])
+  assert.equal(result.places[0].sourcePass, 'pass_1b_world_evidence')
+  assert.equal(result.places[0].route, 'world_evidence_full')
+  assert.deepEqual(result.props[0].sourceBlockIds, [5])
+  assert.equal(result.props[0].propRole, 'handled_prop')
+  assert.equal(result.worldEntityCandidates.length, 24)
+  assert.ok(result.worldEntityCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+  assert.ok(result.worldEntityCandidates.every((candidate) => candidate.sourceBlockIds.length > 0))
+  assert.ok(result.worldEntityCandidates.some((candidate) => candidate.label === 'Ferry railing'))
+  assert.ok(!result.worldEntityCandidates.some((candidate) => candidate.label === 'Atmosphere'))
+})
+
+test('step3 final location materialization preserves pass 1B trace fields', () => {
+  const locations = materializeFinalLocationRecords([{
+    name: 'Ferry Deck',
+    description_en: 'main scene deck',
+    semantic_note_en: 'deck where the handoff happens',
+    sceneIds: ['scene_ferry'],
+    sourceBlockIds: [2, 5],
+    sourcePass: 'pass_1b_world_evidence',
+    route: 'world_evidence_full',
+    candidateRole: 'location_anchor',
+    referencedCharacterIds: ['char_ivo'],
+    referencedPropIds: ['prop_envelope'],
+  }])
+
+  assert.equal(locations[0].name, 'Ferry Deck')
+  assert.deepEqual(locations[0].sceneIds, ['scene_ferry'])
+  assert.deepEqual(locations[0].sourceBlockIds, [2, 5])
+  assert.equal(locations[0].sourcePass, 'pass_1b_world_evidence')
+  assert.equal(locations[0].route, 'world_evidence_full')
+  assert.equal(locations[0].candidateRole, 'location_anchor')
+  assert.deepEqual(locations[0].referencedPropIds, ['prop_envelope'])
+})
+
+test('step3 analysis keeps typed world diagnostics out of Step5 and render consumers', () => {
+  const step5Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\step5PromptComposer.js', 'utf8')
+  const renderStateSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\renderState.js', 'utf8')
+  const authoritySource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\characterSheetAuthorityV2.js', 'utf8')
+
+  assert.doesNotMatch(step5Source, /worldEntityCandidates|worldReviewCandidates|storyActorReviewCandidates|equipmentReviewCandidates/)
+  assert.doesNotMatch(renderStateSource, /worldEntityCandidates|worldReviewCandidates|storyActorReviewCandidates|equipmentReviewCandidates/)
+  assert.doesNotMatch(authoritySource, /worldEntityCandidates|worldReviewCandidates|storyActorReviewCandidates|equipmentReviewCandidates/)
 })
 
 test('world boundary policy filters worn and removed wearable candidates from final prop ranking', () => {

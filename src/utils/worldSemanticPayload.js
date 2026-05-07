@@ -173,6 +173,10 @@ function consolidateKeyPropSemanticPayload(props = [], context = {}) {
         ...items.map((item) => item.name).filter(Boolean),
       ], 8),
       sceneIds: capArray(items.flatMap((item) => asArray(item.sceneIds)), 6),
+      sourceBlockIds: capArray(items.flatMap((item) => asArray(item.sourceBlockIds || item.evidenceBlockIds)), 8),
+      sourcePass: text(seed.sourcePass),
+      route: text(seed.route),
+      propRole: text(seed.propRole),
       referencedCharacterIds: capArray(items.flatMap((item) => asArray(item.referencedCharacterIds)), 6),
     })
   })

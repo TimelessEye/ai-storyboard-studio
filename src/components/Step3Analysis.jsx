@@ -86,10 +86,16 @@ import {
 } from '../utils/step3CandidateAdmission'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
   buildWorldReviewCandidatesFromSourceEvidence,
+  materializeFinalLocationRecords,
   summarizeWorldEvidencePromptInput,
 } from '../utils/step3WorldEvidenceInput'
+import {
+  buildWorldEvidenceBlockTextMap,
+  filterAndRankWorldPropCandidates,
+} from '../utils/step3WorldBoundaryPolicy'
 
 // ─── 감정 메타데이터 ──────────────────────────────────────────────────────────
 const EMOTIONS = [
@@ -699,35 +705,16 @@ function buildDeferredStoryActorDiagnostics(characterCandidateBundle = {}) {
     .filter(Boolean)
 }
 
-function compactWorldEvidencePayload(parsed = {}) {
-  return {
-    places: (Array.isArray(parsed?.places) ? parsed.places : []).map((place) => ({
-      name: typeof place?.name === 'string' ? place.name.trim() : '',
-      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
-      sceneIds: compactSceneIds(place?.sceneIds),
-      referencedCharacterIds: capArray(place?.referencedCharacterIds, 6),
-      referencedPropIds: capArray(place?.referencedPropIds, 8),
-    })).filter((place) => place.name),
-    props: (Array.isArray(parsed?.props) ? parsed.props : []).map((prop) => ({
-      prop_id: typeof prop?.prop_id === 'string' ? prop.prop_id.trim() : '',
-      name: typeof prop?.name === 'string' ? prop.name.trim() : '',
-      description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
-      asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
-      visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
-      semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
-      sceneIds: compactSceneIds(prop?.sceneIds),
-      referencedCharacterIds: capArray(prop?.referencedCharacterIds, 6),
-      ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
-    })).filter((prop) => prop.name),
-  }
-}
-
 function buildWorldEvidenceFromExistingState(data = {}) {
   return {
     places: (Array.isArray(data?.locations) ? data.locations : []).map((location) => ({
       name: typeof location?.name === 'string' ? location.name.trim() : '',
       description_en: typeof location?.description === 'string' ? location.description.trim() : '',
-      sceneIds: [],
+      sceneIds: compactSceneIds(location?.sceneIds, 6),
+      sourceBlockIds: compactBlockIds(location?.sourceBlockIds || location?.evidenceBlockIds, 8),
+      sourcePass: typeof location?.sourcePass === 'string' ? location.sourcePass.trim() : '',
+      route: typeof location?.route === 'string' ? location.route.trim() : '',
+      candidateRole: typeof location?.candidateRole === 'string' ? location.candidateRole.trim() : '',
       referencedCharacterIds: [],
       referencedPropIds: [],
     })).filter((location) => location.name),
@@ -738,7 +725,8 @@ function buildWorldEvidenceFromExistingState(data = {}) {
       asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
       visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
       semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
-      sceneIds: [],
+      sceneIds: compactSceneIds(prop?.sceneIds, 6),
+      sourceBlockIds: compactBlockIds(prop?.sourceBlockIds || prop?.evidenceBlockIds, 8),
       referencedCharacterIds: [],
       ownerName: '',
     })).filter((prop) => prop.name),
@@ -751,6 +739,10 @@ export function buildWorldEvidenceFromLocalCandidates(localCandidates = {}) {
       name: typeof place?.name === 'string' ? place.name.trim() : '',
       description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
       sceneIds: compactSceneIds(place?.sceneIds, 6),
+      sourceBlockIds: compactBlockIds(place?.sourceBlockIds || place?.evidenceBlockIds, 8),
+      sourcePass: typeof place?.sourcePass === 'string' ? place.sourcePass.trim() : 'local_world_candidates',
+      route: typeof place?.route === 'string' ? place.route.trim() : 'local_world_candidates',
+      candidateRole: typeof place?.candidateRole === 'string' ? place.candidateRole.trim() : 'location_anchor',
       referencedCharacterIds: capArray(place?.referencedCharacterIds, 6),
       referencedPropIds: capArray(place?.referencedPropIds, 8),
     })).filter((place) => place.name),
@@ -762,6 +754,11 @@ export function buildWorldEvidenceFromLocalCandidates(localCandidates = {}) {
       visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
       semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
       sceneIds: compactSceneIds(prop?.sceneIds, 6),
+      sourceBlockIds: compactBlockIds(prop?.sourceBlockIds || prop?.evidenceBlockIds, 8),
+      sourcePass: typeof prop?.sourcePass === 'string' ? prop.sourcePass.trim() : 'local_world_candidates',
+      route: typeof prop?.route === 'string' ? prop.route.trim() : 'local_world_candidates',
+      propRole: typeof prop?.propRole === 'string' ? prop.propRole.trim() : '',
+      actionEvidence: typeof prop?.actionEvidence === 'string' ? prop.actionEvidence.trim() : '',
       referencedCharacterIds: capArray(prop?.referencedCharacterIds, 6),
       ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
     })).filter((prop) => prop.name),
@@ -1333,16 +1330,31 @@ function mergeWorldEvidenceOutputs(primary = {}, fallback = {}) {
         ...existing,
         ...item,
         sceneIds: compactSceneIds([...(existing.sceneIds || []), ...(item.sceneIds || [])], 6),
+        sourceBlockIds: compactBlockIds([...(existing.sourceBlockIds || []), ...(existing.evidenceBlockIds || []), ...(item.sourceBlockIds || []), ...(item.evidenceBlockIds || [])], 8),
         referencedCharacterIds: capArray([...(existing.referencedCharacterIds || []), ...(item.referencedCharacterIds || [])], 6),
         referencedPropIds: capArray([...(existing.referencedPropIds || []), ...(item.referencedPropIds || [])], 8),
       })
     })
     return [...merged.values()]
   }
+  const mergeWorldEntityCandidates = (items = [], fallbackItems = []) => {
+    const merged = new Map()
+    ;[...(Array.isArray(items) ? items : []), ...(Array.isArray(fallbackItems) ? fallbackItems : [])].forEach((item) => {
+      const key = [
+        normalizeNameToken(item?.label || item?.name || ''),
+        normalizeNameToken(item?.candidateRole || item?.entityType || ''),
+        (Array.isArray(item?.sourceBlockIds) ? item.sourceBlockIds : []).join(','),
+      ].join(':')
+      if (!key.trim() || merged.has(key)) return
+      merged.set(key, item)
+    })
+    return [...merged.values()].slice(0, 24)
+  }
 
   return {
     places: mergeByName(primary?.places, fallback?.places, 'name'),
     props: mergeByName(primary?.props, fallback?.props, 'name'),
+    worldEntityCandidates: mergeWorldEntityCandidates(primary?.worldEntityCandidates, fallback?.worldEntityCandidates),
   }
 }
 
@@ -4576,6 +4588,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               ? worldEvidenceOutput.places.map((place) => ({
                 name: place?.name || '',
                 sceneIds: Array.isArray(place?.sceneIds) ? place.sceneIds : [],
+                sourceBlockIds: Array.isArray(place?.sourceBlockIds) ? place.sourceBlockIds : [],
+                sourcePass: place?.sourcePass || '',
+                route: place?.route || '',
               }))
               : [],
             props: Array.isArray(worldEvidenceOutput?.props)
@@ -4583,6 +4598,17 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 prop_id: prop?.prop_id || '',
                 name: prop?.name || '',
                 sceneIds: Array.isArray(prop?.sceneIds) ? prop.sceneIds : [],
+                sourceBlockIds: Array.isArray(prop?.sourceBlockIds) ? prop.sourceBlockIds : [],
+                propRole: prop?.propRole || '',
+              }))
+              : [],
+            worldEntityCandidateCount: Array.isArray(worldEvidenceOutput?.worldEntityCandidates) ? worldEvidenceOutput.worldEntityCandidates.length : 0,
+            worldEntityCandidates: Array.isArray(worldEvidenceOutput?.worldEntityCandidates)
+              ? worldEvidenceOutput.worldEntityCandidates.map((candidate) => ({
+                label: candidate?.label || '',
+                candidateRole: candidate?.candidateRole || '',
+                sourceBlockIds: Array.isArray(candidate?.sourceBlockIds) ? candidate.sourceBlockIds : [],
+                reviewStatus: candidate?.reviewStatus || '',
               }))
               : [],
           },
@@ -4767,18 +4793,51 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         worldEvidenceOutput,
         buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
       )
+      const worldEvidenceBlockTextById = buildWorldEvidenceBlockTextMap(sceneBoundedEvidencePackets)
+      const materializedPropEntries = filterAndRankWorldPropCandidates(
+        Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props : [],
+        worldEvidenceBlockTextById,
+        { limit: 6 },
+      )
+      const routedWorldEvidenceOutput = {
+        ...mergedWorldEvidenceOutput,
+        props: materializedPropEntries.map((entry) => ({
+          ...entry.prop,
+          boundaryRole: entry.boundaryRole,
+        })),
+      }
+      pipelineState.candidateDiagnostics = {
+        ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+        worldEvidenceInput: {
+          ...(pipelineState.candidateDiagnostics?.worldEvidenceInput || {}),
+          propMaterialization: {
+            inputPropCount: Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props.length : 0,
+            materializedPropCount: routedWorldEvidenceOutput.props.length,
+            materializedProps: routedWorldEvidenceOutput.props.map((prop) => ({
+              prop_id: prop?.prop_id || '',
+              name: prop?.name || '',
+              propRole: prop?.propRole || '',
+              sourceBlockIds: Array.isArray(prop?.sourceBlockIds) ? prop.sourceBlockIds : [],
+            })),
+          },
+          worldEntityCandidates: Array.isArray(routedWorldEvidenceOutput?.worldEntityCandidates)
+            ? routedWorldEvidenceOutput.worldEntityCandidates
+            : [],
+        },
+      }
       const enrichedCharacterEvidenceOutputs = characterEvidenceOutputs
         .filter(Boolean)
         .map((characterEvidence) => enrichCharacterEquipmentEvidenceFromBlocks(characterEvidence, blocks))
       const evidenceParsed = {
         characters: enrichedCharacterEvidenceOutputs,
-        places: Array.isArray(mergedWorldEvidenceOutput?.places) ? mergedWorldEvidenceOutput.places : [],
-        props: Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props : [],
+        places: Array.isArray(routedWorldEvidenceOutput?.places) ? routedWorldEvidenceOutput.places : [],
+        props: Array.isArray(routedWorldEvidenceOutput?.props) ? routedWorldEvidenceOutput.props : [],
+        worldEntityCandidates: Array.isArray(routedWorldEvidenceOutput?.worldEntityCandidates) ? routedWorldEvidenceOutput.worldEntityCandidates : [],
       }
       if (
         script.trim() &&
         !hasStep3SuccessfulOutput({ characters: evidenceParsed.characters }, 'character') &&
-        !hasStep3SuccessfulOutput(mergedWorldEvidenceOutput, 'world')
+        !hasStep3SuccessfulOutput(routedWorldEvidenceOutput, 'world')
       ) {
         throw new Error(buildStep3ZeroResultErrorMessage({
           script,
@@ -5490,14 +5549,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         blocks,
         characters: stabilized.characters || [],
       })
-      const locs = (semanticWorld.places || []).map((l, i) => ({
-        id: `loc_${i}`,
-        name: l.name,
-        description: l.description_en || '',
-        semantic_note_en: l.semantic_note_en || '',
-        referencedPropIds: Array.isArray(l.referencedPropIds) ? l.referencedPropIds : [],
-        referencedCharacterIds: Array.isArray(l.referencedCharacterIds) ? l.referencedCharacterIds : [],
-      }))
+      const locs = materializeFinalLocationRecords(semanticWorld.places || [])
       const props = (semanticWorld.props || []).map((p, i) => ({
         prop_id:        p.prop_id || `prop_${String(i + 1).padStart(3, '0')}`,
         name:           p.name,
@@ -5506,6 +5558,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         semantic_note_en: p.semantic_note_en || '',
         asset_type:     p.asset_type      || 'prop',
         sceneIds:        Array.isArray(p.sceneIds) ? p.sceneIds : [],
+        sourceBlockIds:  Array.isArray(p.sourceBlockIds) ? p.sourceBlockIds : [],
+        sourcePass:      typeof p.sourcePass === 'string' ? p.sourcePass : '',
+        route:           typeof p.route === 'string' ? p.route : '',
+        propRole:        typeof p.propRole === 'string' ? p.propRole : '',
         reference_image: null,
         variants: [],
       })).filter(p => p.name)

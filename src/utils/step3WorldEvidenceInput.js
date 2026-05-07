@@ -6,6 +6,19 @@
   maxHintsPerScene: 8,
 }
 const WORLD_EVIDENCE_MINIMAL_RETRY_PLACE_LIMIT = 6
+const WORLD_ENTITY_CANDIDATE_LIMIT = 24
+const WORLD_ENTITY_CANDIDATE_ROLES = new Set([
+  'location_anchor',
+  'set_piece_or_structure',
+  'handled_prop',
+  'set_dressing',
+  'animal_creature',
+  'faction_group',
+  'wardrobe_or_worn_equipment',
+  'carried_equipment_or_weapon',
+  'relation_state',
+  'commentary_or_non_story_world',
+])
 
 function compactText(value = '') {
   return String(value || '').replace(/\s+/g, ' ').trim()
@@ -23,6 +36,95 @@ function normalizeToken(value = '') {
 
 function compactArray(values = [], limit = 8) {
   return [...new Set((Array.isArray(values) ? values : []).filter((value) => value !== undefined && value !== null && value !== ''))].slice(0, limit)
+}
+
+function compactBlockIds(values = [], limit = 8) {
+  return [...new Set((Array.isArray(values) ? values : [])
+    .map((value) => Number(value))
+    .filter((value) => Number.isInteger(value) && value >= 0))]
+    .sort((left, right) => left - right)
+    .slice(0, limit)
+}
+
+function compactSceneIds(values = [], limit = 6) {
+  return compactArray((Array.isArray(values) ? values : []).map((value) => compactText(value)).filter(Boolean), limit)
+}
+
+function compactWorldRole(value = '') {
+  const role = compactText(value).toLowerCase()
+  return WORLD_ENTITY_CANDIDATE_ROLES.has(role) ? role : ''
+}
+
+function compactWorldTraceFields(candidate = {}, {
+  defaultSourcePass = 'pass_1b_world_evidence',
+  defaultRoute = 'world_evidence_full',
+} = {}) {
+  return {
+    sceneIds: compactSceneIds(candidate?.sceneIds, 6),
+    sourceBlockIds: compactBlockIds(candidate?.sourceBlockIds || candidate?.evidenceBlockIds, 8),
+    sourcePass: compactText(candidate?.sourcePass || defaultSourcePass),
+    route: compactText(candidate?.route || defaultRoute),
+  }
+}
+
+function compactWorldEntityCandidate(candidate = {}, index = 0) {
+  const label = compactText(candidate?.label || candidate?.name || candidate?.entityName || '')
+  const candidateRole = compactWorldRole(candidate?.candidateRole || candidate?.entityType || candidate?.category || '')
+  const trace = compactWorldTraceFields(candidate)
+  if (!label || !candidateRole || trace.sourceBlockIds.length === 0) return null
+  return {
+    id: compactText(candidate?.id || `world_entity_${String(index + 1).padStart(3, '0')}`),
+    label,
+    normalizedLabel: normalizeToken(candidate?.normalizedLabel || label),
+    candidateRole,
+    reviewStatus: compactText(candidate?.reviewStatus || 'diagnostic_only'),
+    reason: capText(candidate?.reason || candidate?.evidenceSummary || '', 180),
+    evidenceSummary: capText(candidate?.evidenceSummary || candidate?.sampleText || '', 220),
+    confidence: Number.isFinite(candidate?.confidence) ? Math.max(0, Math.min(1, candidate.confidence)) : 0,
+    referencedCharacterIds: compactArray(candidate?.referencedCharacterIds || [], 6),
+    relationType: compactText(candidate?.relationType || ''),
+    ...trace,
+  }
+}
+
+export function compactWorldEvidencePayload(parsed = {}) {
+  return {
+    places: (Array.isArray(parsed?.places) ? parsed.places : []).map((place) => {
+      const trace = compactWorldTraceFields(place)
+      return {
+        name: typeof place?.name === 'string' ? place.name.trim() : '',
+        description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+        referencedCharacterIds: compactArray(place?.referencedCharacterIds, 6),
+        referencedPropIds: compactArray(place?.referencedPropIds, 8),
+        candidateRole: compactWorldRole(place?.candidateRole || 'location_anchor') || 'location_anchor',
+        evidenceSummary: capText(place?.evidenceSummary || '', 180),
+        ...trace,
+      }
+    }).filter((place) => place.name),
+    props: (Array.isArray(parsed?.props) ? parsed.props : []).map((prop) => {
+      const trace = compactWorldTraceFields(prop)
+      const propRole = compactText(prop?.propRole || prop?.candidateRole || '')
+      return {
+        prop_id: typeof prop?.prop_id === 'string' ? prop.prop_id.trim() : '',
+        name: typeof prop?.name === 'string' ? prop.name.trim() : '',
+        description_en: typeof prop?.description_en === 'string' ? prop.description_en.trim() : '',
+        asset_type: typeof prop?.asset_type === 'string' ? prop.asset_type.trim() : 'prop',
+        visual_content: typeof prop?.visual_content === 'string' ? prop.visual_content.trim() : '',
+        semantic_note_en: typeof prop?.semantic_note_en === 'string' ? prop.semantic_note_en.trim() : '',
+        referencedCharacterIds: compactArray(prop?.referencedCharacterIds, 6),
+        ownerName: typeof prop?.ownerName === 'string' ? prop.ownerName.trim() : '',
+        propRole,
+        actionEvidence: capText(prop?.actionEvidence || prop?.evidenceSummary || '', 220),
+        candidateRole: compactWorldRole(prop?.candidateRole || propRole || 'handled_prop') || 'handled_prop',
+        evidenceSummary: capText(prop?.evidenceSummary || '', 180),
+        ...trace,
+      }
+    }).filter((prop) => prop.name),
+    worldEntityCandidates: (Array.isArray(parsed?.worldEntityCandidates) ? parsed.worldEntityCandidates : [])
+      .map(compactWorldEntityCandidate)
+      .filter(Boolean)
+      .slice(0, WORLD_ENTITY_CANDIDATE_LIMIT),
+  }
 }
 
 function getSceneBlockIds(scene = {}, blocks = [], maxBlocksPerScene = 8) {
@@ -533,13 +635,36 @@ export function compactWorldEvidenceMinimalRetryPayload(parsed = {}, scenes = []
     scenes
   )
   return {
-    places: (Array.isArray(parsed?.places) ? parsed.places : []).slice(0, WORLD_EVIDENCE_MINIMAL_RETRY_PLACE_LIMIT).map((place) => ({
-      name: typeof place?.name === 'string' ? place.name.trim() : '',
-      description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
-      sceneIds: toSceneIds(place?.sourceBlockIds),
-      referencedCharacterIds: [],
-      referencedPropIds: [],
-    })).filter((place) => place.name),
+    places: (Array.isArray(parsed?.places) ? parsed.places : []).slice(0, WORLD_EVIDENCE_MINIMAL_RETRY_PLACE_LIMIT).map((place) => {
+      const sourceBlockIds = compactBlockIdsForWorldRetry(place?.sourceBlockIds, 8)
+      return {
+        name: typeof place?.name === 'string' ? place.name.trim() : '',
+        description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+        sceneIds: toSceneIds(sourceBlockIds),
+        sourceBlockIds,
+        referencedCharacterIds: [],
+        referencedPropIds: [],
+        candidateRole: 'location_anchor',
+        sourcePass: 'pass_1b_world_evidence',
+        route: 'world_evidence_minimal_places_retry',
+      }
+    }).filter((place) => place.name),
     props: [],
   }
+}
+
+export function materializeFinalLocationRecords(places = []) {
+  return (Array.isArray(places) ? places : []).map((location, index) => ({
+    id: `loc_${index}`,
+    name: compactText(location?.name || ''),
+    description: compactText(location?.description_en || location?.description || ''),
+    semantic_note_en: compactText(location?.semantic_note_en || ''),
+    referencedPropIds: compactArray(location?.referencedPropIds || [], 8),
+    referencedCharacterIds: compactArray(location?.referencedCharacterIds || [], 6),
+    sceneIds: compactSceneIds(location?.sceneIds || [], 6),
+    sourceBlockIds: compactBlockIds(location?.sourceBlockIds || location?.evidenceBlockIds || [], 8),
+    sourcePass: compactText(location?.sourcePass || ''),
+    route: compactText(location?.route || ''),
+    candidateRole: compactWorldRole(location?.candidateRole || '') || '',
+  })).filter((location) => location.name)
 }

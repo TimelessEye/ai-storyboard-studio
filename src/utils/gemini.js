@@ -419,10 +419,15 @@ export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
           name: { type: 'STRING' },
           description_en: { type: 'STRING' },
           sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
           referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
           referencedPropIds: STEP3_PROP_ID_REF_SCHEMA,
+          candidateRole: { type: 'STRING' },
+          evidenceSummary: { type: 'STRING' },
+          sourcePass: { type: 'STRING' },
+          route: { type: 'STRING' },
         },
-        required: ['name', 'description_en', 'sceneIds', 'referencedCharacterIds', 'referencedPropIds'],
+        required: ['name', 'description_en', 'sceneIds', 'sourceBlockIds', 'referencedCharacterIds', 'referencedPropIds', 'candidateRole', 'evidenceSummary', 'sourcePass', 'route'],
       },
     },
     props: {
@@ -436,14 +441,43 @@ export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
           asset_type: { type: 'STRING' },
           visual_content: { type: 'STRING' },
           sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
           referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
           ownerName: { type: 'STRING' },
+          propRole: { type: 'STRING' },
+          actionEvidence: { type: 'STRING' },
+          candidateRole: { type: 'STRING' },
+          evidenceSummary: { type: 'STRING' },
+          sourcePass: { type: 'STRING' },
+          route: { type: 'STRING' },
         },
-        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content', 'sceneIds', 'referencedCharacterIds', 'ownerName'],
+        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content', 'sceneIds', 'sourceBlockIds', 'referencedCharacterIds', 'ownerName', 'propRole', 'actionEvidence', 'candidateRole', 'evidenceSummary', 'sourcePass', 'route'],
+      },
+    },
+    worldEntityCandidates: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          label: { type: 'STRING' },
+          normalizedLabel: { type: 'STRING' },
+          candidateRole: { type: 'STRING' },
+          reviewStatus: { type: 'STRING' },
+          reason: { type: 'STRING' },
+          evidenceSummary: { type: 'STRING' },
+          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
+          relationType: { type: 'STRING' },
+          confidence: { type: 'NUMBER' },
+          sourcePass: { type: 'STRING' },
+          route: { type: 'STRING' },
+        },
+        required: ['label', 'normalizedLabel', 'candidateRole', 'reviewStatus', 'reason', 'evidenceSummary', 'sourceBlockIds', 'sceneIds', 'referencedCharacterIds', 'relationType', 'confidence', 'sourcePass', 'route'],
       },
     },
   },
-  required: ['places', 'props'],
+  required: ['places', 'props', 'worldEntityCandidates'],
 }
 
 export const STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA = {
@@ -564,7 +598,7 @@ export const STEP3_TOKEN_BUDGETS = {
 export const STEP3_PASS_VERSIONS = {
   pass_0_character_index: 'v2',
   pass_1a_character_evidence: 'v5',
-  pass_1b_world_evidence: 'v6',
+  pass_1b_world_evidence: 'v7',
   pass_2_character_synthesis: 'v4',
   pass_2c_creative_styling_generation: 'v3',
   pass_2r_biometric_recovery: 'v3',
@@ -1207,6 +1241,7 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
       `name=${place?.name || ''}`,
       `description=${place?.description_en || ''}`,
       `sceneIds=${Array.isArray(place?.sceneIds) ? place.sceneIds.join(', ') : '(none)'}`,
+      `sourceBlockIds=${Array.isArray(place?.sourceBlockIds || place?.evidenceBlockIds) ? (place.sourceBlockIds || place.evidenceBlockIds).join(', ') : '(none)'}`,
     ].join(' ; '))
     .join('\n')
   const propLines = (Array.isArray(candidates?.props) ? candidates.props : [])
@@ -1217,6 +1252,9 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
       `asset_type=${prop?.asset_type || 'prop'}`,
       `description=${prop?.description_en || ''}`,
       `sceneIds=${Array.isArray(prop?.sceneIds) ? prop.sceneIds.join(', ') : '(none)'}`,
+      `sourceBlockIds=${Array.isArray(prop?.sourceBlockIds || prop?.evidenceBlockIds) ? (prop.sourceBlockIds || prop.evidenceBlockIds).join(', ') : '(none)'}`,
+      `propRole=${prop?.propRole || ''}`,
+      `actionEvidence=${prop?.actionEvidence || ''}`,
     ].join(' ; '))
     .join('\n')
   const scenePacketLines = (Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : [])
@@ -1250,14 +1288,15 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
 Return JSON that matches the schema exactly.
 
 PASS 1B scope:
-- places only
-- props only
+- compact places, compact handled props, and typed world diagnostics only
 - no character biometric or wardrobe slot output
 - keep output compact for long-script stability
 
 Rules:
 - Extract only places and props that are useful downstream.
 - Each place/prop record must stay minimal.
+- sourceBlockIds must cite packet block ids that directly support every place, prop, or diagnostic candidate.
+- candidateRole for places should usually be location_anchor unless the item is not safe for final locations.
 - Treat scene-local location phrases as valid place candidates even when they are not proper nouns.
 - Scene-bounded evidence packets are capped excerpts, not permission to extract every atmospheric noun.
 - Use scene packets to recover missed scene anchors and handled props when local hints are incomplete.
@@ -1266,6 +1305,11 @@ Rules:
 - sceneIds should identify where the place/prop matters.
 - referencedCharacterIds should be filled only when continuity depends on that link.
 - ownerName for props should be filled only when clearly resolved; otherwise return an empty string.
+- For props, use propRole/actionEvidence to show why the object is handled or continuity-relevant. If it is only set dressing, wearable equipment, an animal, a faction, or relation state, put it in worldEntityCandidates instead of props.
+- worldEntityCandidates is a bounded diagnostics-only lane. Use it only for meaningful non-final candidates with sourceBlockIds.
+- Allowed worldEntityCandidates candidateRole values: location_anchor, set_piece_or_structure, handled_prop, set_dressing, animal_creature, faction_group, wardrobe_or_worn_equipment, carried_equipment_or_weapon, relation_state, commentary_or_non_story_world.
+- Keep worldEntityCandidates short; empty array is allowed.
+- Set sourcePass to pass_1b_world_evidence and route to world_evidence_full.
 - Do not include review prose, quotes, proposal payloads, or long explanations.
 - Do not duplicate character wardrobe evidence here. Clothing worn by a character belongs in PASS 1A, not this pass.
 ${shapeHintBlock}
