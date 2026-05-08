@@ -411,25 +411,6 @@ export const STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA = {
 export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    places: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          name: { type: 'STRING' },
-          description_en: { type: 'STRING' },
-          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
-          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
-          referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
-          referencedPropIds: STEP3_PROP_ID_REF_SCHEMA,
-          candidateRole: { type: 'STRING' },
-          evidenceSummary: { type: 'STRING' },
-          sourcePass: { type: 'STRING' },
-          route: { type: 'STRING' },
-        },
-        required: ['name', 'description_en', 'sceneIds', 'sourceBlockIds', 'referencedCharacterIds', 'referencedPropIds', 'candidateRole', 'evidenceSummary', 'sourcePass', 'route'],
-      },
-    },
     props: {
       type: 'ARRAY',
       items: {
@@ -451,7 +432,7 @@ export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
           sourcePass: { type: 'STRING' },
           route: { type: 'STRING' },
         },
-        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content', 'sceneIds', 'sourceBlockIds', 'referencedCharacterIds', 'ownerName', 'propRole', 'actionEvidence', 'candidateRole', 'evidenceSummary', 'sourcePass', 'route'],
+        required: ['prop_id', 'name', 'description_en', 'asset_type', 'visual_content', 'sceneIds', 'sourceBlockIds', 'propRole', 'actionEvidence'],
       },
     },
     worldEntityCandidates: {
@@ -473,11 +454,37 @@ export const STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA = {
           sourcePass: { type: 'STRING' },
           route: { type: 'STRING' },
         },
-        required: ['label', 'normalizedLabel', 'candidateRole', 'reviewStatus', 'reason', 'evidenceSummary', 'sourceBlockIds', 'sceneIds', 'referencedCharacterIds', 'relationType', 'confidence', 'sourcePass', 'route'],
+        required: ['label', 'candidateRole', 'sourceBlockIds'],
       },
     },
   },
-  required: ['places', 'props', 'worldEntityCandidates'],
+  required: ['props'],
+}
+
+export const STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    places: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          description_en: { type: 'STRING' },
+          sceneIds: STEP3_SCENE_ID_REF_SCHEMA,
+          sourceBlockIds: STEP3_BLOCK_REF_SCHEMA,
+          referencedCharacterIds: STEP3_CHARACTER_ID_REF_SCHEMA,
+          referencedPropIds: STEP3_PROP_ID_REF_SCHEMA,
+          candidateRole: { type: 'STRING' },
+          evidenceSummary: { type: 'STRING' },
+          sourcePass: { type: 'STRING' },
+          route: { type: 'STRING' },
+        },
+        required: ['name', 'description_en', 'sceneIds', 'sourceBlockIds'],
+      },
+    },
+  },
+  required: ['places'],
 }
 
 export const STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA = {
@@ -588,6 +595,7 @@ export const STEP3_TOKEN_BUDGETS = {
   pass_0_character_index: 1536,
   pass_1a_character_evidence: 6144,
   pass_1a_character_evidence_compact: 1024,
+  pass_1b_world_locations: 2048,
   pass_1b_world_evidence: 2048,
   pass_2_character_synthesis: 4096,
   pass_2c_creative_styling_generation: 2048,
@@ -598,7 +606,8 @@ export const STEP3_TOKEN_BUDGETS = {
 export const STEP3_PASS_VERSIONS = {
   pass_0_character_index: 'v2',
   pass_1a_character_evidence: 'v5',
-  pass_1b_world_evidence: 'v7',
+  pass_1b_world_locations: 'v2',
+  pass_1b_world_evidence: 'v10',
   pass_2_character_synthesis: 'v4',
   pass_2c_creative_styling_generation: 'v3',
   pass_2r_biometric_recovery: 'v3',
@@ -1234,7 +1243,13 @@ Minimal script blocks:
 ${numberedBlocks}`
 }
 
-export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescription = '', options = {}) {
+export function buildStep3WorldLocationEvidencePrompt(candidates = {}, customStyleDescription = '', options = {}) {
+  const maxLocationPackets = Number.isFinite(options?.maxLocationPackets)
+    ? Math.max(1, Math.min(Math.floor(options.maxLocationPackets), 10))
+    : 8
+  const maxLocationPacketChars = Number.isFinite(options?.maxLocationPacketChars)
+    ? Math.max(120, Math.min(Math.floor(options.maxLocationPacketChars), 420))
+    : 320
   const placeLines = (Array.isArray(candidates?.places) ? candidates.places : [])
     .map((place, index) => [
       `[place candidate ${index + 1}]`,
@@ -1244,6 +1259,69 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
       `sourceBlockIds=${Array.isArray(place?.sourceBlockIds || place?.evidenceBlockIds) ? (place.sourceBlockIds || place.evidenceBlockIds).join(', ') : '(none)'}`,
     ].join(' ; '))
     .join('\n')
+  const allPackets = Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : []
+  const selectedPackets = allPackets.slice(0, maxLocationPackets)
+  const scenePacketLines = selectedPackets
+    .map((packet, index) => {
+      const placeHintNames = (Array.isArray(packet?.localHints?.places) ? packet.localHints.places : [])
+        .map((place) => place?.name)
+        .filter(Boolean)
+        .join(', ') || '(none)'
+      return [
+        `[scene packet ${index + 1}]`,
+        `sceneId=${packet?.sceneId || ''}`,
+        `blockIds=${Array.isArray(packet?.blockIds) ? packet.blockIds.join(', ') : '(none)'}`,
+        `localPlaceHints=${placeHintNames}`,
+        `text=${String(packet?.text || '').slice(0, maxLocationPacketChars)}`,
+      ].join(' ; ')
+    })
+    .join('\n')
+  const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
+  const shapeHintBlock = characterShapeLanguage
+    ? `\nReference design language hint:\n- Use this only to keep wording visually consistent with the project style.\n- Do not invent new location details or character design data here.\n`
+    : ''
+
+  return `You are running PASS 1B-WORLD-LOCATIONS for a scalable Step3 pipeline. Extract compact location anchors only.
+
+Return JSON that matches the schema exactly.
+
+PASS 1B-WORLD-LOCATIONS scope:
+- places[] only
+- no props, no worldEntityCandidates, no character biometric or wardrobe slot output
+- keep output compact for long-script stability
+
+Rules:
+- Extract only story-world location anchors that are useful downstream.
+- Return at most 8 primary location anchors.
+- Each place record must stay minimal.
+- description_en must be one source-backed sentence or phrase. Do not create visual expansion such as an invented tent, valley interior, lighting, or decor.
+- sourceBlockIds must cite packet block ids that directly support every place.
+- candidateRole should usually be location_anchor.
+- Treat scene-local location phrases as valid place candidates even when they are not proper nouns.
+- Scene-bounded evidence packets are capped excerpts, not permission to extract every atmospheric noun.
+- Use scene packets to recover missed scene anchors when local hints are incomplete.
+- Do not promote holder slots, relation text, background atmosphere, props, animals, factions, or equipment into places.
+- sceneIds should identify where the place matters.
+- referencedCharacterIds should be filled only when continuity depends on that link.
+- Set sourcePass to pass_1b_world_locations and route to world_locations_full.
+- Do not include review prose, quotes, proposal payloads, or long explanations.
+- Do not duplicate character wardrobe evidence here. Clothing worn by a character belongs in PASS 1A, not this pass.
+${shapeHintBlock}
+Compact local place candidates:
+${placeLines || '(none)'}
+
+Scene-bounded compact evidence packets:
+Selected packet coverage: ${selectedPackets.length}/${allPackets.length}; packet text capped at ${maxLocationPacketChars} chars each.
+${scenePacketLines || '(none)'}`
+}
+
+export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescription = '', options = {}) {
+  const maxDiagnosticsPackets = Number.isFinite(options?.maxDiagnosticsPackets)
+    ? Math.max(1, Math.min(Math.floor(options.maxDiagnosticsPackets), 10))
+    : 8
+  const maxDiagnosticsPacketChars = Number.isFinite(options?.maxDiagnosticsPacketChars)
+    ? Math.max(120, Math.min(Math.floor(options.maxDiagnosticsPacketChars), 360))
+    : 220
   const propLines = (Array.isArray(candidates?.props) ? candidates.props : [])
     .map((prop, index) => [
       `[prop candidate ${index + 1}]`,
@@ -1257,12 +1335,10 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
       `actionEvidence=${prop?.actionEvidence || ''}`,
     ].join(' ; '))
     .join('\n')
-  const scenePacketLines = (Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : [])
+  const allPackets = Array.isArray(options?.sceneBoundedEvidencePackets) ? options.sceneBoundedEvidencePackets : []
+  const selectedPackets = allPackets.slice(0, maxDiagnosticsPackets)
+  const scenePacketLines = selectedPackets
     .map((packet, index) => {
-      const placeHintNames = (Array.isArray(packet?.localHints?.places) ? packet.localHints.places : [])
-        .map((place) => place?.name)
-        .filter(Boolean)
-        .join(', ') || '(none)'
       const propHintNames = (Array.isArray(packet?.localHints?.props) ? packet.localHints.props : [])
         .map((prop) => prop?.name || prop?.prop_id)
         .filter(Boolean)
@@ -1271,55 +1347,46 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
         `[scene packet ${index + 1}]`,
         `sceneId=${packet?.sceneId || ''}`,
         `blockIds=${Array.isArray(packet?.blockIds) ? packet.blockIds.join(', ') : '(none)'}`,
-        `knownCharacters=${Array.isArray(packet?.knownCharacterNames) ? packet.knownCharacterNames.join(', ') : '(none)'}`,
-        `localPlaceHints=${placeHintNames}`,
         `localPropHints=${propHintNames}`,
-        `text=${packet?.text || ''}`,
+        `text=${String(packet?.text || '').slice(0, maxDiagnosticsPacketChars)}`,
       ].join(' ; ')
     })
     .join('\n')
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference design language hint:\n- Use this only to keep place/prop descriptions visually consistent with the project style.\n- Do not infer new character design data here.\n`
+    ? `\nReference design language hint:\n- Use this only to keep prop diagnostic wording visually consistent with the project style.\n- Do not infer new character design data here.\n`
     : ''
 
-  return `You are running PASS 1B for a scalable Step3 character-sheet pipeline. Extract compact world evidence only.
+  return `You are running PASS 1B-WORLD-DIAGNOSTICS for a scalable Step3 pipeline. Extract compact handled props and typed diagnostics only.
 
 Return JSON that matches the schema exactly.
 
-PASS 1B scope:
-- compact places, compact handled props, and typed world diagnostics only
+PASS 1B-WORLD-DIAGNOSTICS scope:
+- props[] and optional worldEntityCandidates[] only
+- no places[] output; location anchors are extracted by pass_1b_world_locations
 - no character biometric or wardrobe slot output
-- keep output compact for long-script stability
+- diagnostics failure must not affect final locations
 
 Rules:
-- Extract only places and props that are useful downstream.
-- Each place/prop record must stay minimal.
-- sourceBlockIds must cite packet block ids that directly support every place, prop, or diagnostic candidate.
-- candidateRole for places should usually be location_anchor unless the item is not safe for final locations.
-- Treat scene-local location phrases as valid place candidates even when they are not proper nouns.
-- Scene-bounded evidence packets are capped excerpts, not permission to extract every atmospheric noun.
-- Use scene packets to recover missed scene anchors and handled props when local hints are incomplete.
-- Do not promote holder slots, relation text, or background atmosphere into places/props.
-- Preserve compact places for recurring scene settings such as a quiet room, alley, dock, waterside, boat deck, riverside path, or similar local location phrases when present in the candidate list.
-- sceneIds should identify where the place/prop matters.
-- referencedCharacterIds should be filled only when continuity depends on that link.
-- ownerName for props should be filled only when clearly resolved; otherwise return an empty string.
+- Do not return places in this pass.
+- Props must be movable or acted-upon story objects with interaction or continuity evidence.
+- Return at most 6 props.
+- Each prop record must stay minimal.
+- sourceBlockIds must cite packet block ids that directly support every prop or diagnostic candidate.
 - For props, use propRole/actionEvidence to show why the object is handled or continuity-relevant. If it is only set dressing, wearable equipment, an animal, a faction, or relation state, put it in worldEntityCandidates instead of props.
-- worldEntityCandidates is a bounded diagnostics-only lane. Use it only for meaningful non-final candidates with sourceBlockIds.
+- worldEntityCandidates is an optional bounded diagnostics-only lane. Use it only for meaningful non-final candidates with sourceBlockIds; omit or return [] rather than expanding output.
+- Return at most 12 worldEntityCandidates in this pass.
 - Allowed worldEntityCandidates candidateRole values: location_anchor, set_piece_or_structure, handled_prop, set_dressing, animal_creature, faction_group, wardrobe_or_worn_equipment, carried_equipment_or_weapon, relation_state, commentary_or_non_story_world.
 - Keep worldEntityCandidates short; empty array is allowed.
-- Set sourcePass to pass_1b_world_evidence and route to world_evidence_full.
+- Set sourcePass to pass_1b_world_evidence and route to world_diagnostics_full.
 - Do not include review prose, quotes, proposal payloads, or long explanations.
 - Do not duplicate character wardrobe evidence here. Clothing worn by a character belongs in PASS 1A, not this pass.
 ${shapeHintBlock}
-Compact local place candidates:
-${placeLines || '(none)'}
-
 Compact local prop candidates:
 ${propLines || '(none)'}
 
 Scene-bounded compact evidence packets:
+Selected packet coverage: ${selectedPackets.length}/${allPackets.length}; packet text capped at ${maxDiagnosticsPacketChars} chars each.
 ${scenePacketLines || '(none)'}`
 }
 

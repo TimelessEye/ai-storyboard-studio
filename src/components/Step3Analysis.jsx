@@ -11,6 +11,7 @@ import {
   buildStep3CharacterEvidencePrompt,
   buildStep3CharacterScopedEvidencePrompt,
   buildStep3CharacterScopedEvidenceMinimalRetryPrompt,
+  buildStep3WorldLocationEvidencePrompt,
   buildStep3WorldEvidencePrompt,
   buildStep3WorldEvidenceMinimalRetryPrompt,
   buildCharacterSheetSynthesisPrompt,
@@ -23,6 +24,7 @@ import {
   STEP3_CHARACTER_EVIDENCE_ANALYSIS_SCHEMA,
   STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA,
   STEP3_CREATIVE_STYLING_LANE_SCHEMA,
+  STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA,
   STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
   STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA,
   SCENE_SPLIT_SCHEMA,
@@ -79,6 +81,8 @@ import {
   classifyKoreanNarrativeEntityCandidate,
   classifyFinalCharacterProjectionCandidate,
   countStep3ScriptSceneLikeUnits as countStep3ScriptSceneLikeUnitsFromText,
+  buildStep3AdmissionEvidenceMentions,
+  getStep3AdmissionSampleText,
   hasExplicitFinalCharacterPersistenceAuthority,
   hasStrongLatinCharacterContext,
   hasStrongStep3CharacterCandidateEvidence,
@@ -86,6 +90,7 @@ import {
 } from '../utils/step3CandidateAdmission'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  compactWorldLocationEvidencePayload,
   compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
   buildWorldReviewCandidatesFromSourceEvidence,
@@ -283,10 +288,14 @@ function writePassResult(state, passId, itemKey, cacheKey, payload, diagnostic =
     updatedAt: new Date().toISOString(),
   }
   const diagBucket = getPassDiagnosticBucket(state, passId)
+  const priorFailures = Array.isArray(diagBucket[itemKey]?.failureHistory)
+    ? diagBucket[itemKey].failureHistory
+    : []
   diagBucket[itemKey] = {
     pass_id: passId,
     itemKey,
     cacheKey,
+    failureHistory: priorFailures,
     ...diagnostic,
   }
 }
@@ -310,11 +319,27 @@ function recordStep3EnrichmentInfluence(state, characterName = '', entry = {}) {
 }
 
 function recordPassFailure(state, passId, itemKey, cacheKey, diagnostic = {}) {
+  const outputBucket = getPassOutputBucket(state, passId)
+  delete outputBucket[itemKey]
   const diagBucket = getPassDiagnosticBucket(state, passId)
+  const priorFailures = Array.isArray(diagBucket[itemKey]?.failureHistory)
+    ? diagBucket[itemKey].failureHistory
+    : []
+  const failureEntry = {
+    cacheKey,
+    status: diagnostic?.status || 'failed',
+    finishReason: diagnostic?.finishReason || '',
+    tokenBudget: diagnostic?.tokenBudget ?? null,
+    promptChars: diagnostic?.promptChars ?? null,
+    route: diagnostic?.route || '',
+    retryCount: diagnostic?.retryCount ?? 0,
+    error: diagnostic?.error || '',
+  }
   diagBucket[itemKey] = {
     pass_id: passId,
     itemKey,
     cacheKey,
+    failureHistory: [...priorFailures, failureEntry].slice(-4),
     ...diagnostic,
   }
 }
@@ -869,9 +894,12 @@ function hasHumanReferenceContext(sample = '') {
 }
 
 function hasStrongCharacterCandidateEvidence(entry = {}, existingAliasMap = new Map()) {
+  const evidenceMentions = Array.isArray(entry?.admissionEvidenceMentions) && entry.admissionEvidenceMentions.length > 0
+    ? entry.admissionEvidenceMentions
+    : (entry?.sampleMentions || [])
   const narrativeClassification = classifyKoreanNarrativeEntityCandidate(
     entry?.label || entry?.name || entry?.rawLabel || '',
-    entry?.sampleMentions || []
+    evidenceMentions
   )
   if (['reject', 'role_group', 'group_faction'].includes(narrativeClassification.entityType)) return false
   return hasStrongStep3CharacterCandidateEvidence(entry, {
@@ -988,7 +1016,15 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
     const mentionBlockIds = compactBlockIds(entry.mentionBlockIds, 24)
     const sampleMentions = capArray(entry.sampleMentions, 2)
     const sourceTypes = capArray(entry.sourceTypes, 4)
-    const classification = classifyCharacterCandidateLabel(entry.rawLabel, existingAliasMap, sampleMentions.join(' '))
+    const admissionEvidenceMentions = buildStep3AdmissionEvidenceMentions(entry, {
+      limit: 6,
+      hasHumanReferenceContext,
+    })
+    const classification = classifyCharacterCandidateLabel(
+      entry.rawLabel,
+      existingAliasMap,
+      admissionEvidenceMentions.join(' ') || sampleMentions.join(' ')
+    )
     if (classification.entityType !== 'character') {
       rejected.push({
         label: classification.canonicalLabel || entry.rawLabel,
@@ -1002,6 +1038,7 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
         lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
         sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
         sampleMentions,
+        admissionEvidenceMentions,
         sourceTypes,
         entityType: classification.entityType,
         rejectReason: classification.rejectReason || entry.rejectReasonHint || 'non_character_narrative_entity',
@@ -1014,6 +1051,7 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       label: classification.canonicalLabel || entry.rawLabel,
       mentionBlockIds,
       sampleMentions,
+      admissionEvidenceMentions,
       sourceTypes,
     }, existingAliasMap)
     if (!passesHumanAdmission) {
@@ -1029,6 +1067,7 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
         lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
         sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
         sampleMentions,
+        admissionEvidenceMentions,
         sourceTypes,
         entityType: 'reject',
         rejectReason: STEP3_LATIN_NAME_SURFACE_RE.test(entry.rawLabel)
@@ -1050,6 +1089,7 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       lastAppearanceBlockId: mentionBlockIds[mentionBlockIds.length - 1] ?? -1,
       sceneIds: extractSceneRefsForBlocks(mentionBlockIds, scenePool),
       sampleMentions,
+      admissionEvidenceMentions,
       sourceTypes,
       entityType: classification.entityType,
       rejectReason: classification.rejectReason || '',
@@ -1084,6 +1124,18 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       lastAppearanceBlockId: [existing.lastAppearanceBlockId, compactEntry.lastAppearanceBlockId].filter(Number.isInteger).sort((left, right) => right - left)[0] ?? -1,
       sceneIds: compactSceneIds([...(existing.sceneIds || []), ...(compactEntry.sceneIds || [])], 6),
       sampleMentions: capArray([...(existing.sampleMentions || []), ...(compactEntry.sampleMentions || [])], 2),
+      admissionEvidenceMentions: buildStep3AdmissionEvidenceMentions({
+        label: existing.label || compactEntry.label,
+        sampleMentions: [
+          ...(existing.admissionEvidenceMentions || []),
+          ...(compactEntry.admissionEvidenceMentions || []),
+          ...(existing.sampleMentions || []),
+          ...(compactEntry.sampleMentions || []),
+        ],
+      }, {
+        limit: 6,
+        hasHumanReferenceContext,
+      }),
       sourceTypes: capArray([...(existing.sourceTypes || []), ...(compactEntry.sourceTypes || [])], 4),
       promotionReason: existing.promotionReason || compactEntry.promotionReason || '',
     })
@@ -1096,7 +1148,8 @@ function buildLocalCharacterIndexCandidateBundle(blocks = [], scenes = [], exist
       if (STEP3_RECURRING_ROLE_LABELS.has(key)) {
         return hasPromotableRecurringRoleCue(entry) || existingAliasMap.has(key)
       }
-      if (!shouldAdmitHumanCandidateToken(entry.label, (entry.sampleMentions || []).join(' '), existingAliasMap)) {
+      const admissionSampleText = getStep3AdmissionSampleText(entry)
+      if (!shouldAdmitHumanCandidateToken(entry.label, admissionSampleText, existingAliasMap)) {
         return false
       }
       if (entry.promotionReason === 'hangul_name_surface' && entry.mentionCount < 2 && !existingAliasMap.has(key)) {
@@ -1721,6 +1774,18 @@ function scoreStep3AnalysisCandidate(entry = {}, existingAliasMap = new Map()) {
 }
 
 function mergeStep3CharacterIndexEntry(existing = {}, incoming = {}) {
+  const admissionEvidenceMentions = buildStep3AdmissionEvidenceMentions({
+    label: existing?.name || incoming?.name || incoming?.label || '',
+    sampleMentions: [
+      ...(Array.isArray(existing?.admissionEvidenceMentions) ? existing.admissionEvidenceMentions : []),
+      ...(Array.isArray(incoming?.admissionEvidenceMentions) ? incoming.admissionEvidenceMentions : []),
+      ...(Array.isArray(existing?.sampleMentions) ? existing.sampleMentions : []),
+      ...(Array.isArray(incoming?.sampleMentions) ? incoming.sampleMentions : []),
+    ],
+  }, {
+    limit: 6,
+    hasHumanReferenceContext,
+  })
   return {
     ...existing,
     ...incoming,
@@ -1736,6 +1801,7 @@ function mergeStep3CharacterIndexEntry(existing = {}, incoming = {}) {
     firstAppearanceBlockId: [existing?.firstAppearanceBlockId, incoming?.firstAppearanceBlockId].filter((value) => Number.isInteger(value) && value >= 0).sort((left, right) => left - right)[0] ?? -1,
     lastAppearanceBlockId: [existing?.lastAppearanceBlockId, incoming?.lastAppearanceBlockId].filter((value) => Number.isInteger(value) && value >= 0).sort((left, right) => right - left)[0] ?? -1,
     sceneIds: compactSceneIds([...(existing?.sceneIds || []), ...(incoming?.sceneIds || [])], 6),
+    admissionEvidenceMentions,
     mentionCount: Math.max(Number(existing?.mentionCount) || 0, Number(incoming?.mentionCount) || 0),
     sourceTypes: capArray([...(existing?.sourceTypes || []), ...(incoming?.sourceTypes || [])], 6),
     promotionReason: existing?.promotionReason || incoming?.promotionReason || '',
@@ -4515,9 +4581,98 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           })),
         })
       }
-      let worldEvidenceOutput
+      let locationEvidenceOutput
+      let locationPassRouteHint = 'world_locations_full'
       try {
-        worldEvidenceOutput = await runCachedStructuredPass({
+        locationEvidenceOutput = await runCachedStructuredPass({
+          pipelineState,
+          passId: 'pass_1b_world_locations',
+          cacheKey: buildPassCacheKey({
+            passId: 'pass_1b_world_locations',
+            scriptHash,
+            settingsHash,
+            extraHash: STEP3_PASS_VERSIONS.pass_1b_world_locations,
+          }),
+          prompt: buildStep3WorldLocationEvidencePrompt(localWorldCandidates, data.customStyleDescription || '', {
+            sceneBoundedEvidencePackets,
+          }),
+          apiKey,
+          schema: STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA,
+          maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_locations,
+          transform: compactWorldLocationEvidencePayload,
+          forceRefresh,
+        })
+      } catch (error) {
+        if (isStep3MaxTokensError(error)) {
+          try {
+            locationPassRouteHint = 'world_evidence_minimal_places_retry'
+            locationEvidenceOutput = await runCachedStructuredPass({
+              pipelineState,
+              passId: 'pass_1b_world_locations',
+              cacheKey: buildPassCacheKey({
+                passId: 'pass_1b_world_locations',
+                scriptHash,
+                settingsHash,
+                extraHash: simpleHash({
+                  version: STEP3_PASS_VERSIONS.pass_1b_world_locations,
+                  retryMode: 'minimal_places_retry',
+                  worldEvidencePromptInputSummary,
+                }),
+              }),
+              prompt: buildStep3WorldEvidenceMinimalRetryPrompt(localWorldCandidates, data.customStyleDescription || '', {
+                sceneBoundedEvidencePackets,
+              }),
+              apiKey,
+              schema: STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA,
+              maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_locations,
+              transform: (parsed) => compactWorldEvidenceMinimalRetryPayload(parsed, analysisScenes),
+              diagnosticMeta: {
+                route: 'world_evidence_minimal_places_retry',
+                retryCount: 1,
+              },
+              forceRefresh,
+            })
+          } catch {
+            locationPassRouteHint = 'world_locations_fallback'
+            const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
+              buildWorldEvidenceFromExistingState(data),
+              buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+            )
+            locationEvidenceOutput = {
+              places: Array.isArray(fallbackWorldEvidence?.places)
+                ? fallbackWorldEvidence.places.map((place) => ({
+                  ...place,
+                  sourcePass: 'pass_1b_world_locations',
+                  route: 'world_locations_fallback',
+                }))
+                : [],
+              props: [],
+              worldEntityCandidates: [],
+            }
+          }
+        } else {
+          locationPassRouteHint = 'world_locations_fallback'
+          const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
+            buildWorldEvidenceFromExistingState(data),
+            buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+          )
+          locationEvidenceOutput = {
+            places: Array.isArray(fallbackWorldEvidence?.places)
+              ? fallbackWorldEvidence.places.map((place) => ({
+                ...place,
+                sourcePass: 'pass_1b_world_locations',
+                route: 'world_locations_fallback',
+              }))
+              : [],
+            props: [],
+            worldEntityCandidates: [],
+          }
+        }
+      }
+      let worldDiagnosticsOutput
+      let worldDiagnosticsRouteHint = 'world_diagnostics_full'
+      try {
+        worldDiagnosticsOutput = await runCachedStructuredPass({
           pipelineState,
           passId: 'pass_1b_world_evidence',
           cacheKey: buildPassCacheKey({
@@ -4535,52 +4690,75 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           transform: compactWorldEvidencePayload,
           forceRefresh,
         })
-      } catch (error) {
-        if (isStep3MaxTokensError(error)) {
-          try {
-            worldEvidenceOutput = await runCachedStructuredPass({
-              pipelineState,
-              passId: 'pass_1b_world_evidence',
-              cacheKey: buildPassCacheKey({
-                passId: 'pass_1b_world_evidence',
-                scriptHash,
-                settingsHash,
-                extraHash: simpleHash({
-                  version: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
-                  retryMode: 'minimal_places_retry',
-                  worldEvidencePromptInputSummary,
-                }),
-              }),
-              prompt: buildStep3WorldEvidenceMinimalRetryPrompt(localWorldCandidates, data.customStyleDescription || '', {
-                sceneBoundedEvidencePackets,
-              }),
-              apiKey,
-              schema: STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA,
-              maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
-              transform: (parsed) => compactWorldEvidenceMinimalRetryPayload(parsed, analysisScenes),
-              diagnosticMeta: {
-                route: 'world_evidence_minimal_places_retry',
-                retryCount: 1,
-              },
-              forceRefresh,
-            })
-          } catch {
-            worldEvidenceOutput = mergeWorldEvidenceOutputs(
-              buildWorldEvidenceFromExistingState(data),
-              buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
-            )
-          }
-        } else {
-          worldEvidenceOutput = mergeWorldEvidenceOutputs(
-            buildWorldEvidenceFromExistingState(data),
-            buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
-          )
+      } catch {
+        worldDiagnosticsRouteHint = 'world_diagnostics_fallback'
+        const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
+          buildWorldEvidenceFromExistingState(data),
+          buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+        )
+        worldDiagnosticsOutput = {
+          places: [],
+          props: Array.isArray(fallbackWorldEvidence?.props)
+            ? fallbackWorldEvidence.props.map((prop) => ({
+              ...prop,
+              sourcePass: 'pass_1b_world_evidence',
+              route: 'world_diagnostics_fallback',
+            }))
+            : [],
+          worldEntityCandidates: [],
         }
       }
+      const worldEvidenceOutput = {
+        places: Array.isArray(locationEvidenceOutput?.places) ? locationEvidenceOutput.places : [],
+        props: Array.isArray(worldDiagnosticsOutput?.props) ? worldDiagnosticsOutput.props : [],
+        worldEntityCandidates: Array.isArray(worldDiagnosticsOutput?.worldEntityCandidates) ? worldDiagnosticsOutput.worldEntityCandidates : [],
+      }
+      const locationPassRoute = (worldEvidenceOutput.places.find((place) => place?.route)?.route)
+        || (Array.isArray(locationEvidenceOutput?.places) && locationEvidenceOutput.places.length ? locationPassRouteHint : 'world_locations_empty')
+      const worldDiagnosticsRoute = (worldEvidenceOutput.props.find((prop) => prop?.route)?.route)
+        || (worldEvidenceOutput.worldEntityCandidates.find((candidate) => candidate?.route)?.route)
+        || worldDiagnosticsRouteHint
       pipelineState.candidateDiagnostics = {
         ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
         worldEvidenceInput: {
           ...(pipelineState.candidateDiagnostics?.worldEvidenceInput || {}),
+          locationPassRoute,
+          worldDiagnosticsRoute,
+          locationEvidenceOutput: {
+            placeCount: Array.isArray(locationEvidenceOutput?.places) ? locationEvidenceOutput.places.length : 0,
+            places: Array.isArray(locationEvidenceOutput?.places)
+              ? locationEvidenceOutput.places.map((place) => ({
+                name: place?.name || '',
+                sceneIds: Array.isArray(place?.sceneIds) ? place.sceneIds : [],
+                sourceBlockIds: Array.isArray(place?.sourceBlockIds) ? place.sourceBlockIds : [],
+                sourcePass: place?.sourcePass || '',
+                route: place?.route || '',
+              }))
+              : [],
+          },
+          worldDiagnosticsOutput: {
+            propCount: Array.isArray(worldDiagnosticsOutput?.props) ? worldDiagnosticsOutput.props.length : 0,
+            props: Array.isArray(worldDiagnosticsOutput?.props)
+              ? worldDiagnosticsOutput.props.map((prop) => ({
+                prop_id: prop?.prop_id || '',
+                name: prop?.name || '',
+                sceneIds: Array.isArray(prop?.sceneIds) ? prop.sceneIds : [],
+                sourceBlockIds: Array.isArray(prop?.sourceBlockIds) ? prop.sourceBlockIds : [],
+                propRole: prop?.propRole || '',
+                route: prop?.route || '',
+              }))
+              : [],
+            worldEntityCandidateCount: Array.isArray(worldDiagnosticsOutput?.worldEntityCandidates) ? worldDiagnosticsOutput.worldEntityCandidates.length : 0,
+            worldEntityCandidates: Array.isArray(worldDiagnosticsOutput?.worldEntityCandidates)
+              ? worldDiagnosticsOutput.worldEntityCandidates.map((candidate) => ({
+                label: candidate?.label || '',
+                candidateRole: candidate?.candidateRole || '',
+                sourceBlockIds: Array.isArray(candidate?.sourceBlockIds) ? candidate.sourceBlockIds : [],
+                reviewStatus: candidate?.reviewStatus || '',
+                route: candidate?.route || '',
+              }))
+              : [],
+          },
           compactedWorldEvidenceOutput: {
             placeCount: Array.isArray(worldEvidenceOutput?.places) ? worldEvidenceOutput.places.length : 0,
             propCount: Array.isArray(worldEvidenceOutput?.props) ? worldEvidenceOutput.props.length : 0,
@@ -4624,7 +4802,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         const classification = classifyCharacterCandidateLabel(
           entry?.name || '',
           existingAliasMap,
-          (localEntry?.sampleMentions || []).join(' ')
+          getStep3AdmissionSampleText(localEntry) || (localEntry?.sampleMentions || []).join(' ')
         )
         const hasTrustedPromotion = classification?.promotionReason === 'approved_prior_match' || classification?.promotionReason === 'recurring_role_label'
         if (classification?.entityType !== 'character') return null
@@ -4638,6 +4816,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           ], 4),
           mentionBlockIds: compactBlockIds(localEntry?.mentionBlockIds, 8),
           explicitWardrobeBlockIds: compactBlockIds(localEntry?.explicitWardrobeBlockIds, 4),
+          admissionEvidenceMentions: Array.isArray(localEntry?.admissionEvidenceMentions)
+            ? localEntry.admissionEvidenceMentions
+            : [],
           firstAppearanceBlockId: Number.isInteger(entry?.firstAppearanceBlockId) ? entry.firstAppearanceBlockId : (localEntry?.firstAppearanceBlockId ?? -1),
           lastAppearanceBlockId: Number.isInteger(entry?.lastAppearanceBlockId) ? entry.lastAppearanceBlockId : (localEntry?.lastAppearanceBlockId ?? -1),
           sceneIds: compactSceneIds([
@@ -4667,6 +4848,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             aliasCandidates: sanitizeAliasCandidates(entry.aliasCandidates, 4),
             mentionBlockIds: compactBlockIds(entry.mentionBlockIds, 8),
             explicitWardrobeBlockIds: compactBlockIds(entry.explicitWardrobeBlockIds, 4),
+            admissionEvidenceMentions: Array.isArray(entry.admissionEvidenceMentions)
+              ? entry.admissionEvidenceMentions
+              : [],
             firstAppearanceBlockId: entry.firstAppearanceBlockId ?? -1,
             lastAppearanceBlockId: entry.lastAppearanceBlockId ?? -1,
             sceneIds: compactSceneIds(entry.sceneIds, 6),

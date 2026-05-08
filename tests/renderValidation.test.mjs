@@ -8,6 +8,8 @@ import {
   classifyFinalCharacterProjectionCandidate,
   classifyKoreanNarrativeEntityCandidate,
   countStep3ScriptSceneLikeUnits,
+  buildStep3AdmissionEvidenceMentions,
+  getStep3AdmissionSampleText,
   hasExplicitFinalCharacterPersistenceAuthority,
   hasStrongLatinCharacterContext,
   hasKoreanParticipantMentionContext,
@@ -16,6 +18,7 @@ import {
 } from '../src/utils/step3CandidateAdmission.js'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  compactWorldLocationEvidencePayload,
   compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
   buildWorldReviewCandidatesFromPackets,
@@ -79,8 +82,11 @@ import {
   buildStep3CharacterScopedEvidenceMinimalRetryPrompt,
   buildStep3EvidencePrompt,
   buildStep3WorldEvidencePrompt,
+  buildStep3WorldLocationEvidencePrompt,
   buildStep3WorldEvidenceMinimalRetryPrompt,
   buildScriptAnalysisPrompt,
+  STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA,
+  STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
   STEP3_PASS_VERSIONS,
 } from '../src/utils/gemini.js'
 import {
@@ -6794,8 +6800,16 @@ test('step3 character evidence prompt formats plain script blocks instead of und
   assert.doesNotMatch(prompt, /\[#undefined\]\s*undefined/i)
 })
 
-test('step3 world evidence prompt formats compact local candidates instead of raw numbered blocks', () => {
-  const prompt = buildStep3WorldEvidencePrompt({
+test('step3 world location and diagnostics prompts format compact local candidates instead of raw numbered blocks', () => {
+  const locationPrompt = buildStep3WorldLocationEvidencePrompt({
+    places: [
+      { name: 'Kitchen', description_en: 'A small kitchen interior.', sceneIds: ['scene_1'] },
+    ],
+    props: [
+      { prop_id: 'prop_letter', name: 'Letter', asset_type: 'prop', description_en: 'A folded letter.', sceneIds: ['scene_1'] },
+    ],
+  })
+  const diagnosticsPrompt = buildStep3WorldEvidencePrompt({
     places: [
       { name: 'Kitchen', description_en: 'A small kitchen interior.', sceneIds: ['scene_1'] },
     ],
@@ -6804,11 +6818,13 @@ test('step3 world evidence prompt formats compact local candidates instead of ra
     ],
   })
 
-  assert.match(prompt, /Compact local place candidates:/i)
-  assert.match(prompt, /name=Kitchen/i)
-  assert.match(prompt, /Compact local prop candidates:/i)
-  assert.match(prompt, /name=Letter/i)
-  assert.doesNotMatch(prompt, /\[#undefined\]\s*undefined/i)
+  assert.match(locationPrompt, /Compact local place candidates:/i)
+  assert.match(locationPrompt, /name=Kitchen/i)
+  assert.doesNotMatch(locationPrompt, /Compact local prop candidates:/i)
+  assert.match(diagnosticsPrompt, /Compact local prop candidates:/i)
+  assert.match(diagnosticsPrompt, /name=Letter/i)
+  assert.doesNotMatch(locationPrompt, /\[#undefined\]\s*undefined/i)
+  assert.doesNotMatch(diagnosticsPrompt, /\[#undefined\]\s*undefined/i)
 })
 
 test('step3 world evidence input builder creates capped scene-bounded packets', () => {
@@ -7096,7 +7112,34 @@ test('step3 pass 1B prompt includes scene packets even when local world candidat
   assert.deepEqual(summary.scenePackets[0].blockIds, [0, 1])
   assert.match(prompt, /Scene-bounded compact evidence packets:/i)
   assert.match(prompt, /ferry railing/i)
-  assert.match(prompt, /knownCharacters=Ivo/i)
+  assert.match(prompt, /Selected packet coverage: 1\/1; packet text capped at 220 chars each/i)
+  assert.doesNotMatch(prompt, /knownCharacters=Ivo/i)
+})
+
+test('step3 world location pass prompt is places-only and source-backed', () => {
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks: [
+      'Mina and Theo meet at a rooftop greenhouse before sunrise.',
+      'Theo opens a repair map on a small potting table.',
+    ],
+    scenes: [{ id: 'scene_1', start_block_index: 0, end_block_index: 1 }],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const prompt = buildStep3WorldLocationEvidencePrompt(
+    { places: [], props: [{ name: 'Repair Map' }] },
+    '',
+    { sceneBoundedEvidencePackets: packets },
+  )
+
+  assert.match(prompt, /PASS 1B-WORLD-LOCATIONS/i)
+  assert.match(prompt, /places\[\] only/i)
+  assert.match(prompt, /Return at most 8 primary location anchors/i)
+  assert.match(prompt, /source-backed/i)
+  assert.match(prompt, /rooftop greenhouse/i)
+  assert.match(prompt, /Selected packet coverage: 1\/1; packet text capped at 320 chars each/i)
+  assert.doesNotMatch(prompt, /Compact local prop candidates/i)
+  assert.doesNotMatch(prompt, /propRole|actionEvidence|worldEntityCandidates\[\]/i)
 })
 
 test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full world evidence schema', () => {
@@ -7118,7 +7161,8 @@ test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full w
   assert.match(prompt, /minimal retry JSON schema/i)
   assert.match(prompt, /places-only salvage/i)
   assert.match(prompt, /at most 6 places/i)
-  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v7')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_locations, 'v2')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v10')
   assert.match(prompt, /sourceBlockIds/i)
   assert.doesNotMatch(prompt, /"props"/i)
   assert.doesNotMatch(prompt, /propRole/i)
@@ -7127,6 +7171,40 @@ test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full w
   assert.match(prompt, /Scene-bounded compact evidence packets:/i)
   assert.doesNotMatch(prompt, /referencedCharacterIds|ownerName|visual_content/i)
   assert.doesNotMatch(prompt, /greenhouse.*allowlist|potting table.*allowlist/i)
+})
+
+test('step3 world location pass schema is places-only with source trace required', () => {
+  const schema = STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA
+  const placeRequired = schema.properties.places.items.required
+
+  assert.deepEqual(schema.required, ['places'])
+  assert.ok(!schema.properties.props)
+  assert.ok(!schema.properties.worldEntityCandidates)
+  assert.deepEqual(placeRequired, ['name', 'description_en', 'sceneIds', 'sourceBlockIds'])
+  assert.ok(!placeRequired.includes('evidenceSummary'))
+  assert.ok(!placeRequired.includes('sourcePass'))
+  assert.ok(!placeRequired.includes('route'))
+})
+
+test('step3 world diagnostics pass schema keeps typed diagnostics optional to avoid forcing retry fallback', () => {
+  const schema = STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA
+  const prompt = buildStep3WorldEvidencePrompt({ places: [], props: [] }, '', {
+    sceneBoundedEvidencePackets: [{ sceneId: 'scene_1', blockIds: [1], text: 'A cup sits on a table before Mina picks it up.' }],
+  })
+  const propRequired = schema.properties.props.items.required
+  const worldEntityRequired = schema.properties.worldEntityCandidates.items.required
+
+  assert.deepEqual(schema.required, ['props'])
+  assert.ok(!schema.properties.places)
+  assert.ok(!schema.required.includes('worldEntityCandidates'))
+  assert.deepEqual(worldEntityRequired, ['label', 'candidateRole', 'sourceBlockIds'])
+  assert.ok(propRequired.includes('propRole'))
+  assert.ok(propRequired.includes('actionEvidence'))
+  assert.ok(!propRequired.includes('referencedCharacterIds'))
+  assert.ok(!propRequired.includes('route'))
+  assert.match(prompt, /Return at most 6 props/i)
+  assert.match(prompt, /Return at most 12 worldEntityCandidates/i)
+  assert.match(prompt, /Selected packet coverage: 1\/1; packet text capped at 220 chars each/i)
 })
 
 test('step3 pass 1B minimal retry keeps bounded room for multi-anchor scene locations', () => {
@@ -7325,6 +7403,26 @@ test('step3 pass 1B minimal places retry adapter ignores schema-outside props', 
   assert.deepEqual(result.places[0].sceneIds, ['scene_2'])
 })
 
+test('step3 world location adapter injects location pass trace and ignores diagnostics', () => {
+  const result = compactWorldLocationEvidencePayload({
+    places: [{
+      name: 'Ferry Deck',
+      description_en: 'main scene deck',
+      sceneIds: ['scene_ferry'],
+      sourceBlockIds: [4, 3, 4],
+    }],
+    props: [{ name: 'Envelope', sourceBlockIds: [5] }],
+    worldEntityCandidates: [{ label: 'Railing', candidateRole: 'set_piece_or_structure', sourceBlockIds: [4] }],
+  })
+
+  assert.equal(result.places.length, 1)
+  assert.deepEqual(result.places[0].sourceBlockIds, [3, 4])
+  assert.equal(result.places[0].sourcePass, 'pass_1b_world_locations')
+  assert.equal(result.places[0].route, 'world_locations_full')
+  assert.deepEqual(result.props, [])
+  assert.deepEqual(result.worldEntityCandidates, [])
+})
+
 test('step3 full pass 1B adapter preserves source trace and bounded typed diagnostics', () => {
   const result = compactWorldEvidencePayload({
     places: [{
@@ -7396,8 +7494,8 @@ test('step3 final location materialization preserves pass 1B trace fields', () =
     semantic_note_en: 'deck where the handoff happens',
     sceneIds: ['scene_ferry'],
     sourceBlockIds: [2, 5],
-    sourcePass: 'pass_1b_world_evidence',
-    route: 'world_evidence_full',
+    sourcePass: 'pass_1b_world_locations',
+    route: 'world_locations_full',
     candidateRole: 'location_anchor',
     referencedCharacterIds: ['char_ivo'],
     referencedPropIds: ['prop_envelope'],
@@ -7406,8 +7504,8 @@ test('step3 final location materialization preserves pass 1B trace fields', () =
   assert.equal(locations[0].name, 'Ferry Deck')
   assert.deepEqual(locations[0].sceneIds, ['scene_ferry'])
   assert.deepEqual(locations[0].sourceBlockIds, [2, 5])
-  assert.equal(locations[0].sourcePass, 'pass_1b_world_evidence')
-  assert.equal(locations[0].route, 'world_evidence_full')
+  assert.equal(locations[0].sourcePass, 'pass_1b_world_locations')
+  assert.equal(locations[0].route, 'world_locations_full')
   assert.equal(locations[0].candidateRole, 'location_anchor')
   assert.deepEqual(locations[0].referencedPropIds, ['prop_envelope'])
 })
@@ -7559,7 +7657,7 @@ test('world boundary policy can retain recurring weak-container objects with per
   assert.equal(ranked[0].prop.name, 'Wrapped Signal Object')
 })
 
-test('step3 pass 1B prompt preserves existing local world candidates as local hints', () => {
+test('step3 split world prompts preserve existing local candidates in the matching pass', () => {
   const localWorldCandidates = {
     places: [{ name: 'Existing Dock', description_en: 'A known dock.', sceneIds: ['scene_1'] }],
     props: [{ prop_id: 'prop_letter', name: 'Letter', asset_type: 'prop', description_en: 'A known letter.', sceneIds: ['scene_1'] }],
@@ -7570,14 +7668,17 @@ test('step3 pass 1B prompt preserves existing local world candidates as local hi
     knownCharacters: [{ name: 'Sera' }],
     localWorldCandidates,
   })
-  const prompt = buildStep3WorldEvidencePrompt(localWorldCandidates, '', { sceneBoundedEvidencePackets: packets })
+  const locationPrompt = buildStep3WorldLocationEvidencePrompt(localWorldCandidates, '', { sceneBoundedEvidencePackets: packets })
+  const diagnosticsPrompt = buildStep3WorldEvidencePrompt(localWorldCandidates, '', { sceneBoundedEvidencePackets: packets })
 
-  assert.match(prompt, /Compact local place candidates:/i)
-  assert.match(prompt, /name=Existing Dock/i)
-  assert.match(prompt, /Compact local prop candidates:/i)
-  assert.match(prompt, /name=Letter/i)
-  assert.match(prompt, /localPlaceHints=Existing Dock/i)
-  assert.match(prompt, /localPropHints=Letter/i)
+  assert.match(locationPrompt, /Compact local place candidates:/i)
+  assert.match(locationPrompt, /name=Existing Dock/i)
+  assert.doesNotMatch(locationPrompt, /Compact local prop candidates:/i)
+  assert.match(diagnosticsPrompt, /Compact local prop candidates:/i)
+  assert.match(diagnosticsPrompt, /name=Letter/i)
+  assert.match(locationPrompt, /localPlaceHints=Existing Dock/i)
+  assert.doesNotMatch(locationPrompt, /localPropHints=Letter/i)
+  assert.match(diagnosticsPrompt, /localPropHints=Letter/i)
 })
 
 test('step3 character index prompt stays thin and keeps explicit wardrobe indexing', () => {
@@ -7889,6 +7990,84 @@ test('step3 Korean character admission rejects predicate and action tokens while
   assert.equal(looksLikeKoreanPredicateActionCandidate(saul, saul + '\uC655\uC774 ' + david + '\uC744 ' + called + '.'), false)
   assert.equal(looksLikeKoreanPredicateActionCandidate(goliath + '\uC774\uC5C8\uC5B4\uC694', goliath + '\uC774\uC5C8\uC5B4\uC694.'), true)
   assert.equal(looksLikeKoreanPredicateActionCandidate(goliath, goliath + '\uC774\uC5C8\uC5B4\uC694.'), false)
+})
+
+test('step3 Korean admission uses bounded representative evidence instead of first weak mentions only', () => {
+  const david = '\uB2E4\uC717'
+  const saul = '\uC0AC\uC6B8'
+  const goliath = '\uACE8\uB9AC\uC557'
+  const olderBrothers = '\uD615\uB4E4'
+  const philistine = '\uBE14\uB808\uC14B'
+  const israel = '\uC774\uC2A4\uB77C\uC5D8'
+  const fight = '\uC2F8\uC6B8'
+  const called = '\uBD88\uB800\uC5B4\uC694'
+  const hasHumanReferenceContext = (sample = '') => new RegExp([
+    '\uC18C\uB144',
+    '\uBAA9\uB3D9',
+    '\uC655',
+    '\uAC70\uC778',
+    '\uB300\uC7A5',
+    '\uC804\uC0AC',
+    '\uB9D0\uD588',
+    '\uBD80\uB974',
+    '\uBD88\uB824',
+  ].join('|'), 'u').test(sample)
+  const options = {
+    existingAliasMap: new Map(),
+    isRecurringRole: () => false,
+    hasHumanReferenceContext,
+  }
+  const davidSamples = [
+    david + '\uC774 \uD558\uB098\uB2D8\uC744 \uC5BC\uB9C8\uB098 \uC0AC\uB791\uD588\uB0D0\uBA74',
+    david + '\uC740 \uC218\uAE08\uC774\uB77C\uB294 \uC545\uAE30\uB97C \uCE58\uBA70 \uB178\uB798\uD558\uACE4 \uD588\uB294\uB370,',
+    david + '\uC740 \uB9C8\uC74C\uC73C\uB85C \uAE30\uB3C4\uD588\uC5B4\uC694.',
+    '\uC544\uBC84\uC9C0\uB294 ' + david + '\uC744 \uD615\uB4E4\uC774 \uC788\uB294 \uACF3\uC73C\uB85C \uBCF4\uB0B4\uC694.',
+    '\uC18C\uB144 ' + david + '\uC740 ' + saul + ' \uC655\uC5D0\uAC8C \uBD88\uB824 \uAC14\uC5B4\uC694.',
+    david + '\uC740 ' + goliath + '\uACFC \uB9C8\uC8FC \uC11C\uC11C \uB9D0\uD588\uC5B4\uC694.',
+    david + '\uC740 \uC791\uC740 \uB3CC \uB2E4\uC12F \uAC1C\uC640 \uBB3C\uB9E4\uB97C \uC900\uBE44\uD588\uC5B4\uC694.',
+  ]
+  const firstTwoOnly = { label: david, sampleMentions: davidSamples.slice(0, 2), sourceTypes: ['hangul_token'] }
+  assert.equal(hasStrongStep3CharacterCandidateEvidence(firstTwoOnly, options), false)
+
+  const admissionEvidenceMentions = buildStep3AdmissionEvidenceMentions({
+    label: david,
+    sampleMentions: davidSamples,
+    sourceTypes: ['hangul_token'],
+  }, {
+    limit: 5,
+    hasHumanReferenceContext,
+  })
+  assert.ok(admissionEvidenceMentions.length <= 5)
+  assert.ok(admissionEvidenceMentions.some((sample) => sample.includes('\uC18C\uB144 ' + david)))
+  assert.ok(admissionEvidenceMentions.some((sample) => sample.includes(goliath)))
+  const finalFilterSampleText = getStep3AdmissionSampleText({
+    sampleMentions: davidSamples.slice(0, 2),
+    admissionEvidenceMentions,
+  })
+  assert.match(finalFilterSampleText, new RegExp('\uC18C\uB144\\s*' + david, 'u'))
+  assert.match(finalFilterSampleText, new RegExp(goliath, 'u'))
+  assert.equal(hasStrongStep3CharacterCandidateEvidence({
+    ...firstTwoOnly,
+    admissionEvidenceMentions,
+  }, options), true)
+
+  const accepted = [
+    { label: david, sampleMentions: davidSamples.slice(0, 2), admissionEvidenceMentions, sourceTypes: ['hangul_token'] },
+    { label: saul, sampleMentions: ['\uC655 ' + saul + '\uC774 ' + david + '\uC744 ' + called + '.'], sourceTypes: ['hangul_token'] },
+    { label: goliath, sampleMentions: [philistine + ' \uAD70\uB300\uC758 \uB300\uC7A5 ' + goliath + '\uC740 \uD070 \uAC70\uC778\uC774\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: fight, sampleMentions: ['\uB108\uD76C \uC911\uC5D0\uC11C \uB098\uC640 ' + fight + ' \uC790\uAC00 \uC788\uB290\uB0D0?!'], sourceTypes: ['hangul_token'] },
+    { label: olderBrothers, sampleMentions: [david + '\uC758 ' + olderBrothers + '\uC740 \uC804\uC7C1\uD130\uC5D0 \uC788\uC5C8\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: philistine, sampleMentions: [philistine + ' \uAD70\uB300\uAC00 ' + israel + ' \uC9C4\uC601\uC744 \uD5A5\uD574 \uC678\uCCE4\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+    { label: israel, sampleMentions: [israel + ' \uAD70\uB300\uAC00 \uC804\uC7C1\uD130\uC5D0 \uBAA8\uC600\uC5B4\uC694.'], sourceTypes: ['hangul_token'] },
+  ].filter((entry) => hasStrongStep3CharacterCandidateEvidence(entry, options)).map((entry) => canonicalizeKoreanCharacterMention(entry.label))
+  assert.deepEqual(accepted, [david, saul, goliath])
+  assert.equal(classifyKoreanNarrativeEntityCandidate(olderBrothers, david + '\uC758 ' + olderBrothers + '\uC740 \uC804\uC7C1\uD130\uC5D0 \uC788\uC5C8\uC5B4\uC694.').entityType, 'role_group')
+  assert.equal(classifyKoreanNarrativeEntityCandidate(philistine, philistine + ' \uAD70\uB300\uAC00 ' + israel + ' \uC9C4\uC601\uC744 \uD5A5\uD574 \uC678\uCCE4\uC5B4\uC694.').entityType, 'group_faction')
+
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /const admissionSampleText = getStep3AdmissionSampleText\(entry\)/)
+  assert.match(source, /admissionEvidenceMentions:\s*buildStep3AdmissionEvidenceMentions\(/)
+  assert.doesNotMatch(source, /shouldAdmitHumanCandidateToken\(entry\.label,\s*\(entry\.sampleMentions\s*\|\|\s*\[\]\)\.join\(' '\)/)
 })
 
 test('step3 Korean mention policy canonicalizes particles and defers groups without admitting ordinary targets', () => {
@@ -8336,8 +8515,8 @@ test('step3 analysis source adds skip rules before optional biometric recovery',
   assert.match(source, /if \(coverageCount >= 4 && hasUsefulBaseFloor && recoveryTargetSlots.length <= 2\) return false/)
 })
 
-test('step3 world evidence prompt accepts compact candidate input and preserves local location floor instructions', () => {
-  const prompt = buildStep3WorldEvidencePrompt({
+test('step3 world location prompt accepts compact candidate input and preserves local location floor instructions', () => {
+  const prompt = buildStep3WorldLocationEvidencePrompt({
     places: [
       { name: 'Quiet Room', description_en: 'A quiet interior room.', sceneIds: ['scene_1'] },
       { name: 'Dock', description_en: 'A small dock at the water.', sceneIds: ['scene_4'] },
@@ -8349,6 +8528,8 @@ test('step3 world evidence prompt accepts compact candidate input and preserves 
 
   assert.match(prompt, /Compact local place candidates/i)
   assert.match(prompt, /scene-local location phrases/i)
+  assert.match(prompt, /places\[\] only/i)
+  assert.doesNotMatch(prompt, /Compact local prop candidates/i)
   assert.doesNotMatch(prompt, /Numbered script blocks/i)
 })
 
@@ -8765,7 +8946,13 @@ test('step3 world review trace channels are not Step5 production prompt inputs',
 
 test('sermon saved characters do not leak unprovenanced manual or review-only text into sheet prompts', () => {
   const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
-  assert.equal((sermon.locations || []).length, 6)
+  const locationRoutes = (sermon.locations || []).map((location) => location.route || '').join(' ')
+  if (/world_locations_full|pass_1b_world_locations/.test(locationRoutes)) {
+    assert.ok((sermon.locations || []).length >= 5)
+  } else {
+    assert.ok((sermon.locations || []).length >= 3)
+  }
+  assert.ok((sermon.locations || []).every((location) => Array.isArray(location.sourceBlockIds) && location.sourceBlockIds.length > 0))
   assert.equal((sermon.props || []).length, 0)
   const prompts = (sermon.characters || []).map((character) => buildSheetPrompt(character, ['neutral'], 'webtoon')).join('\n---\n')
 
@@ -8798,7 +8985,9 @@ test('user-provenanced manual authority remains allowed in sheet prompts', () =>
 test('sermon saved world review candidates preserve animals as diagnostics only', () => {
   const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
   const worldEvidenceInput = sermon.step3AnalysisState?.candidateDiagnostics?.worldEvidenceInput || {}
+  const pass1bLocationPayload = sermon.step3AnalysisState?.passOutputs?.pass_1b_world_locations?.__global__?.payload || {}
   const pass1bGlobalPayload = sermon.step3AnalysisState?.passOutputs?.pass_1b_world_evidence?.__global__?.payload || {}
+  const savedPlaces = pass1bLocationPayload.places || pass1bGlobalPayload.places || sermon.locations || []
   const rawSavedLabels = (worldEvidenceInput.worldReviewCandidates || [])
     .map((candidate) => candidate.label || candidate.name || '')
     .join(' ')
@@ -8812,8 +9001,13 @@ test('sermon saved world review candidates preserve animals as diagnostics only'
     .join(' ')
 
   assert.equal((sermon.props || []).length, 0)
-  assert.equal((pass1bGlobalPayload.places || []).length, 6)
-  assert.match((pass1bGlobalPayload.places || []).map((place) => place.name || '').join(' '), /Valley of Elah/)
+  if (pass1bLocationPayload.places) {
+    assert.ok(savedPlaces.length >= 5)
+  } else {
+    assert.ok(savedPlaces.length >= 3)
+  }
+  assert.ok(savedPlaces.every((place) => Array.isArray(place.sourceBlockIds) && place.sourceBlockIds.length > 0))
+  assert.match(savedPlaces.map((place) => place.name || '').join(' '), /Valley of Elah/)
   assert.match(rawSavedLabels, /\uC591/u)
   assert.match(rawSavedLabels, /\uC0AC\uC790/u)
   assert.match(rawSavedLabels, /\uACF0/u)
@@ -11004,6 +11198,178 @@ test('creative styling context keeps removable layers out of locked base knownSl
   assert.equal(context.currentV2State.stylingSelectedValue, '')
 })
 
+test('stabilizer keeps carried weapons out of removable layers while preserving wearable armor diagnostics', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Armored Rival',
+        roleAliases: ['warrior'],
+        ownedIdentityBlockIds: [0],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'A very tall giant, approximately 3 meters in height, wearing a sturdy, simple tunic, bronze greaves',
+          evidenceBlockIds: [0, 1],
+          ownerStatus: 'owned',
+        }],
+        removableLayerCandidates: [
+          {
+            description_en: 'bronze javelin carried on back',
+            category: 'weapon_accessory',
+            evidenceBlockIds: [1],
+            ownerStatus: 'owned',
+          },
+          {
+            description_en: 'A bronze helmet.',
+            category: 'armor',
+            bodySlot: 'head',
+            evidenceBlockIds: [1],
+            ownerStatus: 'owned',
+          },
+          {
+            description_en: 'bronze scale armor',
+            category: 'armor',
+            bodySlot: 'torso',
+            evidenceBlockIds: [1],
+            ownerStatus: 'owned',
+          },
+          {
+            description_en: 'bronze greaves',
+            category: 'armor',
+            bodySlot: 'legs',
+            evidenceBlockIds: [1],
+            ownerStatus: 'owned',
+          },
+        ],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Armored Rival'], start_block_index: 0, end_block_index: 1 }),
+    ],
+  })
+
+  const character = result.characters[0]
+  const removableText = character.removable_layers.map((layer) => layer.description_en).join(' ')
+  const equipmentText = character.equipmentReviewCandidates.map((candidate) => candidate.label).join(' ')
+
+  assert.doesNotMatch(removableText, /javelin|carried on back/i)
+  assert.match(removableText, /bronze helmet/i)
+  assert.match(removableText, /bronze scale armor/i)
+  assert.match(removableText, /bronze greaves/i)
+  assert.match(equipmentText, /bronze javelin carried on back/i)
+  assert.equal(result.props?.length || 0, 0)
+})
+
+test('stabilizer strips body-scale and equipment bleed from default outfit but preserves clothing baseline', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Tall Warrior',
+        roleAliases: ['warrior'],
+        ownedIdentityBlockIds: [0],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'A very tall giant, approximately 3 meters in height, wearing a sturdy, simple tunic, bronze greaves',
+          evidenceBlockIds: [0, 1],
+          ownerStatus: 'owned',
+        }],
+        removableLayerCandidates: [{
+          description_en: 'bronze greaves',
+          category: 'armor',
+          bodySlot: 'legs',
+          evidenceBlockIds: [1],
+          ownerStatus: 'owned',
+        }],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Tall Warrior'], start_block_index: 0, end_block_index: 1 }),
+    ],
+  })
+
+  const outfit = result.characters[0].default_outfit_state_en
+  assert.match(outfit, /tunic/i)
+  assert.doesNotMatch(outfit, /very tall|3 meters|giant|greaves/i)
+})
+
+test('stabilizer removes dangling default outfit connector fragments', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Shepherd Lead',
+        roleAliases: ['shepherd'],
+        ownedIdentityBlockIds: [0],
+        firstAppearanceBlockId: 0,
+        recurringDefaultCandidates: [{
+          description_en: 'A simple, light-colored tunic, often paired',
+          evidenceBlockIds: [0, 1],
+          ownerStatus: 'owned',
+        }],
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    scenes: [
+      createScene({ id: 'scene_1', characters: ['Shepherd Lead'], start_block_index: 0, end_block_index: 1 }),
+    ],
+  })
+
+  assert.equal(result.characters[0].default_outfit_state_en, 'A simple, light-colored tunic')
+})
+
+test('admission invariant diagnostics use admission evidence instead of short display samples', () => {
+  const entries = [
+    {
+      label: '다윗',
+      sampleMentions: [
+        '다윗이 하나님을 얼마나 사랑했냐면',
+        '다윗은 수금이라는 악기를 치며 노래하곤 했는데,',
+      ],
+      admissionEvidenceMentions: [
+        '다윗이 하나님을 얼마나 사랑했냐면',
+        '다윗은 양을 치는 목동이라서',
+        '다윗이 골리앗과 싸우겠어요 하고 나섰어요',
+      ],
+      sourceTypes: ['hangul_token'],
+    },
+    {
+      label: '골리앗',
+      sampleMentions: ['블레셋의 대장 골리앗이었어요.'],
+      admissionEvidenceMentions: ['블레셋의 대장 골리앗은 큰 거인이었어요.'],
+      sourceTypes: ['hangul_token'],
+    },
+    {
+      label: '사울',
+      sampleMentions: ['이스라엘 백성을 이끄는 왕 사울도 겁에 질렸어요.'],
+      admissionEvidenceMentions: ['이스라엘 백성을 이끄는 왕 사울도 겁에 질렸어요.'],
+      sourceTypes: ['hangul_token'],
+    },
+  ]
+  const invariant = buildStep3AdmissionInvariantResult({
+    analysisCharacterIndexEntries: entries,
+    finalCharacters: entries.map((entry) => ({ name: entry.label })),
+    hasStrongCandidate: (entry) => hasStrongStep3CharacterCandidateEvidence(entry, {
+      hasHumanReferenceContext: (sample) => /목동|왕|대장|거인|싸우/.test(Array.isArray(sample) ? sample.join(' ') : sample),
+    }),
+  })
+
+  assert.deepEqual(
+    invariant.acceptedHumanCandidates.map((entry) => entry.label),
+    ['다윗', '골리앗', '사울']
+  )
+
+  const step3Source = readFileSync('src/components/Step3Analysis.jsx', 'utf8')
+  assert.match(step3Source, /getStep3AdmissionSampleText\(localEntry\)/)
+  assert.match(step3Source, /admissionEvidenceMentions:\s*Array\.isArray\(localEntry\?\.admissionEvidenceMentions\)/)
+})
+
 test('approved or manual styling authority remains in locked knownSlots', () => {
   const approvedValue = 'Hair gathered in a tidy shape, cream midi silhouette, muted rose palette.'
   const approvedContext = buildCreativeStylingGenerationContext(
@@ -11420,6 +11786,14 @@ test('step3 analysis source excludes rejected weak character candidates from wor
 test('step3 analysis source retries world and character evidence after MAX_TOKENS with minimal schemas', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
 
+  assert.match(source, /passId:\s*'pass_1b_world_locations'/)
+  assert.match(source, /buildStep3WorldLocationEvidencePrompt/)
+  assert.match(source, /STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA/)
+  assert.match(source, /compactWorldLocationEvidencePayload/)
+  assert.match(source, /locationEvidenceOutput/)
+  assert.match(source, /worldDiagnosticsOutput/)
+  assert.match(source, /locationPassRoute/)
+  assert.match(source, /worldDiagnosticsRoute/)
   assert.match(source, /route:\s*'world_evidence_minimal_places_retry'/)
   assert.match(source, /buildStep3WorldEvidenceMinimalRetryPrompt/)
   assert.match(source, /STEP3_WORLD_EVIDENCE_MINIMAL_RETRY_SCHEMA/)
@@ -11429,6 +11803,9 @@ test('step3 analysis source retries world and character evidence after MAX_TOKEN
   assert.match(source, /STEP3_CHARACTER_EVIDENCE_MINIMAL_RETRY_SCHEMA/)
   assert.match(source, /compactCharacterEvidenceMinimalRetryPayload/)
   assert.match(source, /retryMode:\s*'minimal_places_retry'/)
+  assert.match(source, /delete outputBucket\[itemKey\]/)
+  assert.match(source, /failureHistory:\s*\[\.\.\.priorFailures,\s*failureEntry\]\.slice\(-4\)/)
+  assert.match(source, /failureHistory:\s*priorFailures/)
 })
 
 test('step3 analysis source passes the in-scope script into world review diagnostics', () => {

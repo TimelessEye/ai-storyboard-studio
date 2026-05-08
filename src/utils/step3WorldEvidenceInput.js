@@ -70,7 +70,10 @@ function compactWorldTraceFields(candidate = {}, {
 function compactWorldEntityCandidate(candidate = {}, index = 0) {
   const label = compactText(candidate?.label || candidate?.name || candidate?.entityName || '')
   const candidateRole = compactWorldRole(candidate?.candidateRole || candidate?.entityType || candidate?.category || '')
-  const trace = compactWorldTraceFields(candidate)
+  const trace = compactWorldTraceFields(candidate, {
+    defaultSourcePass: 'pass_1b_world_evidence',
+    defaultRoute: 'world_diagnostics_full',
+  })
   if (!label || !candidateRole || trace.sourceBlockIds.length === 0) return null
   return {
     id: compactText(candidate?.id || `world_entity_${String(index + 1).padStart(3, '0')}`),
@@ -87,22 +90,42 @@ function compactWorldEntityCandidate(candidate = {}, index = 0) {
   }
 }
 
+function compactWorldPlace(place = {}, traceDefaults = {}) {
+  const trace = compactWorldTraceFields(place, traceDefaults)
+  return {
+    name: typeof place?.name === 'string' ? place.name.trim() : '',
+    description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
+    referencedCharacterIds: compactArray(place?.referencedCharacterIds, 6),
+    referencedPropIds: compactArray(place?.referencedPropIds, 8),
+    candidateRole: compactWorldRole(place?.candidateRole || 'location_anchor') || 'location_anchor',
+    evidenceSummary: capText(place?.evidenceSummary || '', 180),
+    ...trace,
+  }
+}
+
+export function compactWorldLocationEvidencePayload(parsed = {}) {
+  return {
+    places: (Array.isArray(parsed?.places) ? parsed.places : []).map((place) => (
+      compactWorldPlace(place, {
+        defaultSourcePass: 'pass_1b_world_locations',
+        defaultRoute: 'world_locations_full',
+      })
+    )).filter((place) => place.name),
+    props: [],
+    worldEntityCandidates: [],
+  }
+}
+
 export function compactWorldEvidencePayload(parsed = {}) {
   return {
     places: (Array.isArray(parsed?.places) ? parsed.places : []).map((place) => {
-      const trace = compactWorldTraceFields(place)
-      return {
-        name: typeof place?.name === 'string' ? place.name.trim() : '',
-        description_en: typeof place?.description_en === 'string' ? place.description_en.trim() : '',
-        referencedCharacterIds: compactArray(place?.referencedCharacterIds, 6),
-        referencedPropIds: compactArray(place?.referencedPropIds, 8),
-        candidateRole: compactWorldRole(place?.candidateRole || 'location_anchor') || 'location_anchor',
-        evidenceSummary: capText(place?.evidenceSummary || '', 180),
-        ...trace,
-      }
+      return compactWorldPlace(place)
     }).filter((place) => place.name),
     props: (Array.isArray(parsed?.props) ? parsed.props : []).map((prop) => {
-      const trace = compactWorldTraceFields(prop)
+      const trace = compactWorldTraceFields(prop, {
+        defaultSourcePass: 'pass_1b_world_evidence',
+        defaultRoute: 'world_diagnostics_full',
+      })
       const propRole = compactText(prop?.propRole || prop?.candidateRole || '')
       return {
         prop_id: typeof prop?.prop_id === 'string' ? prop.prop_id.trim() : '',
@@ -645,7 +668,7 @@ export function compactWorldEvidenceMinimalRetryPayload(parsed = {}, scenes = []
         referencedCharacterIds: [],
         referencedPropIds: [],
         candidateRole: 'location_anchor',
-        sourcePass: 'pass_1b_world_evidence',
+        sourcePass: 'pass_1b_world_locations',
         route: 'world_evidence_minimal_places_retry',
       }
     }).filter((place) => place.name),

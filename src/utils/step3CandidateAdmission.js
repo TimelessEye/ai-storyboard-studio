@@ -119,6 +119,61 @@ export function hasStrongLatinCharacterContext(label = '', samples = []) {
   ))
 }
 
+export function buildStep3AdmissionEvidenceMentions(entry = {}, {
+  limit = 6,
+  hasHumanReferenceContext = () => false,
+} = {}) {
+  const rawSamples = Array.isArray(entry?.sampleMentions) ? entry.sampleMentions : []
+  const samples = rawSamples
+    .map((sample) => (typeof sample === 'string' ? sample.trim() : ''))
+    .filter(Boolean)
+    .filter((sample, index, array) => array.indexOf(sample) === index)
+  const maxSamples = Math.max(1, Number(limit) || 6)
+  if (samples.length <= maxSamples) return samples
+
+  const label = entry?.label || entry?.name || entry?.rawLabel || ''
+  const canonicalLabel = canonicalizeKoreanCharacterMention(label)
+  const scoreSample = (sample = '') => {
+    let score = 0
+    const classification = classifyKoreanNarrativeEntityCandidate(canonicalLabel || label, sample)
+    if (classification.entityType === 'character') score += 2
+    if (classification.entityType === 'reject') score -= 4
+    if (classification.entityType === 'role_group' || classification.entityType === 'group_faction') score -= 2
+    if (hasKoreanParticipantMentionContext(canonicalLabel || label, [sample])) score += 8
+    if (hasHumanReferenceContext(sample)) score += 4
+    if ((canonicalLabel || label) && sample.includes(canonicalLabel || label)) score += 1
+    return score
+  }
+
+  const selectedIndexes = new Set()
+  const addIndex = (index) => {
+    if (index >= 0 && index < samples.length && selectedIndexes.size < maxSamples) selectedIndexes.add(index)
+  }
+
+  addIndex(0)
+  addIndex(Math.floor(samples.length / 2))
+  addIndex(samples.length - 1)
+
+  samples
+    .map((sample, index) => ({ index, score: scoreSample(sample) }))
+    .sort((left, right) => (right.score - left.score) || (left.index - right.index))
+    .forEach(({ index }) => addIndex(index))
+
+  return [...selectedIndexes]
+    .sort((left, right) => left - right)
+    .map((index) => samples[index])
+}
+
+export function getStep3AdmissionSampleText(entry = {}) {
+  const samples = Array.isArray(entry?.admissionEvidenceMentions) && entry.admissionEvidenceMentions.length > 0
+    ? entry.admissionEvidenceMentions
+    : (Array.isArray(entry?.sampleMentions) ? entry.sampleMentions : [])
+  return samples
+    .map((sample) => (typeof sample === 'string' ? sample.trim() : ''))
+    .filter(Boolean)
+    .join(' ')
+}
+
 export function looksLikeKoreanPredicateActionCandidate(label = '', sample = '') {
   const rawLabel = String(label || '').trim()
   if (!/^[가-힣]+$/u.test(rawLabel)) return false
@@ -156,10 +211,13 @@ export function hasStrongStep3CharacterCandidateEvidence(entry = {}, {
   isKoreanPredicateActionCandidate = looksLikeKoreanPredicateActionCandidate,
   isHangulName = (value) => /^[가-힣]{2,4}$/u.test(String(value || '').trim()),
 } = {}) {
-  const sampleMentions = Array.isArray(entry?.sampleMentions) ? entry.sampleMentions : []
+  const displaySampleMentions = Array.isArray(entry?.sampleMentions) ? entry.sampleMentions : []
+  const admissionEvidenceMentions = Array.isArray(entry?.admissionEvidenceMentions) && entry.admissionEvidenceMentions.length > 0
+    ? entry.admissionEvidenceMentions
+    : displaySampleMentions
   const narrativeClassification = classifyKoreanNarrativeEntityCandidate(
     entry?.label || entry?.name || entry?.rawLabel || '',
-    sampleMentions
+    admissionEvidenceMentions
   )
   if (['reject', 'role_group', 'group_faction'].includes(narrativeClassification.entityType)) return false
   const label = normalizeSurface(narrativeClassification.canonicalLabel || entry?.label || entry?.name || entry?.rawLabel || '')
@@ -174,13 +232,13 @@ export function hasStrongStep3CharacterCandidateEvidence(entry = {}, {
   if (isRecurringRole(key) || sourceTypes.includes('recurring_role_label')) return true
 
   if (STEP3_LATIN_NAME_SURFACE_RE.test(label)) {
-    return hasStrongLatinCharacterContext(label, sampleMentions)
+    return hasStrongLatinCharacterContext(label, admissionEvidenceMentions)
   }
 
   if (!isHangulName(label)) return false
-  if (isKoreanPredicateActionCandidate(label, sampleMentions)) return false
-  if (!hasKoreanParticipantMentionContext(label, sampleMentions)) return false
-  return hasHumanReferenceContext(sampleMentions.join(' '))
+  if (isKoreanPredicateActionCandidate(label, admissionEvidenceMentions)) return false
+  if (!hasKoreanParticipantMentionContext(label, admissionEvidenceMentions)) return false
+  return hasHumanReferenceContext(admissionEvidenceMentions.join(' '))
 }
 
 export function buildStep3AdmissionInvariantResult({

@@ -3866,12 +3866,33 @@ function stripKnownPropDefaultOutfitBleed(value = '', worldProps = []) {
 function stripActionEquipmentDefaultOutfitBleed(value = '') {
   const normalized = normalizeNullableText(value)
   if (!normalized) return ''
+  const clothingBaselinePattern = DEFAULT_OUTFIT_CLOTHING_BASELINE_RE.source
+  const cleanupWardrobeBaseline = (clause = '') => {
+    let text = normalizeNullableText(clause)
+    if (!text) return ''
+    text = text
+      .replace(new RegExp(`^[^.!?;]*?\\bwearing\\s+(?=[^.!?;]*${clothingBaselinePattern})`, 'i'), '')
+      .replace(/,\s*(?:often|usually|typically|commonly)?\s*paired(?:\s+(?:with|alongside)\b[^.!?;]*)?$/i, '')
+      .replace(/,\s*(?:and\s+)?[^,.;!?]*(?:weapons?|spear(?:head)?|javelin|sword|shield|bow|arrow|sling|stone|stones|armor|armour|helmet|greaves?|instrument|lyre|harp|tool)\b[^,.;!?]*$/gi, '')
+      .replace(/,\s*[^,.;!?]*(?:very\s+tall|towering|giant|3\s*meters?|metres?|meters?\s+in\s+height|height|body\s*frame|compact\s+build|broad\s+frame|large\s+build)\b[^,.;!?]*(?=,|$)/gi, '')
+    return cleanSentenceArtifacts(text)
+  }
   let changed = false
   const keptClauses = splitIntoClauses(normalized)
     .map((clause) => {
       const hasClothingBaseline = DEFAULT_OUTFIT_CLOTHING_BASELINE_RE.test(clause)
       const hasActionOrEquipment = DEFAULT_OUTFIT_ACTION_EVIDENCE_RE.test(clause)
         || DEFAULT_OUTFIT_EQUIPMENT_EVIDENCE_RE.test(clause)
+      const normalizedBaseline = hasClothingBaseline ? cleanupWardrobeBaseline(clause) : ''
+      const bodyScaleOnly = isBodyScaleOnlyStylingFragment(clause)
+      if (bodyScaleOnly && !hasClothingBaseline) {
+        changed = true
+        return ''
+      }
+      if (hasClothingBaseline && normalizedBaseline && normalizeText(normalizedBaseline) !== normalizeText(clause)) {
+        changed = true
+        return normalizedBaseline
+      }
       if (!hasActionOrEquipment) return clause
       if (!hasClothingBaseline) {
         changed = true
@@ -3881,7 +3902,7 @@ function stripActionEquipmentDefaultOutfitBleed(value = '') {
         .replace(/\s+(?:and|while|with)\s+[^.!?;]*(?:plays?|playing|sings?|singing|performs?|performing|wields?|wielding|uses?|using|fights?|fighting|throws?|throwing|shoots?|shooting|strikes?|striking)\b[^.!?;]*/gi, '')
         .replace(/\s+(?:and|while|with)\s+[^.!?;]*(?:weapons?|spear(?:head)?|javelin|sword|shield|bow|arrow|sling|stone|stones|armor|armour|helmet|greaves?|instrument|lyre|harp|tool)\b[^.!?;]*/gi, ''))
       changed = changed || normalizeText(stripped) !== normalizeText(clause)
-      return stripped
+      return cleanupWardrobeBaseline(stripped)
     })
     .filter(Boolean)
   return changed ? cleanSentenceArtifacts(keptClauses.join('. ')) : normalized
@@ -5514,6 +5535,8 @@ function candidateRoleText(candidate = {}) {
     candidate?.role,
     candidate?.itemRole,
     candidate?.propRole,
+    candidate?.equipmentRole,
+    candidate?.kind,
     candidate?.layerRole,
     candidate?.boundaryRole,
     candidate?.semanticRole,
@@ -5535,13 +5558,13 @@ function candidateBodySlotText(candidate = {}) {
 
 function isStructuredEquipmentCandidate(candidate = {}) {
   const roleText = candidateRoleText(candidate)
-  return Boolean(roleText && /\b(?:weapon|equipment|tool|handheld_prop|carried_equipment|equipment_weapon_review)\b/i.test(roleText))
+  return Boolean(roleText && /(?:^|[\s_-])(?:weapon|equipment|tool|handheld_prop|carried_equipment|equipment_weapon_review)(?:$|[\s_-])/i.test(roleText))
 }
 
 function isStructuredWearableArmorCandidate(candidate = {}) {
   const roleText = candidateRoleText(candidate)
   const slotText = candidateBodySlotText(candidate)
-  if (/\b(?:weapon|handheld_prop|carried_equipment)\b/i.test(roleText)) return false
+  if (/(?:^|[\s_-])(?:weapon|handheld_prop|carried_equipment)(?:$|[\s_-])/i.test(roleText)) return false
   return Boolean(
     /\b(?:armor|armour|wearable_armor|body_armor|protective_armor)\b/i.test(roleText)
     || /\b(?:head|helmet|torso|chest|body|legs?|shin|greaves?)\b/i.test(slotText)
@@ -5633,12 +5656,16 @@ function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
   return Array.from(byKey.values())
 }
 
-function collectEquipmentReviewCandidates(evidence = {}) {
+function collectEquipmentReviewCandidates(evidence = {}, draft = {}, prior = {}) {
   const combined = [
     ...asArray(evidence.recurringDefaultCandidates).map((candidate) => ({ candidate, source: 'recurring_default' })),
     ...asArray(evidence.removableLayerCandidates).map((candidate) => ({ candidate, source: 'removable_layer' })),
     ...asArray(evidence.activationStateCandidates).map((candidate) => ({ candidate, source: 'activation_state' })),
     ...asArray(evidence.equipmentReviewCandidates).map((candidate) => ({ candidate, source: 'equipment_review' })),
+    ...asArray(draft.equipmentReviewCandidates).map((candidate) => ({ candidate, source: 'equipment_review' })),
+    ...asArray(prior.equipmentReviewCandidates).map((candidate) => ({ candidate, source: 'equipment_review' })),
+    ...asArray(draft.removable_layers).map((candidate) => ({ candidate, source: 'draft_removable_layer' })),
+    ...asArray(prior.removable_layers).map((candidate) => ({ candidate, source: 'prior_removable_layer' })),
   ]
   const byKey = new Map()
   combined.forEach(({ candidate, source }, index) => {
@@ -5980,6 +6007,7 @@ function stabilizeCharacterRecord({
     recurringDefaultCandidates: filterOwnedCandidates(asArray(evidence.recurringDefaultCandidates), sceneIndexByBlock, characterName, aliases),
     removableLayerCandidates: filterOwnedCandidates(asArray(evidence.removableLayerCandidates), sceneIndexByBlock, characterName, aliases),
     activationStateCandidates: filterOwnedCandidates(asArray(evidence.activationStateCandidates), sceneIndexByBlock, characterName, aliases),
+    equipmentReviewCandidates: filterOwnedCandidates(asArray(evidence.equipmentReviewCandidates), sceneIndexByBlock, characterName, aliases),
   }
   const baseStyling = buildBaseFromEvidence(
     filteredEvidence,
@@ -6061,7 +6089,7 @@ function stabilizeCharacterRecord({
     sheetSerializationState: sheetBiometricState.sheetSerializationState,
     sheetSerializationSource: sheetBiometricState.sheetSerializationSource,
     removable_layers: removableLayers,
-    equipmentReviewCandidates: collectEquipmentReviewCandidates(filteredEvidence),
+    equipmentReviewCandidates: collectEquipmentReviewCandidates(filteredEvidence, draft, prior),
     generated_variants: generatedVariants,
     emotions_detected: emotionState.emotions_detected,
     emotionMetadata: emotionState.emotionMetadata,
