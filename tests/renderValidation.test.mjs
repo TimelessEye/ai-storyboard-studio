@@ -8839,13 +8839,20 @@ test('review styling display removes dangling axis labels and malformed fragment
   assert.equal(getCharacterSheetDisplayStyling(character), '')
 })
 
-test('review styling fallback does not promote AI draft text into the main styling paragraph', () => {
+test('review styling fallback can surface Creative Draft text without authority promotion', () => {
   const stylingDraft = normalizeCreativeDraftCandidate({
     slot: 'styling',
     candidateId: 'saul_style_draft',
     candidateStatus: 'review_only',
     authorityLevel: 'non_canonical',
-    value: { detailText: 'royal robes with a muted palace palette' },
+    value: {
+      detailText: 'dark hair, royal robes with a structured silhouette, and a muted palace palette',
+      stylingSlots: {
+        hairAxis: 'dark hair',
+        garmentSilhouette: 'royal robes with a structured silhouette',
+        paletteFamily: 'muted palace palette',
+      },
+    },
     views: { reviewSummary: 'royal robes with a muted palace palette', uiBadge: 'AI draft' },
   })
   const character = {
@@ -8863,10 +8870,106 @@ test('review styling fallback does not promote AI draft text into the main styli
     },
   }
   const display = getCharacterSheetReviewStylingDisplay(character)
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
 
   assert.match(character.characterSheetCreativeDrafts.styling.candidates[0].value.detailText, /royal robes/i)
-  assert.doesNotMatch(display, /AI draft|royal robes|palace palette/i)
+  assert.match(display, /royal robes|palace palette/i)
+  assert.doesNotMatch(display, /AI draft:/i)
   assert.equal(getCharacterSheetDisplayStyling(character), '')
+  assert.doesNotMatch(prompt, /royal robes|palace palette/i)
+})
+
+test('review display surfaces useful Creative Draft candidates while approved outputs stay blank', () => {
+  const biometricDraft = normalizeCreativeDraftCandidate({
+    slot: 'biometric',
+    candidateId: 'bio_review_only',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    value: {
+      detailText: 'Her facial construction reads as rounded-soft face geometry, large forward-facing eyes, thin brows, a small nose and mouth, and a compact body frame. smaller compact impression, smaller compact impression.',
+      biometricSlots: {
+        faceShape: 'rounded-soft face geometry',
+        eyeShapeAndSpacing: 'large forward-facing eyes',
+        bodyProportion: 'compact body frame',
+      },
+    },
+    views: {
+      reviewSummary: 'AI draft: Her facial construction reads as rounded-soft face geometry, large forward-facing eyes, thin brows, a small nose and mouth, and a compact body frame. smaller compact impression, smaller compact impression.',
+    },
+  })
+  const stylingDraft = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateId: 'sty_review_only',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    value: {
+      detailText: 'Shoulder-length dark hair, a practical linen tunic, muted earth palette, often paired',
+      stylingSlots: {
+        hairAxis: 'Shoulder-length dark hair',
+        garmentSilhouette: 'practical linen tunic',
+        paletteFamily: 'muted earth palette',
+      },
+    },
+    views: {
+      reviewSummary: 'AI draft: Shoulder-length dark hair, a practical linen tunic, muted earth palette, often paired',
+    },
+  })
+  const character = {
+    name: 'Review Only Lead',
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    styling_description_en: '',
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_review_only',
+        candidates: [biometricDraft],
+      },
+      styling: {
+        primaryReviewCandidateId: 'sty_review_only',
+        candidates: [stylingDraft],
+      },
+    },
+  }
+
+  const biometricDisplay = getCharacterSheetReviewBiometricDisplay(character)
+  const stylingDisplay = getCharacterSheetReviewStylingDisplay(character)
+  const materialized = materializeCharacterSheetAuthority(character)
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.match(biometricDisplay, /rounded-soft face geometry/i)
+  assert.match(stylingDisplay, /Shoulder-length dark hair|practical linen tunic|muted earth palette/i)
+  assert.doesNotMatch(`${biometricDisplay}\n${stylingDisplay}`, /Her facial|His facial|AI draft:|smaller compact impression,\s*smaller compact impression|often paired/i)
+  assert.equal(getCharacterSheetApprovedBiometricProse(character), '')
+  assert.equal(getCharacterSheetApprovedStylingProse(character), '')
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.equal(character.biometric_description_en, '')
+  assert.equal(character.base_styling_core_en, '')
+  assert.equal(character.styling_description_en, '')
+  assert.doesNotMatch(prompt, /rounded-soft face geometry|practical linen tunic|muted earth palette/i)
+})
+
+test('role-only review context remains non-authoritative identity context', () => {
+  const character = {
+    name: 'Role Context Lead',
+    roleLabel: 'shepherd',
+  }
+  const biometricDisplay = getCharacterSheetReviewBiometricDisplay(character)
+  const stylingDisplay = getCharacterSheetReviewStylingDisplay(character)
+  const materialized = materializeCharacterSheetAuthority(character)
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.match(biometricDisplay, /Identity context: shepherd/i)
+  assert.equal(stylingDisplay, '')
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.doesNotMatch(prompt, /shepherd/i)
 })
 
 test('review styling fallback keeps body scale out of main styling display', () => {
@@ -8962,6 +9065,66 @@ test('sermon saved characters do not leak unprovenanced manual or review-only te
   assert.doesNotMatch(prompts, /Rugged giant, primal warrior/i)
   assert.doesNotMatch(prompts, /young-adult impression/i)
   assert.doesNotMatch(prompts, /uncluttered\s+a simple/i)
+})
+
+test('sermon saved character review displays recover useful candidates without authority leakage', () => {
+  const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
+  const finalNames = (sermon.characters || []).map((character) => character.name).sort()
+  const david = (sermon.characters || []).find((character) => character.name === '\uB2E4\uC717')
+  const goliath = (sermon.characters || []).find((character) => character.name === '\uACE8\uB9AC\uC557')
+  const saul = (sermon.characters || []).find((character) => character.name === '\uC0AC\uC6B8')
+
+  assert.deepEqual(finalNames, ['\uACE8\uB9AC\uC557', '\uB2E4\uC717', '\uC0AC\uC6B8'].sort())
+  assert.ok(david)
+  assert.ok(goliath)
+  assert.ok(saul)
+
+  const displays = [david, goliath, saul].map((character) => ({
+    character,
+    biometric: getCharacterSheetReviewBiometricDisplay(character),
+    styling: getCharacterSheetReviewStylingDisplay(character),
+    biometricDraft: getCreativeDraftPrimaryReviewCandidate(character, 'biometric'),
+    stylingDraft: getCreativeDraftPrimaryReviewCandidate(character, 'styling'),
+    materialized: materializeCharacterSheetAuthority(character),
+    prompt: buildSheetPrompt(character, ['neutral'], 'webtoon'),
+  }))
+
+  assert.ok(displays.find((entry) => entry.character === david).biometricDraft.usefulCandidateCount > 0)
+  assert.ok(displays.find((entry) => entry.character === saul).biometricDraft.usefulCandidateCount > 0)
+  assert.match(displays.find((entry) => entry.character === david).biometric, /oval-to-round face|forward-facing eyes|compact, light build/i)
+  assert.match(displays.find((entry) => entry.character === saul).biometric, /oblong face structure|deep-set eyes|broad-shouldered/i)
+  assert.match(displays.find((entry) => entry.character === goliath).biometric, /giant frame|3 meters tall|broad, imposing oval face/i)
+  assert.match(displays.find((entry) => entry.character === david).styling, /tunic|desert palette|Removable layer/i)
+  assert.match(displays.find((entry) => entry.character === saul).styling, /practical attire|structured cloak|Removable layer/i)
+  assert.match(displays.find((entry) => entry.character === goliath).styling, /Removable layers:.*Bronze greaves.*bronze helmet.*bronze scale armor/i)
+
+  const allReviewDisplay = displays.map((entry) => `${entry.biometric}\n${entry.styling}`).join('\n')
+  assert.doesNotMatch(allReviewDisplay, /Her facial|His facial|AI draft:|smaller compact impression,\s*smaller compact impression|often paired/i)
+
+  for (const { character, materialized, prompt } of displays) {
+    assert.equal(character.characterSheetBiometricProjection?.selectedValue || '', '')
+    assert.equal(character.characterSheetVariantProjection?.selectedValue || '', '')
+    assert.equal(character.biometric_description_en || '', '')
+    assert.equal(character.base_styling_core_en || '', '')
+    assert.equal(character.styling_description_en || '', '')
+    assert.equal(materialized.biometricDecision.selectedValue, '')
+    assert.equal(materialized.stylingDecision.selectedValue, '')
+    assert.equal(materialized.approvedPrompt.biometric, '')
+    assert.equal(materialized.approvedPrompt.styling, '')
+    assert.equal(materialized.legacyFields.biometric_description_en, '')
+    assert.equal(materialized.legacyFields.base_styling_core_en, '')
+    assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+    assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
+  }
+
+  const finalNameText = finalNames.join(' ')
+  assert.doesNotMatch(finalNameText, /\uD615|\uD615\uB4E4|\uBE14\uB808\uC14B|\uC774\uC2A4\uB77C\uC5D8/)
+  const deferredLabels = (sermon.step3AnalysisState?.candidateDiagnostics?.characterIndex?.deferred || [])
+    .map((candidate) => candidate.label || candidate.rawLabel || '')
+    .join(' ')
+  assert.match(deferredLabels, /\uD615|\uD615\uB4E4/)
+  assert.match(deferredLabels, /\uBE14\uB808\uC14B/)
+  assert.match(deferredLabels, /\uC774\uC2A4\uB77C\uC5D8/)
 })
 
 test('user-provenanced manual authority remains allowed in sheet prompts', () => {

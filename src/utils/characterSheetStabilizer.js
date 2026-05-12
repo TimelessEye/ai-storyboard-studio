@@ -9,7 +9,10 @@ import {
   materializeCharacterSheetAuthority,
   normalizeAuthoritySourceV2,
 } from './characterSheetAuthorityV2.js'
-import { sanitizeCreativeDraftsForAuthorityInput } from './characterSheetCreativeDrafts.js'
+import {
+  getCreativeDraftPrimaryReviewCandidate,
+  sanitizeCreativeDraftsForAuthorityInput,
+} from './characterSheetCreativeDrafts.js'
 
 const OUTERWEAR_RE = /\b(cardigan|coat|jacket|scarf|shawl|apron|hoodie|blazer|vest|cloak|parka|sweater)\b/i
 const FOOTWEAR_RE = /\b(shoes?|boots?|sandals?|sneakers?|heels?|loafers?|flats?|slippers?)\b/i
@@ -620,6 +623,11 @@ function normalizeReviewOnlyDisplayArtifacts(value = '') {
   let text = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(value))
   if (!text) return ''
   text = text
+    .replace(/^AI draft\s*:\s*/i, '')
+    .replace(/\b(?:Her|His|Their)\s+facial\b/g, 'facial')
+    .replace(/\b(smaller compact impression),\s*\1\b/gi, '$1')
+    .replace(/\boften paired\s*$/i, '')
+    .replace(/,\s*often paired(?:[.!?]|$)/gi, '')
     .replace(/^(?:hair|face|body|palette|silhouette|outfit|garment|styling)\.\s*/i, '')
     .replace(/(^|[.!?;]\s*)(?:hair|face|body|palette|silhouette|outfit|garment|styling)\.\s+(?=(?:a|an|the)\s+)/gi, '$1')
     .replace(/\byoung[- ]adult impression,\s*young adult,\s*young[- ]adult impression\b/gi, 'young-adult impression')
@@ -640,14 +648,72 @@ function normalizeReviewOnlyDisplayArtifacts(value = '') {
   return cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(text))
 }
 
+function extractFullCharacterReviewSlot(value = '', slot = 'biometric') {
+  const text = normalizeText(value)
+  if (!text) return ''
+  if (slot === 'biometric') {
+    const match = text.match(/\bBiometric\s*:\s*([\s\S]*?)(?=\bStyling\s*:|$)/i)
+    return normalizeText(match?.[1] || '')
+  }
+  if (slot === 'styling') {
+    const match = text.match(/\bStyling\s*:\s*([\s\S]*)$/i)
+    return normalizeText(match?.[1] || '')
+  }
+  return ''
+}
+
+function getCreativeDraftReviewDisplayText(character = {}, slot = 'biometric', {
+  removableLayers = [],
+} = {}) {
+  const primary = getCreativeDraftPrimaryReviewCandidate(character, slot)
+  const directSummary = normalizeText(primary?.reviewSummary || '')
+  const fullSummary = slot === 'fullCharacter'
+    ? ''
+    : extractFullCharacterReviewSlot(
+      getCreativeDraftPrimaryReviewCandidate(character, 'fullCharacter')?.reviewSummary || '',
+      slot
+    )
+  const summary = directSummary || fullSummary
+  if (!summary) return ''
+  const normalized = slot === 'styling'
+    ? normalizeReviewOnlyDisplayArtifacts(
+      sanitizePrimaryStylingHeadline(summary, removableLayers, { allowRemovableLayer: true })
+    )
+    : normalizeReviewOnlyDisplayArtifacts(summary)
+  return normalized && !isLowInformationUnknownNote(normalized) ? normalized : ''
+}
+
+function getReviewIdentityContextDisplay(character = {}) {
+  const roleValues = uniq([
+    character?.role,
+    character?.roleLabel,
+    character?.storyRole,
+    character?.storyFunction,
+    character?.narrativeRole,
+    character?.identityContext,
+  ].map((value) => normalizeText(value)).filter(Boolean))
+  if (roleValues.length === 0) return ''
+  return normalizeReviewOnlyDisplayArtifacts(`Identity context: ${roleValues.join('; ')}`)
+}
+
 export function getCharacterSheetReviewBiometricDisplay(character = {}) {
-  const materializedDisplay = pickReviewOrCandidateDisplay(materializeAuthority(character), 'biometric')
+  const materialized = materializeAuthority(character)
+  const approved = sanitizeApprovedSheetText(materialized?.display?.biometric || '')
+  if (approved) return approved
+  const materializedDisplay = pickReviewOrCandidateDisplay(materialized, 'biometric')
   const directDiagnostics = normalizeText(
     character?.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric
     || character?.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.biometric
     || ''
   )
-  return normalizeReviewOnlyDisplayArtifacts(materializedDisplay || directDiagnostics)
+  const creativeDraftDisplay = getCreativeDraftReviewDisplayText(character, 'biometric')
+  const identityContext = getReviewIdentityContextDisplay(character)
+  return normalizeReviewOnlyDisplayArtifacts(
+    creativeDraftDisplay
+    || directDiagnostics
+    || materializedDisplay
+    || identityContext
+  )
 }
 
 function hasStylingOrGarmentCueForDisplay(value = '') {
@@ -715,28 +781,13 @@ function appendUniqueReviewClause(clauses = [], value = '', { splitFragments = t
   return clauses
 }
 
-function primaryCreativeStylingReviewSummary(character = {}, removableLayers = []) {
-  const stylingDrafts = character?.characterSheetCreativeDrafts?.styling
-  const primaryId = normalizeText(stylingDrafts?.primaryReviewCandidateId || '')
-  if (!primaryId) return ''
-  const candidate = asArray(stylingDrafts?.candidates)
-    .find((entry) => normalizeText(entry?.candidateId || '') === primaryId)
-  if (!candidate) return ''
-  const summary = normalizeText(
-    candidate?.views?.reviewSummary
-    || candidate?.value?.detailText
-    || ''
-  )
-  const normalized = normalizeReviewDisplayClause(summary, removableLayers, { allowRemovableLayer: true })
-  return normalized && !isLowInformationUnknownNote(normalized) ? normalized : ''
-}
-
 function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) {
   const removableLayers = asArray(character?.removable_layers)
   const projection = character?.characterSheetVariantProjection && typeof character.characterSheetVariantProjection === 'object'
     ? character.characterSheetVariantProjection
     : {}
   const clauses = []
+  const creativeDraftSummary = getCreativeDraftReviewDisplayText(character, 'styling', { removableLayers })
   const primaryHeadline = normalizeReviewDisplayClause(projection?.primaryHeadline || '', removableLayers)
   const defaultOutfit = normalizeReviewDisplayClause(character?.default_outfit_state_en || '', removableLayers)
   const groundedHeadline = normalizeReviewDisplayClause(character?.sheet_grounded_styling_en || '', removableLayers)
@@ -749,9 +800,14 @@ function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) 
   )
   const rawCandidate = normalizeReviewDisplayClause(materialized?.diagnostics?.candidateDisplay?.styling || '', removableLayers)
 
-  appendUniqueReviewClause(clauses, primaryHeadline, { splitFragments: false })
-  appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
-  appendUniqueReviewClause(clauses, groundedHeadline)
+  appendUniqueReviewClause(clauses, creativeDraftSummary, { splitFragments: false })
+  if (!creativeDraftSummary) {
+    appendUniqueReviewClause(clauses, primaryHeadline, { splitFragments: false })
+    appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
+    appendUniqueReviewClause(clauses, groundedHeadline)
+  } else {
+    appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
+  }
   if (clauses.length === 0) {
     appendUniqueReviewClause(clauses, rawReview, { splitFragments: false })
     appendUniqueReviewClause(clauses, rawCandidate, { splitFragments: false })
