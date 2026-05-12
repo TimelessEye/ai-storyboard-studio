@@ -8,6 +8,7 @@
 
 ## Step3 v2 Phase 1 Closeout Follow-up
 - Step3 review UI: design a single representative character-card description so approved authority, reviewDisplay/candidateDisplay, and Creative Drafts do not appear as confusing duplicate descriptions; sparse characters should not look empty when review-only drafts exist.
+- Step3 review display priority: keep character-card read/edit display ordered as approved authority display, source-backed detected/recovery review display, structured diagnostics display, Creative Draft review-only display, then role/story context only; role labels may support context but must not become biometric or base-styling authority without script-backed visual evidence.
 - Step3 pass_2 grounded biometric contract: define when `pass_2_character_synthesis` biometric output can become accepted slot-derived authority (`sourcePass`, `sourceKind`, `acceptedSlotDerived`, `sourceBackedAxes`) instead of remaining review-only.
 - Step3 official prose composition quality: clean remaining conservative styling seam/duplication artifacts such as repeated A-line/silhouette clauses without weakening the provenance gate or reintroducing fallback/scaffold approval.
 - Step3 Creative Draft quality: reduce generic gender/age/beauty scaffolds in review-only biometric drafts and improve sparse-character styling drafts so they remain useful without pretending to be official authority.

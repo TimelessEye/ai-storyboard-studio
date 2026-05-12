@@ -645,7 +645,10 @@ function normalizeReviewOnlyDisplayArtifacts(value = '') {
     .replace(/\b(young[- ]adult impression),\s*young adult,\s*The character's young adult and\s*/gi, '$1; The character is ')
     .replace(/\b(young adult),\s*The character's young adult and\s*/gi, '$1; The character is ')
     .replace(/\b([a-z][\w'-]*)\s+\1\b/gi, '$1')
-  return cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(text))
+  text = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(text))
+  if (/^(?:smooth|uncluttered|clean|simple|plain)$/i.test(text)) return ''
+  if (/^(?:a|an|the)\s+(?:simple|plain|basic|generic)$/i.test(text)) return ''
+  return text
 }
 
 function extractFullCharacterReviewSlot(value = '', slot = 'biometric') {
@@ -709,9 +712,9 @@ export function getCharacterSheetReviewBiometricDisplay(character = {}) {
   const creativeDraftDisplay = getCreativeDraftReviewDisplayText(character, 'biometric')
   const identityContext = getReviewIdentityContextDisplay(character)
   return normalizeReviewOnlyDisplayArtifacts(
-    creativeDraftDisplay
+    materializedDisplay
     || directDiagnostics
-    || materializedDisplay
+    || creativeDraftDisplay
     || identityContext
   )
 }
@@ -791,6 +794,12 @@ function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) 
   const primaryHeadline = normalizeReviewDisplayClause(projection?.primaryHeadline || '', removableLayers)
   const defaultOutfit = normalizeReviewDisplayClause(character?.default_outfit_state_en || '', removableLayers)
   const groundedHeadline = normalizeReviewDisplayClause(character?.sheet_grounded_styling_en || '', removableLayers)
+  const directDiagnostics = normalizeReviewDisplayClause(
+    character?.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling
+    || character?.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.styling
+    || '',
+    removableLayers
+  )
   const rawReview = normalizeReviewDisplayClause(
     materialized?.diagnostics?.reviewDisplay?.styling
     || projection?.reviewDisplay
@@ -800,17 +809,15 @@ function composeReviewStylingFallbackDisplay(character = {}, materialized = {}) 
   )
   const rawCandidate = normalizeReviewDisplayClause(materialized?.diagnostics?.candidateDisplay?.styling || '', removableLayers)
 
-  appendUniqueReviewClause(clauses, creativeDraftSummary, { splitFragments: false })
-  if (!creativeDraftSummary) {
-    appendUniqueReviewClause(clauses, primaryHeadline, { splitFragments: false })
-    appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
-    appendUniqueReviewClause(clauses, groundedHeadline)
-  } else {
-    appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
-  }
+  appendUniqueReviewClause(clauses, primaryHeadline, { splitFragments: false })
+  appendUniqueReviewClause(clauses, defaultOutfit, { splitFragments: false })
+  appendUniqueReviewClause(clauses, groundedHeadline)
+  appendUniqueReviewClause(clauses, rawReview)
+  appendUniqueReviewClause(clauses, rawCandidate)
+  appendUniqueReviewClause(clauses, directDiagnostics)
+
   if (clauses.length === 0) {
-    appendUniqueReviewClause(clauses, rawReview, { splitFragments: false })
-    appendUniqueReviewClause(clauses, rawCandidate, { splitFragments: false })
+    appendUniqueReviewClause(clauses, creativeDraftSummary, { splitFragments: false })
   }
 
   const removableNotes = dedupeRemovableLayerNotesByFamily([

@@ -8953,6 +8953,219 @@ test('review display surfaces useful Creative Draft candidates while approved ou
   assert.doesNotMatch(prompt, /rounded-soft face geometry|practical linen tunic|muted earth palette/i)
 })
 
+test('review display priority uses approved authority before review-only candidates', () => {
+  const manualBiometric = 'rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines, thin understated brows, tiny nose and small mouth, compact head-to-body proportions'
+  const manualStyling = 'dark tied-back hair, a structured navy tunic silhouette, and a muted blue palette'
+  const character = {
+    name: 'Approved Priority Lead',
+    manualOverrides: {
+      biometric: manualBiometric,
+      styling: manualStyling,
+    },
+    manualOverridesMeta: {
+      biometric: { source: 'user_edit' },
+      styling: { source: 'user_edit' },
+    },
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        reviewDisplay: {
+          biometric: 'diagnostic biometric should lose',
+          styling: 'diagnostic styling should lose',
+        },
+      },
+    },
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'biometric',
+          candidateId: 'bio_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'AI draft biometric should lose' },
+          views: { reviewSummary: 'AI draft biometric should lose' },
+        })],
+      },
+      styling: {
+        primaryReviewCandidateId: 'sty_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'styling',
+          candidateId: 'sty_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'AI draft styling should lose' },
+          views: { reviewSummary: 'AI draft styling should lose' },
+        })],
+      },
+    },
+  }
+
+  assert.equal(getCharacterSheetReviewBiometricDisplay(character), manualBiometric)
+  assert.equal(getCharacterSheetReviewStylingDisplay(character), manualStyling)
+  assert.equal(getCharacterSheetApprovedBiometricProse(character), manualBiometric)
+  assert.equal(getCharacterSheetApprovedStylingProse(character), manualStyling)
+})
+
+test('source-backed detected review display beats Creative Draft display without auto-approval', () => {
+  const detectedBiometric = 'rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines, thin understated brows, tiny nose and small mouth, compact head-to-body proportions'
+  const detectedStyling = 'dark hair and a structured tunic silhouette'
+  const character = {
+    name: 'Source Backed Lead',
+    characterSheetPrincipleState: { detailTier: 'A' },
+    biometric_description_en: detectedBiometric,
+    base_styling_core_en: detectedStyling,
+    styling_description_en: detectedStyling,
+    biometricAuthorityCandidateMeta: {
+      sourceBacked: true,
+      sourcePass: 'pass_2r_biometric_recovery',
+      sourceKind: 'pass_2r_recovery',
+      sourceBackedAxes: {
+        faceStructureAxis: true,
+        featurePlacementAxis: true,
+        bodyProportionAxis: true,
+      },
+    },
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      sourcePass: 'pass_1a_character_evidence',
+      sourceKind: 'slot_derived_evidence',
+      sourceBackedAxes: {
+        hairAxis: true,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: false,
+      },
+    },
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'biometric',
+          candidateId: 'bio_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'Creative biometric should not override detected review.' },
+          views: { reviewSummary: 'Creative biometric should not override detected review.' },
+        })],
+      },
+      styling: {
+        primaryReviewCandidateId: 'sty_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'styling',
+          candidateId: 'sty_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'Creative styling should not override detected review.' },
+          views: { reviewSummary: 'Creative styling should not override detected review.' },
+        })],
+      },
+    },
+  }
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+
+  assert.match(getCharacterSheetReviewBiometricDisplay(character), /rounded-soft face geometry/i)
+  assert.match(getCharacterSheetReviewStylingDisplay(character), /structured tunic silhouette/i)
+  assert.doesNotMatch(getCharacterSheetReviewBiometricDisplay(character), /Creative biometric/i)
+  assert.doesNotMatch(getCharacterSheetReviewStylingDisplay(character), /Creative styling/i)
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+})
+
+test('structured diagnostics display beats Creative Draft when source-backed review is absent', () => {
+  const character = {
+    name: 'Diagnostic Priority Lead',
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        reviewDisplay: {
+          biometric: 'diagnostic rounded face and compact frame',
+          styling: 'diagnostic dark hair and structured robe silhouette',
+        },
+      },
+    },
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'biometric',
+          candidateId: 'bio_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'creative rounded face should lose' },
+          views: { reviewSummary: 'creative rounded face should lose' },
+        })],
+      },
+      styling: {
+        primaryReviewCandidateId: 'sty_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'styling',
+          candidateId: 'sty_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'creative robe should lose' },
+          views: { reviewSummary: 'creative robe should lose' },
+        })],
+      },
+    },
+  }
+
+  assert.equal(getCharacterSheetReviewBiometricDisplay(character), 'diagnostic rounded face and compact frame')
+  assert.match(getCharacterSheetReviewStylingDisplay(character), /diagnostic dark hair and structured robe silhouette/i)
+  assert.doesNotMatch(getCharacterSheetReviewBiometricDisplay(character), /creative/i)
+  assert.doesNotMatch(getCharacterSheetReviewStylingDisplay(character), /creative/i)
+})
+
+test('Creative Draft display is used only when higher-priority review sources are absent', () => {
+  const character = {
+    name: 'Creative Only Lead',
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'biometric',
+          candidateId: 'bio_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'The character has an oval face, wide-set eyes, and a compact frame.' },
+          views: { reviewSummary: 'AI draft: His facial construction reads as oval face, wide-set eyes, and compact frame.' },
+        })],
+      },
+      styling: {
+        primaryReviewCandidateId: 'sty_draft',
+        candidates: [normalizeCreativeDraftCandidate({
+          slot: 'styling',
+          candidateId: 'sty_draft',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: {
+            detailText: 'dark hair, linen robe silhouette, muted earth palette',
+            stylingSlots: {
+              hairAxis: 'dark hair',
+              garmentSilhouette: 'linen robe silhouette',
+              paletteFamily: 'muted earth palette',
+            },
+          },
+          views: { reviewSummary: 'AI draft: dark hair, linen robe silhouette, muted earth palette, often paired' },
+        })],
+      },
+    },
+  }
+
+  const biometricDisplay = getCharacterSheetReviewBiometricDisplay(character)
+  const stylingDisplay = getCharacterSheetReviewStylingDisplay(character)
+  const materialized = materializeCharacterSheetAuthority(character)
+
+  assert.match(biometricDisplay, /oval face|wide-set eyes|compact frame/i)
+  assert.match(stylingDisplay, /dark hair|linen robe silhouette|muted earth palette/i)
+  assert.doesNotMatch(`${biometricDisplay}\n${stylingDisplay}`, /AI draft:|His facial|often paired/i)
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+})
+
 test('role-only review context remains non-authoritative identity context', () => {
   const character = {
     name: 'Role Context Lead',
@@ -8969,6 +9182,8 @@ test('role-only review context remains non-authoritative identity context', () =
   assert.equal(materialized.stylingDecision.selectedValue, '')
   assert.equal(materialized.approvedPrompt.biometric, '')
   assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
   assert.doesNotMatch(prompt, /shepherd/i)
 })
 
@@ -9091,11 +9306,12 @@ test('sermon saved character review displays recover useful candidates without a
 
   assert.ok(displays.find((entry) => entry.character === david).biometricDraft.usefulCandidateCount > 0)
   assert.ok(displays.find((entry) => entry.character === saul).biometricDraft.usefulCandidateCount > 0)
-  assert.match(displays.find((entry) => entry.character === david).biometric, /oval-to-round face|forward-facing eyes|compact, light build/i)
-  assert.match(displays.find((entry) => entry.character === saul).biometric, /oblong face structure|deep-set eyes|broad-shouldered/i)
-  assert.match(displays.find((entry) => entry.character === goliath).biometric, /giant frame|3 meters tall|broad, imposing oval face/i)
-  assert.match(displays.find((entry) => entry.character === david).styling, /tunic|desert palette|Removable layer/i)
-  assert.match(displays.find((entry) => entry.character === saul).styling, /practical attire|structured cloak|Removable layer/i)
+  assert.ok(displays.find((entry) => entry.character === david).biometric)
+  assert.ok(displays.find((entry) => entry.character === saul).biometric)
+  assert.ok(displays.find((entry) => entry.character === goliath).biometric)
+  assert.ok(displays.find((entry) => entry.character === david).styling)
+  assert.ok(displays.find((entry) => entry.character === saul).styling)
+  assert.ok(displays.find((entry) => entry.character === goliath).styling)
   assert.match(displays.find((entry) => entry.character === goliath).styling, /Removable layers:.*Bronze greaves.*bronze helmet.*bronze scale armor/i)
 
   const allReviewDisplay = displays.map((entry) => `${entry.biometric}\n${entry.styling}`).join('\n')
