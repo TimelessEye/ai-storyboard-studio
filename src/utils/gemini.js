@@ -11,7 +11,24 @@ export const STYLE_PROMPTS_FULL = {
   webtoon:    'Style: Premium Korean webtoon illustration. Bold, clean black linework with consistent line weight (thick outlines for characters, thin for details). High-contrast cel shading with sharp shadow edges, no gradient blending. Vibrant saturated color palette with strong highlights. Character proportions: semi-realistic with slightly enlarged eyes and refined facial features. Digital painting finish with smooth, clean surfaces. No visible brushstrokes or paper texture. Backgrounds rendered with atmospheric perspective and clean architectural lines.',
   anime:      'Style: Studio Ghibli-inspired theatrical 2D animation. Soft, rounded linework with gentle line weight variation. Watercolor-influenced color palette with warm, muted tones and pastel highlights. Soft gradient shading with smooth transitions between light and shadow. Character proportions: naturalistic with gentle, expressive features and rounded forms. Backgrounds painted in lush, detailed watercolor style with visible soft brushwork. Atmospheric lighting with god rays, dappled sunlight, or warm interior glow. Overall feeling of hand-painted warmth and nostalgic beauty.',
   claymation: 'Style: Claymation stop-motion animation. Characters and objects must look like real plasticine clay with visible thumbprints, fingerprint impressions, and material imperfections on surfaces. Clothing should look like felt, fabric, or knitted material. Eyes are bead-like or button-like. Lighting mimics a miniature physical studio set with soft, cinematic three-point lighting. Background is a miniature diorama with physical materials (cardboard, wood, fabric). Slight depth-of-field blur to enhance miniature scale. Color palette is warm and tactile with slightly desaturated tones.',
-  custom:     'Style: Mimic the art style of the provided reference image exactly. Analyze and replicate: (1) line quality — thickness, consistency, and edge treatment, (2) color palette — exact hue ranges, saturation levels, and dominant colors, (3) shading method — cel shading, gradient, hatching, or flat color, (4) texture — smooth digital, brushstroke, grain, or paper texture, (5) character proportions and facial style, (6) background rendering approach. Maintain perfect visual consistency with the reference across all generated images.',
+  custom:     'Style: Treat the provided custom image as style_reference only. Preserve the art style, linework, shape language, rendering method, stylization rules, texture treatment, palette relationships, lighting finish, and background rendering approach. Do NOT use any person in the custom reference as identity_reference unless that identity is explicitly assigned to the current character. Do NOT copy the reference person face, body, hairstyle, clothing, age, or proportions into unrelated/supporting characters. Preserve each character-specific identity and approved appearance over the custom reference person.',
+}
+
+const CUSTOM_REFERENCE_STYLE_ROLE_RULES = [
+  'Reference role: style_reference only unless an explicit character-specific identity_reference binding is provided.',
+  'Transfer style conventions: linework, rendering method, shape language, stylization rules, palette relationships, texture, lighting finish, and background treatment.',
+  'Do NOT copy the reference person face, body, hairstyle, clothing, age, or exact proportions into this character.',
+  'Do NOT make unrelated/supporting characters inherit the custom reference person identity.',
+  'Main or close-family identity inheritance is not automatic in this phase; keep it review-only unless explicitly bound by user authority.',
+]
+
+function buildCustomReferenceStyleRoleBlock(characterShapeLanguage = '', options = {}) {
+  const includeShapeLanguage = Boolean(characterShapeLanguage)
+  const scope = options.scope || 'character_design'
+  const shapeLine = includeShapeLanguage
+    ? `- Style-level shape-language notes: ${characterShapeLanguage}`
+    : ''
+  return `\nCustom reference role guard (${scope}):\n${CUSTOM_REFERENCE_STYLE_ROLE_RULES.map((rule) => `- ${rule}`).join('\n')}${shapeLine ? `\n${shapeLine}` : ''}\n`
 }
 
 // ─── 텍스트 생성 스키마 ──────────────────────────────────────────────────────
@@ -1008,7 +1025,7 @@ export function buildStep3EvidencePrompt(blocks = [], customStyleDescription = '
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const numberedBlocks = (blocks || []).map((entry, index) => `[${index}] ${entry}`).join('\n')
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this only as shape-language guidance for face, hair massing, silhouette, and outfit cut.\n- Do not copy a specific person or exact costume.\n- Shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'pass_1_evidence' })
     : ''
 
   return `You are running PASS 1 for a character-sheet authority pipeline. Extract script-anchored evidence only. Do not finalize the character sheet yet.
@@ -1100,7 +1117,7 @@ export function buildStep3CharacterEvidencePrompt(blocks = [], customStyleDescri
   const numberedBlocks = formatNumberedStep3Blocks(blocks)
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this only as shape-language guidance for face, hair massing, silhouette, and outfit cut.\n- Do not copy a specific person or exact costume.\n- Shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'pass_1a_evidence' })
     : ''
 
   return `You are running PASS 1A for a scalable Step3 character-sheet pipeline. Extract compact character evidence only.
@@ -1165,7 +1182,7 @@ export function buildStep3CharacterIndexPrompt(candidates = [], customStyleDescr
     .join('\n')
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference design language hint:\n- Use this only to keep character name/alias indexing consistent with the project style language.\n- Do not infer detailed biometrics or wardrobe states here.\n`
+    ? buildCustomReferenceStyleRoleBlock('', { scope: 'pass_0_indexing' })
     : ''
 
   return `You are running PASS 0 for a scalable Step3 character-sheet pipeline. Build a compact character index only.
@@ -1189,7 +1206,7 @@ export function buildStep3CharacterScopedEvidencePrompt(characterName, blocks = 
   const numberedBlocks = formatNumberedStep3Blocks(blocks)
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this only as shape-language guidance for face, hair massing, silhouette, and outfit cut.\n- Do not copy a specific person or exact costume.\n- Shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'character_scoped_evidence' })
     : ''
   const compactnessBlock = tier === 'tier1'
     ? `- This is a Tier 1 principal recurring cast evidence pass. Fill identity and wardrobe fields when supported.\n- Keep output compact but preserve explicit clothing and stable anchors.\n`
@@ -1241,7 +1258,7 @@ export function buildStep3CharacterScopedEvidenceMinimalRetryPrompt(characterNam
   const numberedBlocks = formatNumberedStep3Blocks(cappedBlocks)
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nStyle hint: ${characterShapeLanguage.slice(0, 180)}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage.slice(0, 180), { scope: 'minimal_retry_evidence' })
     : ''
 
   return `You are retrying PASS 1A after a MAX_TOKENS truncation for "${characterName}".
@@ -1308,7 +1325,7 @@ export function buildStep3WorldLocationEvidencePrompt(candidates = {}, customSty
     .join('\n')
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference design language hint:\n- Use this only to keep wording visually consistent with the project style.\n- Do not invent new location details or character design data here.\n`
+    ? buildCustomReferenceStyleRoleBlock('', { scope: 'world_location_evidence' })
     : ''
 
   return `You are running PASS 1B-WORLD-LOCATIONS for a scalable Step3 pipeline. Extract compact location anchors only.
@@ -1384,7 +1401,7 @@ export function buildStep3WorldEvidencePrompt(candidates = {}, customStyleDescri
     .join('\n')
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference design language hint:\n- Use this only to keep prop diagnostic wording visually consistent with the project style.\n- Do not infer new character design data here.\n`
+    ? buildCustomReferenceStyleRoleBlock('', { scope: 'world_prop_evidence' })
     : ''
 
   return `You are running PASS 1B-WORLD-DIAGNOSTICS for a scalable Step3 pipeline. Extract compact handled props and typed diagnostics only.
@@ -1477,7 +1494,7 @@ ${packetLines || '(none)'}`
 export function buildCharacterSheetSynthesisPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this as inspiration for face design, proportions, hair massing, silhouette language, and clothing shape treatment only.\n- Do NOT copy a specific person or exact costume from the reference.\n- Character shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'pass_2_synthesis' })
     : ''
   const filledBgs = (backgrounds || []).filter(b => b.description && b.description.trim())
   const eraBlock = filledBgs.length > 0
@@ -1570,7 +1587,7 @@ ${scriptContext}
 export function buildBiometricRecoveryPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '', targetSlots = []) {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this only to shape the stable face design, feature construction, and body proportions.\n- Character shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'biometric_recovery' })
     : ''
   const filledBgs = (backgrounds || []).filter((b) => b.description && b.description.trim())
   const eraBlock = filledBgs.length > 0
@@ -1624,7 +1641,7 @@ ${scriptContext}
 export function buildRecurringMainProposalPrompt(name, scriptContext, evidenceSummary = '', customStyleDescription = '', backgrounds = [], priorAuthoritySummary = '', peerIdentitySummary = '') {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this only to shape style-default design options for face language, silhouette, palette, and expression baseline.\n- Do not copy a specific person or exact costume.\n- Character shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'recurring_main_proposal' })
     : ''
   const filledBgs = (backgrounds || []).filter((b) => b.description && b.description.trim())
   const eraBlock = filledBgs.length > 0
@@ -1766,6 +1783,9 @@ Rules:
 - Phase 1 generates styling candidates only. Never generate fullCharacter candidates.
 - Treat knownSlots and lockedKnownFacts as preserve-only locked facts.
 - Treat hints (draftHints/priorDraftHints/contextHints/candidateHints) as non-authoritative design context that may be used, revised, or ignored.
+- If a custom reference image exists, treat it as style_reference only: linework, shape language, rendering method, stylization rules, palette relationships, texture, lighting finish, and background treatment.
+- Do not use a custom reference person as identity_reference for this character unless explicit character-specific binding exists.
+- Do not copy the custom reference person face, body, hairstyle, clothing, age, or exact proportions into unrelated/supporting characters.
 - Each candidate should include hairAxis, garmentSilhouetteAxis, and paletteFamily or invariantDesignNotes when possible.
 - Avoid placeholders such as "Styling unobserved.", "unknown", "unspecified", "generic outfit".
 - Do not infer age or maturity from sister/older sister/relation/role/name.
@@ -1800,7 +1820,7 @@ export function buildContrastiveBiometricRecoveryPrompt(
 ) {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `\nReference character design language hint:\n- Use this only to shape the stable face design, feature construction, and body proportions.\n- Character shape language: ${characterShapeLanguage}\n`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'contrastive_biometric_recovery' })
     : ''
   const filledBgs = (backgrounds || []).filter((b) => b.description && b.description.trim())
   const eraBlock = filledBgs.length > 0
@@ -1860,12 +1880,7 @@ ${scriptContext}
 export function buildDescriptionPrompt(name, scriptContext, customStyleDescription = '', backgrounds = []) {
   const characterShapeLanguage = extractCharacterShapeLanguage(customStyleDescription)
   const shapeHintBlock = characterShapeLanguage
-    ? `
-Reference character design language hint:
-- Use this as inspiration for face design, proportions, hair massing, silhouette language, and clothing shape treatment only.
-- Do NOT copy a specific person or exact costume from the reference.
-- Character shape language: ${characterShapeLanguage}
-`
+    ? buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'legacy_description_prompt' })
     : ''
   const filledBgs = (backgrounds || []).filter(b => b.description && b.description.trim())
   const eraBlock = filledBgs.length > 0
@@ -1955,7 +1970,7 @@ export function buildScriptAnalysisPrompt(script, customStyleDescription = '') {
 - generated_variants must be activation-ready only. Promote a removable layer into a variant only when there is explicit state change plus carry risk, strong recurrence, or clear narrative importance. Carry-only wording or one-off scene wording is not enough.
 `
   const shapeHintBlock = characterShapeLanguage
-    ? `${taxonomyRuleBlock}\n\n[참조 스타일의 캐릭터 조형 힌트]\n- 아래 캐릭터 스타일 힌트는 얼굴형, 눈매, 머리 덩어리 처리, 비율감, 실루엣, 의상 형태감에만 참고해라.\n- 특정 인물이나 특정 의상을 그대로 복제하지는 마라.\n- 캐릭터 스타일 힌트: ${characterShapeLanguage}`
+    ? `${taxonomyRuleBlock}${buildCustomReferenceStyleRoleBlock(characterShapeLanguage, { scope: 'script_analysis' })}`
     : taxonomyRuleBlock
 
   return `다음 대본을 분석하여 등장인물, 장소, 주요 소품을 추출해줘.
@@ -2096,15 +2111,8 @@ const EMOTION_EN = {
 export function buildSheetPrompt(character, emotions, styleId, customStyleDescription = '', customPalette = [], variationToken = '', backgrounds = [], variantDescription = '') {
   const count = emotions.length
 
-  // 스타일 섹션: STYLE_PROMPTS_FULL 사용
-  // custom 스타일의 경우 캐릭터 시트 전용으로 두 구절을 교체:
-  //   "(5) character proportions and facial style" → 아트 스타일 관습(눈 크기 비율, 선 부드러움) 으로 한정
-  //   "Maintain perfect visual consistency" → "Maintain consistent rendering technique" 으로 완화
-  // 이 두 구절이 아래 헤어 금지 지시를 덮어쓰는 핵심 원인이었음
   const baseStyle = styleId === 'custom'
     ? STYLE_PROMPTS_FULL.custom
-        .replace('(5) character proportions and facial style', '(5) facial rendering conventions of the art style (the style\'s eye size norms, feature softness or sharpness, proportion ratios as defined by the artistic style — NOT specific features of any person in the reference image)')
-        .replace('Maintain perfect visual consistency with the reference across all generated images.', 'Maintain consistent rendering technique with the reference.')
     : (STYLE_PROMPTS_FULL[styleId] ?? STYLE_PROMPTS_FULL.custom)
 
   const styleSection = styleId === 'custom'

@@ -28,6 +28,30 @@ const FRONT_VISIBLE_FACES = new Set(['toward_camera', 'on_surface_face_up'])
 const READABILITY_SENSITIVE_PROP_RE = /\b(photo|photograph|portrait|picture|image|letter|letters|document|documents|note|notes|book|books|paper|papers|page|pages|sign|signs|screen|screens|newspaper|newspapers|magazine|magazines|poster|posters)\b/i
 const SYSTEM_PROMPT_PARAGRAPH_RE = /^(CHARACTER CONSISTENCY REQUIREMENTS:|CHARACTER INTERACTION:|INTERACTION:|\[REFERENCE IMAGE POLICY\]|\[PROP ANCHOR|\[PROP VISUAL CONTENT|\[PROP FACE VISIBILITY|\[WORLDVIEW CONTEXT\]|\[CHARACTER EXCEPTION\]|\[CRITICAL RULE - NO TEXT\]|\[NEGATIVE \/ AVOID\]|REFERENCE IMAGE USAGE RULES:|RENDER AND MOOD PRIORITY:|PALETTE ANCHORS:|ACTION FIDELITY RULES:|WEATHER CONTINUITY:|SCENE CAST PLAN:|WARDROBE CONTINUITY:|SHOT REFINEMENT:|SHOT ROLE:|CHARACTER STAGING RULES:|DESELECTED CHARACTER POLICY:|DESELECTED MENTIONED CHARACTER RULES:|SPATIAL CONTINUITY AND ROOM DENSITY RULES:|SPATIAL CONTINUITY:|\[SOFT CONTEXT\]|SETTING:|Camera:|Create a |ULTRA HIGH DEFINITION:|Ultra high quality render\.|Scene Description:|\[CAMERA\]|\[PHYSICAL STAGING\]|\[RELATION STAGING\]|\[CONTAINMENT GRAPH\]|Scene context:|__BLOCK_INSERT__)/i
 
+export function buildCustomStyleReferenceUsageRule() {
+  return [
+    'REFERENCE IMAGE USAGE RULES:',
+    '- Treat the custom reference image as style_reference: linework, shape language, rendering method, stylization rules, palette relationships, texture, lighting finish, architectural mood, and compositional sensibility.',
+    '- Treat attached character sheet images as character_sheet_reference for the specific named character only.',
+    '- Do NOT use the custom style reference as identity_reference unless an explicit character-specific binding says so.',
+    '- Do NOT copy the custom reference person face, body, hairstyle, clothing, age, or exact proportions into unrelated/supporting characters.',
+    '- Preserve each approved character identity and resolved appearance state over all custom style-reference people.',
+    '- Main or close-family identity inheritance is not automatic in this phase; if not explicitly bound, keep family resemblance as review-only context, not render identity authority.',
+  ].join('\n')
+}
+
+export function buildCharacterSheetReferencePolicyBlock() {
+  return `[REFERENCE IMAGE POLICY]
+- Attached character sheet images are character_sheet_reference inputs for the specific named character only.
+- Character sheet images govern biometric identity only: facial structure, skin tone, age impression, and core identity anchor.
+- Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and any other mutable appearance MUST come from each character's resolved appearance state, not from the attached sheet image.
+- If a sheet image conflicts with the resolved appearance state for any mutable styling detail, ignore the sheet and follow the resolved appearance state.
+- Custom style reference images govern style_reference only: linework, rendering method, shape language, stylization, palette relationships, texture, lighting finish, and background treatment.
+- Do NOT transfer a person identity from a custom style reference to any character unless explicit character-specific identity_reference binding exists.
+- Do NOT transfer any background color, white areas, borders, lighting setup, or compositional layout from the reference images into this scene.
+- The scene background, environment, and lighting must be determined ONLY by the SETTING and Scene Description in this prompt.`
+}
+
 function normalizeAliases(value) {
   if (!Array.isArray(value)) return []
   return Array.from(new Set(
@@ -703,7 +727,7 @@ function extractRenderAndMood(customStyleDescription = '') {
 
 function buildInternalPromptSections(scene, projectData, context = {}) {
   const styleOnlyReferenceRule = projectData.style === 'custom'
-    ? 'REFERENCE IMAGE USAGE RULES:\n- Use the provided reference image for style, palette, texture, rendering approach, overall visual language, architectural mood, and compositional sensibility.\n- Do NOT directly clone a specific identifiable person from the reference image unless the current scene itself clearly calls for that same subject.\n- You may echo environmental design language, color relationships, and framing feel, but the reference should guide style rather than override the current scene content.'
+    ? buildCustomStyleReferenceUsageRule()
     : null
   const renderAndMood = extractRenderAndMood(projectData.customStyleDescription || '')
   const renderMoodGuidance = projectData.style === 'custom' && renderAndMood
@@ -778,11 +802,30 @@ function collectReferenceImages(scene, projectData) {
     .filter(Boolean)
 
   if (customStyleRefs.length > 0 && resolvedCharImages.length > 0) {
-    return { images: [...customStyleRefs, ...resolvedCharImages], type: 'custom style + neutral identity sheets' }
+    return {
+      images: [...customStyleRefs, ...resolvedCharImages],
+      type: 'custom style + neutral identity sheets',
+      referenceBindings: [
+        ...customStyleRefs.map((_, index) => ({ index, role: 'style_reference' })),
+        ...resolvedCharImages.map((_, index) => ({ index: customStyleRefs.length + index, role: 'character_sheet_reference' })),
+      ],
+    }
   }
-  if (customStyleRefs.length > 0) return { images: customStyleRefs, type: 'custom style only' }
-  if (resolvedCharImages.length > 0) return { images: resolvedCharImages, type: 'neutral identity sheets' }
-  return { images: [], type: 'none' }
+  if (customStyleRefs.length > 0) {
+    return {
+      images: customStyleRefs,
+      type: 'custom style only',
+      referenceBindings: customStyleRefs.map((_, index) => ({ index, role: 'style_reference' })),
+    }
+  }
+  if (resolvedCharImages.length > 0) {
+    return {
+      images: resolvedCharImages,
+      type: 'neutral identity sheets',
+      referenceBindings: resolvedCharImages.map((_, index) => ({ index, role: 'character_sheet_reference' })),
+    }
+  }
+  return { images: [], type: 'none', referenceBindings: [] }
 }
 
 export function buildSceneRenderPackage(scene, projectData, context = {}, mode = 'full') {
@@ -842,7 +885,7 @@ export function buildSceneRenderPackage(scene, projectData, context = {}, mode =
       : null,
     promptScene.weatherCondition ? `WEATHER: ${promptScene.weatherCondition}` : null,
     characterBlock,
-    characterBlock ? `[REFERENCE IMAGE POLICY]\n- Attached character sheet images govern biometric identity only: facial structure, skin tone, age impression, and core identity anchor.\n- Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and any other mutable appearance MUST come from each character's resolved appearance state, not from the attached sheet image.\n- If a sheet image conflicts with the resolved appearance state for any mutable styling detail, ignore the sheet and follow the resolved appearance state.\n- Do NOT transfer any background color, white areas, borders, lighting setup, or compositional layout from the reference images into this scene.\n- The scene background, environment, and lighting must be determined ONLY by the SETTING and Scene Description in this prompt.\n- Treat every reference image as a biometric identity card, not as a scene layout, costume, hairstyle, or color palette authority.` : null,
+    characterBlock ? buildCharacterSheetReferencePolicyBlock() : null,
     relationStagingBlock,
     containmentGraphBlock,
     propAnchorBlock,

@@ -6,7 +6,7 @@ import {
   buildProjectValidationReport,
   buildSceneDiagnosticPackage,
 } from '../utils/renderValidation'
-import { buildPaletteAnchors, composeApiPrompt, buildFinalImagePrompt, resolveCharacterForPrompt, BLOCK_INSERT_SENTINEL, applyCameraOverride, buildPropVisualContentBlock, buildPropFaceVisibilityBlock, validateProjectData, buildSceneRenderPackage } from '../utils/step5PromptComposer'
+import { buildPaletteAnchors, composeApiPrompt, buildFinalImagePrompt, resolveCharacterForPrompt, BLOCK_INSERT_SENTINEL, applyCameraOverride, buildPropVisualContentBlock, buildPropFaceVisibilityBlock, validateProjectData, buildSceneRenderPackage, buildCustomStyleReferenceUsageRule, buildCharacterSheetReferencePolicyBlock } from '../utils/step5PromptComposer'
 import { getCharacterReferenceCandidates, getPromptRelevantPropEntries, pickNeutralCharacterReference } from '../utils/renderState'
 import CharacterManageModal from './CharacterManageModal'
 import { DERIVED_SCENE_FIELDS, isAuthoritativeScene, markSceneDirtyFields } from '../utils/sceneWorkflow.js'
@@ -551,7 +551,7 @@ function buildInternalPromptSections(scene, projectData, context = {}) {
     .map((name) => characters.find((char) => charNamesMatch(char.name, name)))
     .filter(Boolean)
   const styleOnlyReferenceRule = projectData.style === 'custom'
-    ? 'REFERENCE IMAGE USAGE RULES:\n- Use the provided reference image for style, palette, texture, rendering approach, overall visual language, architectural mood, and compositional sensibility.\n- Do NOT directly clone a specific identifiable person from the reference image unless the current scene itself clearly calls for that same subject.\n- You may echo environmental design language, color relationships, and framing feel, but the reference should guide style rather than override the current scene content.'
+    ? buildCustomStyleReferenceUsageRule()
     : null
   const renderAndMood = extractRenderAndMood(projectData.customStyleDescription || '')
   const renderMoodGuidance = projectData.style === 'custom' && renderAndMood
@@ -656,7 +656,7 @@ function buildSceneImagePrompt(scene, projectData, mode = 'full', context = {}) 
       : null,
     scene.weatherCondition ? `WEATHER: ${scene.weatherCondition}` : null,
     charBlock,
-    charBlock ? `[REFERENCE IMAGE POLICY]\n- Attached character sheet images govern biometric identity only: facial structure, skin tone, age impression, and core identity anchor.\n- Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and any other mutable appearance MUST come from each character's resolved appearance state, not from the attached sheet image.\n- If a sheet image conflicts with the resolved appearance state for any mutable styling detail, ignore the sheet and follow the resolved appearance state.\n- Do NOT transfer any background color, white areas, borders, lighting setup, or compositional layout from the reference images into this scene.\n- The scene background, environment, and lighting must be determined ONLY by the SETTING and Scene Description in this prompt.\n- Treat every reference image as a biometric identity card, not as a scene layout, costume, hairstyle, or color palette authority.` : null,
+    charBlock ? buildCharacterSheetReferencePolicyBlock() : null,
     propBlock,
     buildPropVisualContentBlock(scene, projectData),
     buildPropFaceVisibilityBlock(scene, projectData),
@@ -706,18 +706,33 @@ function collectRefImages(scene, projectData) {
     .filter(Boolean)
 
   if (customStyleRefs.length > 0 && resolvedCharImages.length > 0) {
-    return { images: [...customStyleRefs, ...resolvedCharImages], type: 'custom style + neutral identity sheets' }
+    return {
+      images: [...customStyleRefs, ...resolvedCharImages],
+      type: 'custom style + neutral identity sheets',
+      referenceBindings: [
+        ...customStyleRefs.map((_, index) => ({ index, role: 'style_reference' })),
+        ...resolvedCharImages.map((_, index) => ({ index: customStyleRefs.length + index, role: 'character_sheet_reference' })),
+      ],
+    }
   }
 
   if (customStyleRefs.length > 0) {
-    return { images: customStyleRefs, type: 'custom style only' }
+    return {
+      images: customStyleRefs,
+      type: 'custom style only',
+      referenceBindings: customStyleRefs.map((_, index) => ({ index, role: 'style_reference' })),
+    }
   }
 
   if (resolvedCharImages.length > 0) {
-    return { images: resolvedCharImages, type: 'neutral identity sheets' }
+    return {
+      images: resolvedCharImages,
+      type: 'neutral identity sheets',
+      referenceBindings: resolvedCharImages.map((_, index) => ({ index, role: 'character_sheet_reference' })),
+    }
   }
 
-  return { images: [], type: 'none' }
+  return { images: [], type: 'none', referenceBindings: [] }
 }
 
 function IconBtn({ onClick, title, children, className = '' }) {

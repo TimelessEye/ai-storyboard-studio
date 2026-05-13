@@ -30,7 +30,7 @@
     "id": "custom",
     "name": "사용자 지정",
     "nameEn": "Custom Style",
-    "description": "업로드한 일러스트/애니 이미지를\n분석하여 화풍을 모방",
+    "description": "업로드한 일러스트/애니 이미지를\n정체성 복사 없이 화풍만 참고",
     "prompt": "",
     "emoji": "🖼️",
     "gradient": "from-emerald-500 to-teal-700",

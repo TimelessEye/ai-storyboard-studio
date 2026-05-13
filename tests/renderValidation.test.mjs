@@ -67,7 +67,11 @@ import {
   buildFinalSceneContextPrompt,
   evaluateSoftSceneContextExpectation,
 } from '../src/utils/finalSceneContextPrompt.js'
-import { buildSceneRenderPackage } from '../src/utils/step5PromptComposer.js'
+import {
+  buildCharacterSheetReferencePolicyBlock,
+  buildCustomStyleReferenceUsageRule,
+  buildSceneRenderPackage,
+} from '../src/utils/step5PromptComposer.js'
 import { assessVariantAuthority } from '../src/utils/variantPolicy.js'
 import {
   buildBiometricRecoveryPrompt,
@@ -85,6 +89,7 @@ import {
   buildStep3WorldLocationEvidencePrompt,
   buildStep3WorldEvidenceMinimalRetryPrompt,
   buildScriptAnalysisPrompt,
+  STYLE_PROMPTS_FULL,
   STEP3_WORLD_LOCATION_EVIDENCE_SCHEMA,
   STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
   STEP3_PASS_VERSIONS,
@@ -12815,6 +12820,104 @@ test('creative styling prompt contract includes review-only and anti-authority c
   assert.match(prompt, /Do not infer age or maturity from sister\/older sister\/relation\/role\/name/i)
   assert.match(prompt, /Do not emit age_impression, maturityBand, ageBand/i)
   assert.match(prompt, /not official canon/i)
+})
+
+test('custom style prompt treats reference image as style role without copying reference-person identity', () => {
+  assert.match(STYLE_PROMPTS_FULL.custom, /style_reference only/i)
+  assert.match(STYLE_PROMPTS_FULL.custom, /linework, shape language, rendering method, stylization rules/i)
+  assert.match(STYLE_PROMPTS_FULL.custom, /Do NOT use any person in the custom reference as identity_reference/i)
+  assert.match(STYLE_PROMPTS_FULL.custom, /Do NOT copy the reference person face, body, hairstyle, clothing, age, or proportions/i)
+  assert.match(STYLE_PROMPTS_FULL.custom, /unrelated\/supporting characters/i)
+  assert.doesNotMatch(STYLE_PROMPTS_FULL.custom, /character proportions and facial style/i)
+  assert.doesNotMatch(STYLE_PROMPTS_FULL.custom, /Maintain perfect visual consistency with the reference/i)
+})
+
+test('custom reference role helper preserves style fidelity beyond palette while blocking identity copy', () => {
+  const rule = buildCustomStyleReferenceUsageRule()
+  assert.match(rule, /style_reference/i)
+  assert.match(rule, /linework, shape language, rendering method, stylization rules/i)
+  assert.match(rule, /palette relationships, texture, lighting finish/i)
+  assert.match(rule, /Do NOT use the custom style reference as identity_reference/i)
+  assert.match(rule, /unrelated\/supporting characters/i)
+  assert.match(rule, /Main or close-family identity inheritance is not automatic/i)
+
+  const policy = buildCharacterSheetReferencePolicyBlock()
+  assert.match(policy, /character_sheet_reference inputs for the specific named character only/i)
+  assert.match(policy, /Custom style reference images govern style_reference only/i)
+  assert.match(policy, /Do NOT transfer a person identity from a custom style reference/i)
+})
+
+test('custom style Step5 packaging separates style reference from approved character identity sheets', () => {
+  const character = {
+    id: 'char_lyra',
+    name: 'Lyra',
+    biometric_description_en: 'Approved angular face with narrow eyes.',
+    base_styling_core_en: 'Approved short black hair and a charcoal jacket.',
+    combinedSheet: { splits: { neutral: 'data:image/png;base64,CHARACTER_SHEET' } },
+    characterSheetCreativeDrafts: {
+      styling: {
+        candidates: [{
+          candidateId: 'draft_1',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          value: { detailText: 'Review-only turquoise cape from custom reference person.' },
+          views: { reviewSummary: 'Review-only turquoise cape.' },
+        }],
+        primaryReviewCandidateId: 'draft_1',
+      },
+    },
+    characterSheetAuthorityV2: {
+      biometric: { selectedValue: '', approvedPrompt: '' },
+      styling: { selectedValue: '', approvedPrompt: '', legacyFields: { base_styling_core_en: '' } },
+      approvedPrompt: { biometric: '', styling: '' },
+      legacyFields: { biometric_description_en: '', base_styling_core_en: '' },
+    },
+    variants: [],
+    activeVariantId: '',
+  }
+  const scene = createScene({
+    id: 'scene_custom_ref_roles',
+    text: 'Lyra enters the station.',
+    characters: ['Lyra'],
+    setting: 'station platform',
+    visualPromptSeed: 'Lyra enters the station.',
+    render_state: {
+      characters: {
+        char_lyra: {
+          name: 'Lyra',
+          present: true,
+          visibilityRole: 'focus',
+          identityAnchor: 'Approved angular face with narrow eyes.',
+          resolvedAppearanceState: 'Approved short black hair and a charcoal jacket.',
+        },
+      },
+    },
+  })
+  const before = JSON.stringify(character)
+  const renderPackage = buildSceneRenderPackage(scene, createProject({
+    style: 'custom',
+    customImagePreviews: ['data:image/png;base64,CUSTOM_STYLE'],
+    customStyleDescription: 'CHARACTER_SHAPE_LANGUAGE: loose ink contours and flat poster shapes',
+    characters: [character],
+    scenes: [scene],
+  }))
+
+  assert.equal(renderPackage.refImagePlan.type, 'custom style + neutral identity sheets')
+  assert.deepEqual(renderPackage.refImagePlan.referenceBindings, [
+    { index: 0, role: 'style_reference' },
+    { index: 1, role: 'character_sheet_reference' },
+  ])
+  assert.match(renderPackage.apiPrompt, /style_reference/i)
+  assert.match(renderPackage.apiPrompt, /character_sheet_reference/i)
+  assert.match(renderPackage.apiPrompt, /Do NOT copy the custom reference person face, body, hairstyle, clothing, age, or exact proportions/i)
+  assert.match(renderPackage.apiPrompt, /Approved angular face with narrow eyes/i)
+  assert.match(renderPackage.apiPrompt, /Approved short black hair and a charcoal jacket/i)
+  assert.doesNotMatch(renderPackage.apiPrompt, /Review-only turquoise cape/i)
+  assert.equal(JSON.stringify(character), before)
+  assert.equal(character.characterSheetAuthorityV2?.biometric?.selectedValue || '', '')
+  assert.equal(character.characterSheetAuthorityV2?.styling?.approvedPrompt || '', '')
+  assert.deepEqual(character.variants, [])
+  assert.equal(character.activeVariantId, '')
 })
 
 test('creative styling lane prompt version is bumped to v3 for cache separation', () => {

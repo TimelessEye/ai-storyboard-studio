@@ -13,7 +13,7 @@ import {
 import { getCreativeDraftPrimaryReviewCandidate } from '../src/utils/characterSheetCreativeDrafts.js'
 import { buildNormalizedVariantSuggestion, hasVariantSuggestionAppearanceDelta } from '../src/utils/variantPolicy.js'
 import { buildSemanticWorldPayload } from '../src/utils/worldSemanticPayload.js'
-import { buildSheetPrompt } from '../src/utils/gemini.js'
+import { buildCharacterSheetSynthesisPrompt, buildCreativeStylingGenerationPrompt, buildSheetPrompt } from '../src/utils/gemini.js'
 
 const scenes = [
   { id: 'scene_1', start_block_index: 0, end_block_index: 0, characters: ['Ella', 'Sister'] },
@@ -401,6 +401,39 @@ function findCharacter(result, name) {
   assert.match(prompt, /\[CHARACTER SHEET PRINCIPLES\]/)
   assert.match(prompt, /style constraint, never as a face-copy source/i)
   assert.match(prompt, /Lock palette family: blue_family/i)
+}
+
+{
+  const customStyleDescription = 'CHARACTER_SHAPE_LANGUAGE: dry ink outlines, rounded poster shapes, flat gouache finish'
+  const synthesisPrompt = buildCharacterSheetSynthesisPrompt(
+    'Supporting Traveler',
+    'A supporting traveler waits beside the platform.',
+    '',
+    customStyleDescription
+  )
+  assert.match(synthesisPrompt, /Custom reference role guard \(pass_2_synthesis\)/)
+  assert.match(synthesisPrompt, /style_reference only/i)
+  assert.match(synthesisPrompt, /linework, rendering method, shape language, stylization rules/i)
+  assert.match(synthesisPrompt, /Do NOT copy the reference person face, body, hairstyle, clothing, age, or exact proportions/i)
+  assert.match(synthesisPrompt, /Do NOT make unrelated\/supporting characters inherit the custom reference person identity/i)
+  assert.match(synthesisPrompt, /Main or close-family identity inheritance is not automatic/i)
+  assert.doesNotMatch(synthesisPrompt, /Use this as inspiration for face design, proportions/i)
+
+  const creativePrompt = buildCreativeStylingGenerationPrompt({
+    character: {
+      id: 'char_support',
+      name: 'Supporting Traveler',
+      tier: 'B',
+      knownSlots: {},
+      unknownStylingSlots: ['hair_axis', 'garment_silhouette_axis', 'palette_family'],
+    },
+    designBrief: { styleFamily: 'custom reference style' },
+    castContrastBrief: { mode: 'generic_diversity_if_unknown', avoidOverlapsWith: [] },
+  })
+  assert.match(creativePrompt, /style_reference only/i)
+  assert.match(creativePrompt, /linework, shape language, rendering method, stylization rules/i)
+  assert.match(creativePrompt, /Do not use a custom reference person as identity_reference/i)
+  assert.match(creativePrompt, /unrelated\/supporting characters/i)
 }
 
 {
