@@ -1,4 +1,4 @@
-﻿# BACKLOG
+# BACKLOG
 
 ## High Priority
 - Re-check Step5 prompt authority boundary
@@ -91,5 +91,3 @@
 - Bicycle persistence only inside the intended boundary/beat
 - Indoor/no-cardigan variant activation once real `activationEvidence` is authored
 - Gaze direction in running/reunion shots once `focus_target_id` is authored
-
-
