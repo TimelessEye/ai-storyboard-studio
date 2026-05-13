@@ -10042,6 +10042,68 @@ test('sermon saved world review candidates preserve animals as diagnostics only'
   assert.match(recomputedLabels, /\uACF0/u)
 })
 
+test('world diagnostics display helper groups duplicate review candidates without changing saved source shape', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const helperStart = source.indexOf('function getWorldReviewCandidateGroupKey')
+  const helperEnd = source.indexOf('function WorldSourceTraceDetails')
+  assert.ok(helperStart >= 0)
+  assert.ok(helperEnd > helperStart)
+  const helperSource = source.slice(helperStart, helperEnd)
+  const asArrayForTest = (value) => {
+    if (Array.isArray(value)) return value
+    if (value === null || value === undefined) return []
+    return [value]
+  }
+  const compactDisplayTextForTest = (value = '') => String(value || '').replace(/\s+/g, ' ').trim()
+  const { groupWorldReviewCandidatesForDisplay } = new Function(
+    'asArray',
+    'compactDisplayText',
+    `${helperSource}; return { groupWorldReviewCandidatesForDisplay };`
+  )(asArrayForTest, compactDisplayTextForTest)
+  const rawWorldReviewCandidates = [{
+    label: '\uC591',
+    category: 'animal_creature_review',
+    reviewStatus: 'diagnostic_only',
+    sourceBlockIds: [10],
+    sceneIds: ['scene_a'],
+    reason: 'first trace',
+    route: 'source_evidence',
+  }, {
+    label: '\uC591',
+    category: 'animal_creature_review',
+    reviewStatus: 'diagnostic_only',
+    sourceBlockIds: [11, 12],
+    sceneIds: ['scene_b'],
+    reason: 'second trace',
+    route: 'source_evidence',
+  }, {
+    label: '\uC591',
+    category: 'prop_hand_prop',
+    reviewStatus: 'diagnostic_only',
+    sourceBlockIds: [13],
+    sceneIds: ['scene_c'],
+    reason: 'different role should remain separate',
+    route: 'source_evidence',
+  }]
+
+  const grouped = groupWorldReviewCandidatesForDisplay(rawWorldReviewCandidates)
+  const animalGroup = grouped.find((candidate) => candidate.category === 'animal_creature_review')
+  const propRoleGroup = grouped.find((candidate) => candidate.category === 'prop_hand_prop')
+
+  assert.equal(rawWorldReviewCandidates.length, 3)
+  assert.equal(rawWorldReviewCandidates[0].groupCount, undefined)
+  assert.equal(rawWorldReviewCandidates[1].sourceCandidates, undefined)
+  assert.equal(grouped.length, 2)
+  assert.equal(animalGroup.label, '\uC591')
+  assert.equal(animalGroup.groupCount, 2)
+  assert.deepEqual(animalGroup.sourceBlockIds, [10, 11, 12])
+  assert.deepEqual(animalGroup.sceneIds, ['scene_a', 'scene_b'])
+  assert.equal(animalGroup.sourceCandidates.length, 2)
+  assert.deepEqual(animalGroup.sourceCandidates.map((candidate) => candidate.sourceBlockIds), [[10], [11, 12]])
+  assert.equal(propRoleGroup.groupCount, 1)
+  assert.deepEqual(propRoleGroup.sourceBlockIds, [13])
+})
+
 test('approved prompt path stays strict while edit/review path can use diagnostics display candidates', () => {
   const character = {
     name: 'Lead One',
@@ -13765,6 +13827,16 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   assert.match(source, /normalized === 'diagnostic_only'\) return '진단\/검토용'/)
   assert.match(source, /getWorldCandidateStatusLabel\(candidate\?\.candidateStatus\)/)
   assert.doesNotMatch(source, /<ReviewStatusBadge tone="draft">\{candidate\.candidateStatus\}<\/ReviewStatusBadge>/)
+  assert.match(source, /function groupWorldReviewCandidatesForDisplay/)
+  assert.match(source, /const groupedWorldReviewCandidates = groupWorldReviewCandidatesForDisplay\(worldReviewCandidates\)\.slice\(0, 12\)/)
+  assert.match(source, /\uBC18\uBCF5 \uADFC\uAC70 \{candidate\.groupCount\}\uAC1C/)
+  assert.match(source, /\uC6D4\uB4DC \uD6C4\uBCF4 \{groupedWorldReviewCandidates\.length\} · \uBC18\uBCF5 \uADFC\uAC70 \{worldReviewCandidates\.length\}/)
+  assert.match(source, /\uC720\uD615 \uC9C4\uB2E8 \{worldEntityCandidates\.length\}/)
+  assert.doesNotMatch(source, /\uC6D4\uB4DC \{worldReviewCandidates\.length \+ worldEntityCandidates\.length\}/)
+  assert.match(source, /\uAC19\uC740 \uD6C4\uBCF4\uAC00 \uC5EC\uB7EC \uC6D0\uBB38 \uADFC\uAC70\uC5D0\uC11C \uBC18\uBCF5 \uAC10\uC9C0\uB418\uC5C8\uC2B5\uB2C8\uB2E4/)
+  assert.match(source, /WorldGroupedSourceTraceDetails/)
+  assert.match(source, /\uADFC\uAC70 \{index \+ 1\}/)
+  assert.match(source, /sourceCandidates\.push\(candidate\)/)
   assert.match(source, /const candidateStatus = compactDisplayText\(item\.candidateStatus \|\| item\.reviewStatus \|\| ''\)/)
   assert.match(source, /<div>candidateStatus: \{candidateStatus \|\| '-'\}<\/div>/)
   assert.match(source, /WorldSourceTraceDetails/)

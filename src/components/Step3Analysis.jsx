@@ -4184,6 +4184,55 @@ function getWorldCandidateStatusLabel(value = '') {
   return ''
 }
 
+function getWorldReviewCandidateGroupKey(candidate = {}, index = 0) {
+  const label = compactDisplayText(candidate.label || candidate.name || '')
+  const category = compactDisplayText(candidate.category || '')
+  const candidateRole = compactDisplayText(candidate.candidateRole || candidate.propRole || '')
+  const reviewStatus = compactDisplayText(candidate.reviewStatus || '')
+  const labelKey = label ? label.toLowerCase() : `candidate_${index}`
+  return [
+    labelKey,
+    category.toLowerCase(),
+    candidateRole.toLowerCase(),
+    reviewStatus.toLowerCase(),
+  ].join('|')
+}
+
+function mergeWorldTraceValues(left = [], right = []) {
+  const merged = []
+  asArray(left).forEach((value) => {
+    if (!merged.includes(value)) merged.push(value)
+  })
+  asArray(right).forEach((value) => {
+    if (!merged.includes(value)) merged.push(value)
+  })
+  return merged
+}
+
+function groupWorldReviewCandidatesForDisplay(candidates = []) {
+  const groupsByKey = new Map()
+  asArray(candidates).forEach((candidate, index) => {
+    const key = getWorldReviewCandidateGroupKey(candidate, index)
+    const existing = groupsByKey.get(key)
+    if (!existing) {
+      groupsByKey.set(key, {
+        ...candidate,
+        groupCount: 1,
+        sourceCandidates: [candidate],
+      })
+      return
+    }
+    existing.groupCount += 1
+    existing.sourceCandidates.push(candidate)
+    existing.sourceBlockIds = mergeWorldTraceValues(existing.sourceBlockIds || existing.evidenceBlockIds, candidate.sourceBlockIds || candidate.evidenceBlockIds)
+    existing.sceneIds = mergeWorldTraceValues(existing.sceneIds || (existing.sceneId ? [existing.sceneId] : []), candidate.sceneIds || (candidate.sceneId ? [candidate.sceneId] : []))
+    if (!existing.reason && candidate.reason) existing.reason = candidate.reason
+    if (!existing.evidenceSummary && candidate.evidenceSummary) existing.evidenceSummary = candidate.evidenceSummary
+    if (!existing.sampleText && candidate.sampleText) existing.sampleText = candidate.sampleText
+  })
+  return Array.from(groupsByKey.values())
+}
+
 function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정보' }) {
   const sourceBlockIds = asNonEmptyArray(item.sourceBlockIds || item.evidenceBlockIds)
   const sceneIds = asNonEmptyArray(item.sceneIds || (item.sceneId ? [item.sceneId] : []))
@@ -4211,9 +4260,46 @@ function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정�
   )
 }
 
+function WorldGroupedSourceTraceDetails({ group = {}, label = '반복 근거 세부 정보' }) {
+  const sourceCandidates = asArray(group.sourceCandidates)
+  return (
+    <details className="mt-2 rounded-lg border border-gray-800 bg-black/20">
+      <summary className="cursor-pointer list-none px-2.5 py-1.5 text-[11px] text-gray-500 hover:text-gray-300">
+        {label}
+      </summary>
+      <div className="px-2.5 pb-2 text-[11px] text-gray-500 space-y-2">
+        {sourceCandidates.map((item, index) => {
+          const sourceBlockIds = asNonEmptyArray(item.sourceBlockIds || item.evidenceBlockIds)
+          const sceneIds = asNonEmptyArray(item.sceneIds || (item.sceneId ? [item.sceneId] : []))
+          const route = compactDisplayText(item.route || '')
+          const sourcePass = compactDisplayText(item.sourcePass || '')
+          const candidateRole = compactDisplayText(item.candidateRole || item.category || item.propRole || '')
+          const candidateStatus = compactDisplayText(item.candidateStatus || item.reviewStatus || '')
+          const reason = compactDisplayText(item.reason || '')
+          const evidenceSummary = compactDisplayText(item.evidenceSummary || item.sampleText || item.actionEvidence || '')
+          return (
+            <div key={`world_trace_${index}_${formatReviewList(sourceBlockIds)}`} className={index > 0 ? 'border-t border-gray-800 pt-2' : ''}>
+              <div className="text-gray-400">근거 {index + 1}</div>
+              <div>sourceBlockIds: {formatReviewList(sourceBlockIds)}</div>
+              <div>sceneIds: {formatReviewList(sceneIds)}</div>
+              <div>sourcePass: {sourcePass || '-'}</div>
+              <div>route: {route || '-'}</div>
+              <div>candidateRole: {candidateRole || '-'}</div>
+              <div>candidateStatus: {candidateStatus || '-'}</div>
+              {reason && <div>reason: {reason}</div>}
+              {evidenceSummary && <div>evidence: {evidenceSummary}</div>}
+            </div>
+          )
+        })}
+      </div>
+    </details>
+  )
+}
+
 function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandidates = [], characters = [] }) {
   const locationVisualDrafts = asArray(worldEvidenceInput.locationVisualDrafts).slice(0, 12)
-  const worldReviewCandidates = asArray(worldEvidenceInput.worldReviewCandidates).slice(0, 12)
+  const worldReviewCandidates = asArray(worldEvidenceInput.worldReviewCandidates)
+  const groupedWorldReviewCandidates = groupWorldReviewCandidatesForDisplay(worldReviewCandidates).slice(0, 12)
   const worldEntityCandidates = asArray(worldEvidenceInput.worldEntityCandidates).slice(0, 12)
   const equipmentReviewCandidates = asArray(characters)
     .flatMap((character) => asArray(character?.equipmentReviewCandidates).map((candidate) => ({
@@ -4253,6 +4339,9 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
         {getWorldCandidateStatusLabel(candidate?.candidateStatus) && (
           <ReviewStatusBadge tone="draft">{getWorldCandidateStatusLabel(candidate?.candidateStatus)}</ReviewStatusBadge>
         )}
+        {Number(candidate?.groupCount || 0) > 1 && (
+          <ReviewStatusBadge tone="neutral">반복 근거 {candidate.groupCount}개</ReviewStatusBadge>
+        )}
         {getWorldCandidateRoleLabel(candidate?.candidateRole || candidate?.category || candidate?.propRole) && (
           <ReviewStatusBadge tone="neutral">{getWorldCandidateRoleLabel(candidate?.candidateRole || candidate?.category || candidate?.propRole)}</ReviewStatusBadge>
         )}
@@ -4267,7 +4356,9 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           {candidate.reason || candidate.evidenceSummary || candidate.sampleText}
         </div>
       )}
-      <WorldSourceTraceDetails item={candidate} label="원본 진단 추적" />
+      {asArray(candidate?.sourceCandidates).length > 1
+        ? <WorldGroupedSourceTraceDetails group={candidate} label="반복 근거 세부 정보" />
+        : <WorldSourceTraceDetails item={candidate} label="원본 진단 추적" />}
     </div>
   )
 
@@ -4281,7 +4372,7 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           </div>
         </div>
         <span className="text-xs text-gray-500">
-          월드 {worldReviewCandidates.length + worldEntityCandidates.length} · 장비 {equipmentReviewCandidates.length} · 스토리 액터 {storyActors.length}
+          월드 후보 {groupedWorldReviewCandidates.length} · 반복 근거 {worldReviewCandidates.length} · 유형 진단 {worldEntityCandidates.length} · 장비 {equipmentReviewCandidates.length} · 스토리 액터 {storyActors.length}
         </span>
       </summary>
       <div className="px-4 pb-4 space-y-3">
@@ -4304,8 +4395,13 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
         {worldReviewCandidates.length > 0 && (
           <div>
             <div className="text-xs text-gray-400 mb-2">월드 검토 후보</div>
+            {groupedWorldReviewCandidates.some((candidate) => Number(candidate?.groupCount || 0) > 1) && (
+              <div className="text-[11px] text-gray-600 mb-2">
+                같은 후보가 여러 원문 근거에서 반복 감지되었습니다. 최종 소품/장소/인물로 자동 승격되지 않습니다.
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-2">
-              {worldReviewCandidates.map((candidate, index) => renderCandidate(candidate, index, 'world_review'))}
+              {groupedWorldReviewCandidates.map((candidate, index) => renderCandidate(candidate, index, 'world_review'))}
             </div>
           </div>
         )}
