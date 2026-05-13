@@ -1147,6 +1147,47 @@ test('variant suggestions stay non-authoritative and do not trigger authoritativ
   assert.equal(scene.render_state.characters.char_1.activeVariantId, null)
 })
 
+test('scene-matching variant suggestions do not create accepted variants, assignments, or activeVariantId', () => {
+  const project = createProject({
+    characters: [{
+      id: 'char_1',
+      name: 'Ella',
+      base_styling_core_en: 'A sleeveless cream dress with simple flats.',
+      styling_description_en: 'A sleeveless cream dress with simple flats.',
+      variants: [],
+      variantSuggestions: [{
+        variant_id: 'suggested_cardigan',
+        variant_name: 'Suggested cardigan',
+        description_en: 'Add a soft pink cardigan over the dress.',
+        activationEvidence: {
+          timeOfDay: ['morning'],
+          keywords: ['cardigan'],
+          priority: 10,
+        },
+        reviewStatus: 'review_required',
+      }],
+      emotionMetadata: {
+        detected: ['neutral', 'happy'],
+        activeSelection: ['neutral', 'happy'],
+        selectedValue: ['neutral', 'happy'],
+        selectedSource: 'detected',
+      },
+    }],
+    scenes: [createScene({
+      text: 'Ella wears the cardigan in the morning.',
+      characters: ['Ella'],
+      timeOfDay: 'morning',
+    })],
+  })
+  const recomputed = recomputeProjectRenderStates(project)
+  const scene = recomputed.scenes[0]
+
+  assert.deepEqual(recomputed.characters[0].variants, [])
+  assert.deepEqual(scene.variant_assignments, {})
+  assert.equal(scene.render_state.characters.char_1.activeVariantId, null)
+  assert.equal(scene.render_state.characters.char_1.variantResolverReason, 'base')
+})
+
 test('resolved character prompt prefers base_styling_core_en over legacy styling_description_en', () => {
   const project = createProject({
     characters: [{
@@ -1330,6 +1371,45 @@ test('resolvedAppearanceState is rebuilt from canonical base plus active variant
   assert.equal((morningState.match(/\[ACTIVE VARIANT DELTA\]/g) || []).length, 1)
   assert.match(morningState, /soft pink cardigan/i)
   assert.doesNotMatch(morningState, /no cardigan\.\n\[RESOLUTION RULE\].*no cardigan/is)
+})
+
+test('accepted active variant is represented in Step5 prompt without replacing identity anchor', () => {
+  const project = createProject({
+    style: 'default',
+    characters: [{
+      id: 'char_lyra',
+      name: 'Lyra',
+      biometric_description_en: 'Approved angular face with narrow eyes.',
+      base_styling_core_en: 'Approved short black hair and a charcoal jacket.',
+      styling_description_en: 'Approved short black hair and a charcoal jacket.',
+      variants: [{
+        variant_id: 'rain_shell',
+        variant_name: 'Rain shell',
+        description_en: 'Add a bright yellow rain shell over the charcoal jacket.',
+        activationEvidence: {
+          timeOfDay: ['morning'],
+          priority: 10,
+        },
+      }],
+    }],
+    scenes: [createScene({
+      id: 'scene_variant_prompt',
+      text: 'Lyra enters the station in the morning rain.',
+      characters: ['Lyra'],
+      timeOfDay: 'morning',
+      setting: 'station platform',
+      visualPromptSeed: 'Lyra enters the station in the morning rain.',
+    })],
+  })
+  const recomputed = recomputeProjectRenderStates(project)
+  const scene = recomputed.scenes[0]
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+
+  assert.equal(scene.render_state.characters.char_lyra.activeVariantId, 'rain_shell')
+  assert.match(renderPackage.apiPrompt, /Approved angular face with narrow eyes/i)
+  assert.match(renderPackage.apiPrompt, /\[RESOLVED APPEARANCE STATE\]/i)
+  assert.match(renderPackage.apiPrompt, /\[ACTIVE VARIANT DELTA\]: Add a bright yellow rain shell/i)
+  assert.match(renderPackage.apiPrompt, /identity anchor governs biometric identity only/i)
 })
 
 test('invalid variant assignment emits a blocking error', () => {
@@ -13063,6 +13143,58 @@ test('custom style Step5 packaging separates style reference from approved chara
   assert.equal(character.characterSheetAuthorityV2?.styling?.approvedPrompt || '', '')
   assert.deepEqual(character.variants, [])
   assert.equal(character.activeVariantId, '')
+})
+
+test('custom and character sheet references preserve active variant resolved state', () => {
+  const project = createProject({
+    style: 'custom',
+    customImagePreviews: ['data:image/png;base64,CUSTOM_STYLE'],
+    customStyleDescription: 'CHARACTER_SHAPE_LANGUAGE: loose ink contours and flat poster shapes',
+    characters: [{
+      id: 'char_lyra',
+      name: 'Lyra',
+      biometric_description_en: 'Approved angular face with narrow eyes.',
+      base_styling_core_en: 'Approved short black hair and a charcoal jacket.',
+      styling_description_en: 'Approved short black hair and a charcoal jacket.',
+      combinedSheet: {
+        splits: {
+          neutral: 'data:image/png;base64,NEUTRAL_SHEET',
+          happy: 'data:image/png;base64,HAPPY_SHEET',
+        },
+      },
+      variants: [{
+        variant_id: 'rain_shell',
+        variant_name: 'Rain shell',
+        description_en: 'Add a bright yellow rain shell over the charcoal jacket.',
+        activationEvidence: {
+          timeOfDay: ['morning'],
+          priority: 10,
+        },
+      }],
+    }],
+    scenes: [createScene({
+      id: 'scene_custom_ref_active_variant',
+      text: 'Lyra enters the station in the morning rain.',
+      characters: ['Lyra'],
+      timeOfDay: 'morning',
+      setting: 'station platform',
+      visualPromptSeed: 'Lyra enters the station in the morning rain.',
+    })],
+  })
+  const recomputed = recomputeProjectRenderStates(project)
+  const scene = recomputed.scenes[0]
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+
+  assert.equal(scene.render_state.characters.char_lyra.activeVariantId, 'rain_shell')
+  assert.equal(renderPackage.refImagePlan.type, 'custom style + neutral identity sheets')
+  assert.deepEqual(renderPackage.refImagePlan.referenceBindings, [
+    { index: 0, role: 'style_reference' },
+    { index: 1, role: 'character_sheet_reference' },
+  ])
+  assert.match(renderPackage.apiPrompt, /Add a bright yellow rain shell over the charcoal jacket/i)
+  assert.match(renderPackage.apiPrompt, /Current outfit, hair styling\/state, accessories, body condition, wetness, dirt, fatigue, and any other mutable appearance MUST follow the resolved appearance state/i)
+  assert.match(renderPackage.apiPrompt, /Expression\/emotion visible in a character sheet image is a reference delta only/i)
+  assert.doesNotMatch(renderPackage.apiPrompt, /HAPPY_SHEET/i)
 })
 
 test('creative styling lane prompt version is bumped to v3 for cache separation', () => {
