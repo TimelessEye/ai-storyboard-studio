@@ -871,9 +871,23 @@ export async function generateText({ prompt, apiKey, maxOutputTokens = 2048 }) {
 
 // ─── 구조화된 JSON 생성 (responseSchema 강제) ────────────────────────────────
 // thinkingBudget: 0이면 thinking 비활성화 (단순 출력 용도), null이면 모델 기본값 사용
-export async function generateStructuredText({ prompt, apiKey, schema, maxOutputTokens = 8192, thinkingBudget = null, temperature = 0.7 }) {
+export async function generateStructuredText({
+  prompt,
+  apiKey,
+  schema,
+  maxOutputTokens = 8192,
+  thinkingBudget = null,
+  temperature = 0.7,
+  timeoutMs = 90000,
+}) {
   let lastError = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    const attemptStartedAt = Date.now()
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    let timeoutId = null
+    if (controller && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+    }
     const generationConfig = {
       temperature,
       maxOutputTokens,
@@ -883,17 +897,33 @@ export async function generateStructuredText({ prompt, apiKey, schema, maxOutput
     if (thinkingBudget !== null) {
       generationConfig.thinkingConfig = { thinkingBudget }
     }
-    const res = await fetch(
-      `${BASE_V1BETA}/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig,
-        }),
+    let res
+    try {
+      res = await fetch(
+        `${BASE_V1BETA}/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller?.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig,
+          }),
+        }
+      )
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        const timeoutError = new Error(`Structured generation timed out after ${timeoutMs}ms`)
+        timeoutError.finishReason = 'TIMEOUT'
+        timeoutError.routeTimeout = true
+        timeoutError.durationMs = Date.now() - attemptStartedAt
+        timeoutError.timeoutMs = timeoutMs
+        throw timeoutError
       }
-    )
+      throw error
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId)
+    }
     if (res.ok) {
       const data = await res.json()
       const parts = data.candidates?.[0]?.content?.parts ?? []

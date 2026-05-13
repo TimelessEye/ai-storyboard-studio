@@ -213,6 +213,20 @@ const STEP3_PROP_HINT_RE = /(사진|편지|자전거|꽃다발|수국|코트|가
 const STEP3_VERIFICATION_RUN_TIMEOUT_MS = 8 * 60 * 1000
 const STEP3_VERIFICATION_RUN_COUNT = 3
 const STEP3_MAX_CHARACTER_ANALYSIS_TARGETS = 6
+const STEP3_STRUCTURED_PASS_TIMEOUT_MS = 90 * 1000
+const STEP3_OPTIONAL_PASS_TIMEOUT_MS = 45 * 1000
+const STEP3_SOFT_STUCK_WARNING_MS = 60 * 1000
+const STEP3_LONG_STUCK_WARNING_MS = 180 * 1000
+const STEP3_OPTIONAL_RECOVERY_CHARACTER_LIMIT = 3
+const STEP3_OPTIONAL_RECOVERY_GROUP_LIMIT = 6
+const STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT = 2
+const STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT = 2
+const STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT = 4
+const STEP3_OPTIONAL_PASS_IDS = new Set([
+  'pass_2r_biometric_recovery',
+  'pass_3_recurring_main_proposal',
+  'pass_2c_creative_styling_generation',
+])
 
 function stableStringify(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
@@ -354,6 +368,24 @@ function prunePassStateToItemKeys(state, passId, allowedKeys = new Set()) {
       if (!allowed.has(itemKey)) delete bucket[itemKey]
     })
   })
+}
+
+function recordPassSkipped(state, passId, itemKey, cacheKey, diagnostic = {}) {
+  const diagBucket = getPassDiagnosticBucket(state, passId)
+  const nowIso = new Date().toISOString()
+  diagBucket[itemKey] = {
+    pass_id: passId,
+    itemKey,
+    cacheKey,
+    status: 'skipped',
+    finishReason: 'SKIPPED',
+    startedAt: nowIso,
+    completedAt: nowIso,
+    durationMs: 0,
+    apiCall: false,
+    cacheHit: false,
+    ...diagnostic,
+  }
 }
 
 function prunePassStateToCharacterKeys(state, passId, allowedKeys = new Set()) {
@@ -1902,6 +1934,38 @@ function buildRecurringMainProposalEligibility(characters = []) {
     .sort((left, right) => right.score - left.score)
 }
 
+function isStep3OptionalPass(passId = '', route = '') {
+  return STEP3_OPTIONAL_PASS_IDS.has(passId) || /contrastive_biometric_recovery/i.test(route)
+}
+
+function getStep3PassTimeoutMs(passId = '', route = '', override = null) {
+  if (Number.isFinite(override) && override > 0) return override
+  return isStep3OptionalPass(passId, route)
+    ? STEP3_OPTIONAL_PASS_TIMEOUT_MS
+    : STEP3_STRUCTURED_PASS_TIMEOUT_MS
+}
+
+function getStep3PassLabel(passId = '', route = '') {
+  if (route === 'character_evidence_minimal_retry') return '분석 중: 인물 증거 재시도'
+  if (route === 'world_evidence_minimal_places_retry') return '분석 중: 장소 추출 재시도'
+  if (/contrastive_biometric_recovery/i.test(route)) return '분석 중: 인물 구분 단서 보강'
+  if (/biometric_recovery/i.test(route)) return '분석 중: 인물 증거 보강'
+  if (/creative_styling_generation_lane/i.test(route)) return '분석 중: 검토용 draft 생성'
+  if (/character_synthesis/i.test(route)) return '분석 중: 인물 시트 합성'
+  const labels = {
+    pass_0_character_index: '분석 중: 인물 후보 정리',
+    pass_1b_world_locations: '분석 중: 장소 추출',
+    pass_1b_world_evidence: '분석 중: world diagnostics 확인',
+    pass_1a_character_evidence: '분석 중: 인물 증거 수집',
+    pass_2_character_synthesis: '분석 중: 인물 시트 합성',
+    pass_2r_biometric_recovery: '분석 중: 인물 증거 보강',
+    pass_3_recurring_main_proposal: '분석 중: 반복 인물 제안 확인',
+    pass_2c_creative_styling_generation: '분석 중: 검토용 draft 생성',
+    pass_2_character_refinement: '분석 중: 결과 안정화',
+  }
+  return labels[passId] || '분석 중: 결과 안정화'
+}
+
 async function runCachedStructuredPass({
   pipelineState,
   passId,
@@ -1916,10 +1980,32 @@ async function runCachedStructuredPass({
   transform = (value) => value,
   diagnosticMeta = {},
   forceRefresh = false,
+  timeoutMs = null,
+  onProgress = null,
 }) {
+  const startedAtMs = Date.now()
+  const startedAt = new Date(startedAtMs).toISOString()
   const promptChars = typeof prompt === 'string' ? prompt.length : 0
+  const route = diagnosticMeta?.route || ''
+  const passKind = isStep3OptionalPass(passId, route) ? 'optional' : 'core'
+  const effectiveTimeoutMs = getStep3PassTimeoutMs(passId, route, timeoutMs)
+  const progressBase = {
+    passId,
+    itemKey,
+    route,
+    passKind,
+    characterName: diagnosticMeta?.characterName || '',
+    currentPassLabel: getStep3PassLabel(passId, route),
+    tokenBudget: maxOutputTokens,
+    promptChars,
+    forceRefresh: Boolean(forceRefresh),
+  }
+  if (typeof onProgress === 'function') {
+    onProgress({ type: 'started', startedAt, ...progressBase })
+  }
   const cached = forceRefresh ? null : readCachedPass(pipelineState, passId, itemKey, cacheKey)
   if (cached) {
+    const completedAtMs = Date.now()
     writePassResult(pipelineState, passId, itemKey, cacheKey, cached, {
       status: 'cached',
       finishReason: 'CACHE_HIT',
@@ -1927,8 +2013,27 @@ async function runCachedStructuredPass({
       truncated: false,
       retryable: false,
       promptChars,
+      startedAt,
+      completedAt: new Date(completedAtMs).toISOString(),
+      durationMs: completedAtMs - startedAtMs,
+      timeoutMs: effectiveTimeoutMs,
+      apiCall: false,
+      cacheHit: true,
+      forceRefresh: Boolean(forceRefresh),
+      passKind,
       ...diagnosticMeta,
     })
+    if (typeof onProgress === 'function') {
+      onProgress({
+        type: 'completed',
+        status: 'cached',
+        finishReason: 'CACHE_HIT',
+        durationMs: completedAtMs - startedAtMs,
+        cacheHit: true,
+        apiCall: false,
+        ...progressBase,
+      })
+    }
     return cached
   }
 
@@ -1940,8 +2045,10 @@ async function runCachedStructuredPass({
       maxOutputTokens,
       temperature,
       thinkingBudget,
+      timeoutMs: effectiveTimeoutMs,
     })
     const payload = transform(parsed)
+    const completedAtMs = Date.now()
     writePassResult(pipelineState, passId, itemKey, cacheKey, payload, {
       status: 'completed',
       finishReason: 'STOP',
@@ -1949,23 +2056,65 @@ async function runCachedStructuredPass({
       truncated: false,
       retryable: false,
       promptChars,
+      startedAt,
+      completedAt: new Date(completedAtMs).toISOString(),
+      durationMs: completedAtMs - startedAtMs,
+      timeoutMs: effectiveTimeoutMs,
+      apiCall: true,
+      cacheHit: false,
+      forceRefresh: Boolean(forceRefresh),
+      passKind,
       ...diagnosticMeta,
     })
+    if (typeof onProgress === 'function') {
+      onProgress({
+        type: 'completed',
+        status: 'completed',
+        finishReason: 'STOP',
+        durationMs: completedAtMs - startedAtMs,
+        cacheHit: false,
+        apiCall: true,
+        ...progressBase,
+      })
+    }
     return payload
   } catch (error) {
     const truncated = /MAX_TOKENS/i.test(String(error?.message || ''))
+    const timedOut = Boolean(error?.routeTimeout || error?.finishReason === 'TIMEOUT')
+    const completedAtMs = Date.now()
     const previewMatch = String(error?.message || '').match(/(?:응답 미리보기|response preview):\s*"([^"]*)"/i)
     recordPassFailure(pipelineState, passId, itemKey, cacheKey, {
       status: 'failed',
-      finishReason: truncated ? 'MAX_TOKENS' : 'ERROR',
+      finishReason: timedOut ? 'TIMEOUT' : truncated ? 'MAX_TOKENS' : 'ERROR',
       tokenBudget: maxOutputTokens,
       truncated,
-      retryable: true,
-      error: String(error?.message || error),
+      retryable: !timedOut,
+      routeTimeout: timedOut,
+      timeoutMs: effectiveTimeoutMs,
+      startedAt,
+      completedAt: new Date(completedAtMs).toISOString(),
+      durationMs: completedAtMs - startedAtMs,
+      apiCall: true,
+      cacheHit: false,
+      forceRefresh: Boolean(forceRefresh),
+      passKind,
+      error: timedOut ? `Timed out after ${effectiveTimeoutMs}ms` : String(error?.message || error),
       promptChars,
       responseShapePreview: previewMatch?.[1] || '',
       ...diagnosticMeta,
     })
+    if (typeof onProgress === 'function') {
+      onProgress({
+        type: 'completed',
+        status: 'failed',
+        finishReason: timedOut ? 'TIMEOUT' : truncated ? 'MAX_TOKENS' : 'ERROR',
+        durationMs: completedAtMs - startedAtMs,
+        cacheHit: false,
+        apiCall: true,
+        routeTimeout: timedOut,
+        ...progressBase,
+      })
+    }
     throw error
   }
 }
@@ -1985,6 +2134,16 @@ function summarizeStep3PassDiagnostics(pipelineState = {}) {
       characterName: entry?.characterName || '',
       tokenBudget: entry?.tokenBudget ?? null,
       promptChars: entry?.promptChars ?? null,
+      durationMs: Number.isFinite(entry?.durationMs) ? entry.durationMs : null,
+      startedAt: entry?.startedAt || '',
+      completedAt: entry?.completedAt || '',
+      timeoutMs: entry?.timeoutMs ?? null,
+      routeTimeout: Boolean(entry?.routeTimeout),
+      apiCall: Boolean(entry?.apiCall),
+      cacheHit: Boolean(entry?.cacheHit || entry?.status === 'cached'),
+      forceRefresh: Boolean(entry?.forceRefresh),
+      passKind: entry?.passKind || (isStep3OptionalPass(passId, entry?.route || '') ? 'optional' : 'core'),
+      skipReason: entry?.skipReason || entry?.reason || '',
       cache: entry?.status === 'cached' ? 'hit' : 'miss',
       retryCount: entry?.retryCount ?? 0,
       recoveryTargets: Array.isArray(entry?.recoveryTargets) ? entry.recoveryTargets : [],
@@ -2050,6 +2209,135 @@ function buildStep3NonBlockingWarningMessage(pipelineState = {}) {
   return `${affectedLabel}의 생김새 보강 패스가 생략되어 기본 분석 결과로 계속 진행했습니다.`
 }
 
+function compactDisplayText(value = '') {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
+function asNonEmptyArray(values = []) {
+  return (Array.isArray(values) ? values : [])
+    .map((value) => compactDisplayText(String(value ?? '')))
+    .filter(Boolean)
+}
+
+function formatReviewList(values = [], emptyLabel = '-') {
+  const list = asNonEmptyArray(values)
+  return list.length > 0 ? list.join(', ') : emptyLabel
+}
+
+function getAuthorityAxisDecision(materialized = {}, axis = 'biometric') {
+  return axis === 'styling' ? materialized?.stylingDecision || {} : materialized?.biometricDecision || {}
+}
+
+function axisHasReviewDisplay(diagnostics = {}, axis = 'biometric') {
+  return Boolean(
+    compactDisplayText(diagnostics?.reviewDisplay?.[axis] || '')
+    || compactDisplayText(diagnostics?.candidateDisplay?.[axis] || '')
+  )
+}
+
+export function buildStep3CharacterReviewDisplayModel(character = {}) {
+  const materialized = materializeCharacterSheetAuthority(character, {
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+  })
+  const diagnostics = (
+    character?.characterSheetAuthorityV2?.diagnostics
+    && typeof character.characterSheetAuthorityV2.diagnostics === 'object'
+  )
+    ? character.characterSheetAuthorityV2.diagnostics
+    : (materialized?.diagnostics || {})
+  const biometricDecision = getAuthorityAxisDecision(materialized, 'biometric')
+  const stylingDecision = getAuthorityAxisDecision(materialized, 'styling')
+  const biometricSummary = getCharacterSheetReviewBiometricDisplay(character)
+  const stylingSummary = getCharacterSheetReviewStylingDisplay(character)
+  const approvedBiometric = compactDisplayText(materialized?.approvedPrompt?.biometric || '')
+  const approvedStyling = compactDisplayText(materialized?.approvedPrompt?.styling || '')
+  const biometricDraft = getCreativeDraftPrimaryReviewCandidate(character, 'biometric')
+  const stylingDraft = getCreativeDraftPrimaryReviewCandidate(character, 'styling')
+  const hasUsefulDraft = Boolean(
+    biometricDraft?.hasUsefulPrimaryCandidate
+    || stylingDraft?.hasUsefulPrimaryCandidate
+  )
+  const requiresReview = Boolean(
+    diagnostics?.requiresReview
+    || biometricDecision?.requiresReview
+    || stylingDecision?.requiresReview
+    || biometricDecision?.lifecycle !== 'approved'
+    || stylingDecision?.lifecycle !== 'approved'
+  )
+  const hasSourceBackedReview = Boolean(
+    axisHasReviewDisplay(diagnostics, 'biometric')
+    || axisHasReviewDisplay(diagnostics, 'styling')
+  )
+  return {
+    materialized,
+    diagnostics,
+    biometricDecision,
+    stylingDecision,
+    biometricSummary,
+    stylingSummary,
+    approvedBiometric,
+    approvedStyling,
+    biometricDraft,
+    stylingDraft,
+    hasUsefulDraft,
+    requiresReview,
+    hasSourceBackedReview,
+    productionAuthorityEmpty: !approvedBiometric && !approvedStyling,
+    unresolvedRequiredFields: asNonEmptyArray(diagnostics?.unresolvedRequiredFields),
+  }
+}
+
+export function buildStep3HumanDiagnosticsGroups({
+  latestStep3RunRecord = null,
+  characters = [],
+  visibleAnalysisWarning = '',
+} = {}) {
+  const reviewNames = new Set(asNonEmptyArray(latestStep3RunRecord?.requiresReviewCharacters))
+  ;(Array.isArray(characters) ? characters : []).forEach((character) => {
+    const model = buildStep3CharacterReviewDisplayModel(character)
+    if (model.requiresReview && character?.name) reviewNames.add(character.name)
+  })
+  const recoverySkippedNames = new Set(
+    (Array.isArray(latestStep3RunRecord?.diagnostics) ? latestStep3RunRecord.diagnostics : [])
+      .filter((entry) => entry?.passId === 'pass_2r_biometric_recovery' && entry?.status === 'failed')
+      .map((entry) => entry?.characterName || '')
+      .filter(Boolean)
+  )
+  const groups = []
+  if (reviewNames.size > 0) {
+    groups.push({
+      id: 'characters-review-needed',
+      label: `검토 필요: 인물 ${reviewNames.size}명`,
+      detail: [...reviewNames].join(', '),
+      tone: 'review',
+    })
+  }
+  if (recoverySkippedNames.size > 0) {
+    const names = [...recoverySkippedNames]
+    groups.push({
+      id: 'biometric-recovery-skipped',
+      label: `보강 생략: ${names.join(', ')} 생김새 보강`,
+      detail: '기본 분석 결과는 유지되며 보강 실패 원문은 세부 진단에만 남습니다.',
+      tone: 'degraded',
+    })
+  }
+  const warning = compactDisplayText(visibleAnalysisWarning || latestStep3RunRecord?.warningMessage || '')
+  if (warning && groups.length === 0) {
+    groups.push({
+      id: 'analysis-warning',
+      label: '검토 필요: 분석 경고 있음',
+      detail: warning,
+      tone: 'review',
+    })
+  }
+  return {
+    hasGroups: groups.length > 0,
+    groups,
+    rawWarning: warning,
+    rawDiagnostics: Array.isArray(latestStep3RunRecord?.diagnostics) ? latestStep3RunRecord.diagnostics : [],
+  }
+}
+
 function buildStep3RunRecord({
   runId = '',
   scriptHash = '',
@@ -2085,6 +2373,31 @@ function buildStep3RunRecord({
   const nonBlockingMaxTokensEntries = [...effectiveNonBlockingDiagnostics, ...optionalEnrichmentDiagnostics]
     .filter((entry) => entry.finishReason === 'MAX_TOKENS')
   const finishedAt = completedAt || new Date().toISOString()
+  const startedAtMs = Date.parse(startedAt)
+  const finishedAtMs = Date.parse(finishedAt)
+  const totalDurationMs = Number.isFinite(startedAtMs) && Number.isFinite(finishedAtMs)
+    ? Math.max(0, finishedAtMs - startedAtMs)
+    : null
+  const apiCallEntries = diagnostics.filter((entry) => entry.apiCall)
+  const cacheHitEntries = diagnostics.filter((entry) => entry.cacheHit || entry.status === 'cached')
+  const timeoutEntries = diagnostics.filter((entry) => entry.routeTimeout || entry.finishReason === 'TIMEOUT')
+  const failedEntries = diagnostics.filter((entry) => entry.status === 'failed')
+  const optionalDiagnostics = diagnostics.filter((entry) => entry.passKind === 'optional' || isStep3OptionalPass(entry.passId, entry.route))
+  const coreDiagnostics = diagnostics.filter((entry) => !(entry.passKind === 'optional' || isStep3OptionalPass(entry.passId, entry.route)))
+  const nonBlockingFailureEntries = optionalDiagnostics.filter((entry) => entry.status === 'failed' || entry.finishReason === 'TIMEOUT')
+  const perPassDurationMs = diagnostics
+    .filter((entry) => Number.isFinite(entry.durationMs))
+    .map((entry) => ({
+      passId: entry.passId,
+      itemKey: entry.itemKey,
+      route: entry.route,
+      characterName: entry.characterName,
+      status: entry.status,
+      durationMs: entry.durationMs,
+    }))
+  const slowestPasses = [...perPassDurationMs]
+    .sort((left, right) => right.durationMs - left.durationMs)
+    .slice(0, 5)
   const recallSanityGate = recallSanityError ? 'failed' : 'passed'
   const precisionSanityGate = precisionSanityError ? 'failed' : 'passed'
   return {
@@ -2112,6 +2425,18 @@ function buildStep3RunRecord({
     precisionGate: precisionSanityGate,
     maxTokensFailures: maxTokensEntries.length,
     nonBlockingMaxTokensFailures: nonBlockingMaxTokensEntries.length,
+    apiCallCount: apiCallEntries.length,
+    coreApiCallCount: coreDiagnostics.filter((entry) => entry.apiCall).length,
+    optionalApiCallCount: optionalDiagnostics.filter((entry) => entry.apiCall).length,
+    cacheHitCount: cacheHitEntries.length,
+    timeoutCount: timeoutEntries.length,
+    failedPassCount: failedEntries.length,
+    maxTokensFailureCount: maxTokensEntries.length + nonBlockingMaxTokensEntries.length,
+    nonBlockingFailureCount: nonBlockingFailureEntries.length,
+    perPassDurationMs,
+    slowestPasses,
+    forceRefresh: diagnostics.some((entry) => entry.forceRefresh),
+    totalDurationMs,
     passDiagnosticsSummary: diagnostics.map((entry) => ({
       passId: entry.passId,
       status: entry.status,
@@ -2121,6 +2446,13 @@ function buildStep3RunRecord({
       characterName: entry.characterName,
       tokenBudget: entry.tokenBudget,
       promptChars: entry.promptChars,
+      durationMs: entry.durationMs,
+      timeoutMs: entry.timeoutMs,
+      routeTimeout: entry.routeTimeout,
+      apiCall: entry.apiCall,
+      cacheHit: entry.cacheHit,
+      passKind: entry.passKind,
+      forceRefresh: entry.forceRefresh,
       retryCount: entry.retryCount,
     })),
     enrichmentDiagnostics: pipelineState?.enrichmentDiagnostics && typeof pipelineState.enrichmentDiagnostics === 'object'
@@ -2880,8 +3212,52 @@ async function runBiometricRecoveryWithRetry({
   apiKey,
   promptBuilder,
   forceRefresh = false,
+  optionalBudget = {},
+  onProgress = null,
 }) {
-  const groups = buildBiometricRecoveryGroups(targetSlots)
+  const allGroups = buildBiometricRecoveryGroups(targetSlots)
+  const maxGroups = Number.isFinite(optionalBudget.maxGroups)
+    ? Math.max(0, optionalBudget.maxGroups)
+    : allGroups.length
+  const groups = allGroups.slice(0, maxGroups)
+  allGroups.slice(maxGroups).forEach((group) => {
+    const itemKey = `${characterKey}:${routeBase}:skipped:${group.join('+')}`
+    recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', itemKey, buildPassCacheKey({
+      passId: 'pass_2r_biometric_recovery',
+      scriptHash,
+      settingsHash,
+      extraHash: simpleHash({
+        version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+        character: characterKey,
+        route: routeBase,
+        skippedTargets: group,
+      }),
+    }), {
+      route: routeBase,
+      characterName,
+      recoveryTargets: group,
+      passKind: 'optional',
+      skipReason: 'optional_budget_exceeded',
+      reason: 'optional_budget_exceeded',
+      forceRefresh: Boolean(forceRefresh),
+      tokenBudget: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+      promptChars: 0,
+      timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+    })
+    if (typeof onProgress === 'function') {
+      onProgress({
+        type: 'completed',
+        passId: 'pass_2r_biometric_recovery',
+        route: routeBase,
+        characterName,
+        currentPassLabel: getStep3PassLabel('pass_2r_biometric_recovery', routeBase),
+        status: 'skipped',
+        finishReason: 'SKIPPED',
+        cacheHit: false,
+        apiCall: false,
+      })
+    }
+  })
   if (groups.length === 0) return buildEmptyBiometricRecoverySlots()
 
   const runGroup = async ({
@@ -2934,6 +3310,8 @@ async function runBiometricRecoveryWithRetry({
           recoveryTargets: slots,
         },
         forceRefresh,
+        timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+        onProgress,
       })
     } catch (error) {
       if (!isStep3MaxTokensError(error)) throw error
@@ -2996,6 +3374,8 @@ async function runBiometricRecoveryWithRetry({
           recoveryTargets: slots,
         },
         forceRefresh,
+        timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+        onProgress,
       })
     }
   }
@@ -3371,6 +3751,22 @@ function EmotionSlot({ emotion, imageUrl, onUpload }) {
 }
 
 // ─── 캐릭터 카드 ─────────────────────────────────────────────────────────────
+function ReviewStatusBadge({ children, tone = 'neutral' }) {
+  const toneClass = {
+    approved: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300',
+    review: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
+    source: 'bg-sky-500/10 border-sky-500/30 text-sky-300',
+    draft: 'bg-violet-500/10 border-violet-500/30 text-violet-300',
+    diagnostic: 'bg-gray-800 border-gray-700 text-gray-400',
+    neutral: 'bg-gray-800 border-gray-700 text-gray-400',
+  }[tone] || 'bg-gray-800 border-gray-700 text-gray-400'
+  return (
+    <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] leading-none ${toneClass}`}>
+      {children}
+    </span>
+  )
+}
+
 function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
   const entry = draft && typeof draft === 'object' ? draft : {}
   const blockers = Array.isArray(entry.approvalBlockers) ? entry.approvalBlockers.filter(Boolean) : []
@@ -3378,7 +3774,7 @@ function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
     <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-2">
       <div className="flex flex-wrap items-center gap-1 text-[10px] text-amber-200/90">
         <span className="font-medium">{slotLabel} AI draft</span>
-        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/30">review-only</span>
+        <ReviewStatusBadge tone="draft">AI draft review-only</ReviewStatusBadge>
         <span className="px-1.5 py-0.5 rounded bg-gray-800/70 border border-gray-700">not official authority</span>
       </div>
       {entry.hasUsefulPrimaryCandidate ? (
@@ -3422,15 +3818,10 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   const [generating, setGenerating]   = useState(false)
   const [genError, setGenError]       = useState(null)
   const activeEmotions = getCharacterEmotionSelectionState(character)
-  const displayBiometric = getCharacterSheetReviewBiometricDisplay(character)
-  const displayStyling = getCharacterSheetReviewStylingDisplay(character)
-  const authorityDiagnostics = (
-    character?.characterSheetAuthorityV2?.diagnostics && typeof character.characterSheetAuthorityV2.diagnostics === 'object'
-  )
-    ? character.characterSheetAuthorityV2.diagnostics
-    : (materializeCharacterSheetAuthority(character, {
-      detailTier: character?.characterSheetPrincipleState?.detailTier || '',
-    })?.diagnostics || {})
+  const reviewDisplayModel = buildStep3CharacterReviewDisplayModel(character)
+  const displayBiometric = reviewDisplayModel.biometricSummary
+  const displayStyling = reviewDisplayModel.stylingSummary
+  const authorityDiagnostics = reviewDisplayModel.diagnostics
   const biometricUnknownStateLabel = (
     !displayBiometric
     && !(authorityDiagnostics?.reviewDisplay?.biometric || '').trim()
@@ -3443,8 +3834,12 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     && !(authorityDiagnostics?.candidateDisplay?.styling || '').trim()
     && (authorityDiagnostics?.valueState?.styling || '') === 'unknown'
   ) ? '\uD655\uC815 \uAC00\uB2A5\uD55C \uC678\uD615 \uADFC\uAC70 \uBD80\uC871' : ''
-  const biometricCreativeDraft = getCreativeDraftPrimaryReviewCandidate(character, 'biometric')
-  const stylingCreativeDraft = getCreativeDraftPrimaryReviewCandidate(character, 'styling')
+  const biometricCreativeDraft = reviewDisplayModel.biometricDraft
+  const stylingCreativeDraft = reviewDisplayModel.stylingDraft
+  const approvedAuthorityStatus = {
+    biometric: reviewDisplayModel.approvedBiometric ? 'approved' : (reviewDisplayModel.biometricDecision?.lifecycle || 'needs_review'),
+    styling: reviewDisplayModel.approvedStyling ? 'approved' : (reviewDisplayModel.stylingDecision?.lifecycle || 'needs_review'),
+  }
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
@@ -3516,12 +3911,19 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 className="w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1 text-base font-semibold text-white focus:outline-none"
               />
             ) : (
-              <div className="flex items-center gap-2 group">
-                <h3 className="text-base font-semibold text-white">{character.name}</h3>
-                <button onClick={() => { setNameVal(character.name); setEditingName(true) }}
-                  className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400">
-                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                </button>
+              <div className="group">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-semibold text-white">{character.name}</h3>
+                  <button onClick={() => { setNameVal(character.name); setEditingName(true) }}
+                    className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400">
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                  </button>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  <ReviewStatusBadge tone="approved">final character</ReviewStatusBadge>
+                  {reviewDisplayModel.requiresReview && <ReviewStatusBadge tone="review">review needed</ReviewStatusBadge>}
+                  {reviewDisplayModel.hasSourceBackedReview && <ReviewStatusBadge tone="source">source-backed review</ReviewStatusBadge>}
+                </div>
               </div>
             )}
             {/* 생체 특성 (Biometric) */}
@@ -3544,7 +3946,6 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   </button>
                 </div>
               )}
-              <CreativeDraftReadOnlyPanel slotLabel="Biometric" draft={biometricCreativeDraft} />
             </div>
             {/* 스타일링 (Styling) */}
             <div className="mt-1">
@@ -3566,8 +3967,57 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   </button>
                 </div>
               )}
-              <CreativeDraftReadOnlyPanel slotLabel="Styling" draft={stylingCreativeDraft} />
             </div>
+            {reviewDisplayModel.productionAuthorityEmpty && (
+              <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-[11px] text-amber-200/80 leading-relaxed">
+                Review display only. Production authority is empty until this character is edited or approved through the existing manual override path.
+              </div>
+            )}
+            <details className="mt-3 rounded-lg border border-gray-800 bg-black/20">
+              <summary className="cursor-pointer list-none px-3 py-2 flex items-center justify-between gap-3 text-xs text-gray-400 hover:text-gray-200">
+                <span>세부 진단 보기</span>
+                <span className="flex flex-wrap justify-end gap-1">
+                  {reviewDisplayModel.hasUsefulDraft && <ReviewStatusBadge tone="draft">AI draft review-only</ReviewStatusBadge>}
+                  <ReviewStatusBadge tone="diagnostic">diagnostics-only</ReviewStatusBadge>
+                </span>
+              </summary>
+              <div className="px-3 pb-3 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-gray-400">
+                  <div className="rounded-md bg-gray-900/70 border border-gray-800 p-2">
+                    <div className="text-gray-300 font-medium mb-1">Biometric authority</div>
+                    <div>status: {approvedAuthorityStatus.biometric}</div>
+                    <div>source: {reviewDisplayModel.biometricDecision?.selectedSource || '-'}</div>
+                  </div>
+                  <div className="rounded-md bg-gray-900/70 border border-gray-800 p-2">
+                    <div className="text-gray-300 font-medium mb-1">Styling authority</div>
+                    <div>status: {approvedAuthorityStatus.styling}</div>
+                    <div>source: {reviewDisplayModel.stylingDecision?.selectedSource || '-'}</div>
+                  </div>
+                </div>
+                {(authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric || authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling) && (
+                  <div className="rounded-md bg-sky-500/5 border border-sky-500/20 p-2 text-[11px] text-sky-100/80 space-y-1">
+                    <div className="font-medium text-sky-200">Source-backed detected/recovery display</div>
+                    {(authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric) && (
+                      <div>Biometric: {authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric}</div>
+                    )}
+                    {(authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling) && (
+                      <div>Styling: {authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling}</div>
+                    )}
+                  </div>
+                )}
+                {reviewDisplayModel.unresolvedRequiredFields.length > 0 && (
+                  <div className="rounded-md bg-amber-500/5 border border-amber-500/20 p-2 text-[11px] text-amber-100/80">
+                    blockers/reasons: {reviewDisplayModel.unresolvedRequiredFields.join(', ')}
+                  </div>
+                )}
+                {(biometricCreativeDraft?.hasCreativeDraft || stylingCreativeDraft?.hasCreativeDraft) && (
+                  <div className="space-y-2">
+                    {biometricCreativeDraft?.hasCreativeDraft && <CreativeDraftReadOnlyPanel slotLabel="Biometric" draft={biometricCreativeDraft} />}
+                    {stylingCreativeDraft?.hasCreativeDraft && <CreativeDraftReadOnlyPanel slotLabel="Styling" draft={stylingCreativeDraft} />}
+                  </div>
+                )}
+              </div>
+            </details>
           </div>
           <button onClick={onDelete}
             className="p-1.5 rounded-lg text-gray-700 hover:text-red-400 hover:bg-red-400/10 transition-colors flex-shrink-0">
@@ -4170,6 +4620,11 @@ function LocationCard({ location, onUpdate, onDelete }) {
   const [editing, setEditing] = useState(false)
   const [nameVal, setNameVal] = useState(location.name)
   const [descVal, setDescVal] = useState(location.description)
+  const sourceBlockIds = asNonEmptyArray(location.sourceBlockIds || location.evidenceBlockIds)
+  const sceneIds = asNonEmptyArray(location.sceneIds)
+  const route = compactDisplayText(location.route || '')
+  const sourcePass = compactDisplayText(location.sourcePass || '')
+  const evidenceSummary = compactDisplayText(location.evidenceSummary || location.evidence_summary || '')
 
   if (editing) return (
     <div className="bg-gray-900 border border-brand-500/50 rounded-xl p-4 flex flex-col gap-3">
@@ -4190,8 +4645,23 @@ function LocationCard({ location, onUpdate, onDelete }) {
       <div className="w-8 h-8 rounded-lg bg-gray-800 flex items-center justify-center flex-shrink-0 text-sm">📍</div>
       <div className="flex-1 min-w-0">
         <div className="font-medium text-sm text-white">{location.name}</div>
-        <div className="text-xs text-gray-500 mt-0.5 leading-relaxed">{location.description}</div>
-        <div className="mt-1 text-xs text-gray-700 italic">프롬프트 텍스트에만 사용 · 이미지 생성 없음</div>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {sourceBlockIds.length > 0 && <ReviewStatusBadge tone="source">source-backed</ReviewStatusBadge>}
+          {route && <ReviewStatusBadge tone="diagnostic">{route}</ReviewStatusBadge>}
+        </div>
+        <div className="text-xs text-gray-500 mt-1 leading-relaxed line-clamp-2">{location.description}</div>
+        <details className="mt-2 rounded-lg border border-gray-800 bg-black/20">
+          <summary className="cursor-pointer list-none px-2.5 py-1.5 text-[11px] text-gray-500 hover:text-gray-300">
+            location evidence details
+          </summary>
+          <div className="px-2.5 pb-2 text-[11px] text-gray-500 space-y-1">
+            <div>sourceBlockIds: {formatReviewList(sourceBlockIds)}</div>
+            <div>sceneIds: {formatReviewList(sceneIds)}</div>
+            <div>sourcePass: {sourcePass || '-'}</div>
+            <div>route: {route || '-'}</div>
+            {evidenceSummary && <div>evidence summary: {evidenceSummary}</div>}
+          </div>
+        </details>
       </div>
       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
         <button onClick={() => { setNameVal(location.name); setDescVal(location.description); setEditing(true) }}
@@ -4401,7 +4871,22 @@ function AddLocationForm({ onAdd, onCancel, script, apiKey }) {
 }
 
 // ─── 로딩 상태 ────────────────────────────────────────────────────────────────
-function LoadingState({ emoji, title, sub }) {
+function formatElapsedTime(ms = 0) {
+  const safeMs = Math.max(0, Number.isFinite(ms) ? ms : 0)
+  const totalSeconds = Math.floor(safeMs / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
+}
+
+function LoadingState({ emoji, title, sub, progress = null, now = Date.now() }) {
+  const startedAtMs = Date.parse(progress?.startedAt || '')
+  const currentPassStartedAtMs = Date.parse(progress?.currentPassStartedAt || '')
+  const elapsedMs = Number.isFinite(startedAtMs) ? now - startedAtMs : 0
+  const currentPassElapsedMs = Number.isFinite(currentPassStartedAtMs) ? now - currentPassStartedAtMs : 0
+  const showSoftWarning = elapsedMs >= STEP3_SOFT_STUCK_WARNING_MS || currentPassElapsedMs >= STEP3_SOFT_STUCK_WARNING_MS
+  const showLongWarning = elapsedMs >= STEP3_LONG_STUCK_WARNING_MS
+  const completed = progress?.completedPassCount ?? 0
   return (
     <div className="max-w-3xl mx-auto px-4 pb-12 flex flex-col items-center justify-center py-20 gap-6">
       <div className="relative w-16 h-16">
@@ -4413,6 +4898,28 @@ function LoadingState({ emoji, title, sub }) {
         <p className="text-gray-300 font-medium mb-1">{title}</p>
         <p className="text-gray-600 text-sm">{sub}</p>
       </div>
+      {progress && (
+        <div className="w-full max-w-xl rounded-xl border border-gray-800 bg-gray-900/70 p-4 text-left">
+          <div className="text-sm font-medium text-gray-200">{progress.currentPassLabel || '분석 중: 준비'}</div>
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-400">
+            <div>현재 단계 ID: {progress.currentPassId || '-'}</div>
+            <div>현재 경로: {progress.currentRoute || '-'}</div>
+            <div>대상 인물: {progress.currentCharacterName || '-'}</div>
+            <div>경과 시간: {formatElapsedTime(elapsedMs)}</div>
+            <div>완료된 단계: {completed}</div>
+            <div>마지막 완료 단계: {progress.lastCompletedPass || '-'}</div>
+            <div>완료된 API 호출: {progress.apiCallCount || 0}</div>
+            <div>캐시 재사용: {progress.cacheHitCount || 0}</div>
+          </div>
+          {showSoftWarning && (
+            <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              {showLongWarning
+                ? '분석이 3분 이상 걸리고 있습니다. 지금까지 완료된 단계는 진단 기록에 남아 있으며, 선택 보강 단계가 네트워크/API 응답을 기다리는 중일 수 있습니다.'
+                : '이 단계가 오래 걸리고 있습니다. 네트워크/API 응답 대기 중일 수 있습니다.'}
+            </div>
+          )}
+        </div>
+      )}
       {[70, 100, 55].map((w, i) => (
         <div key={i} className="w-full max-w-md bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-2">
           <div className="h-4 bg-gray-800 rounded animate-pulse" style={{ width: w + 'px' }} />
@@ -4431,6 +4938,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   )
   const [analysisError, setAnalysisError] = useState(null)
   const [analysisWarning, setAnalysisWarning] = useState(null)
+  const [analysisProgress, setAnalysisProgress] = useState(null)
+  const [analysisClockNow, setAnalysisClockNow] = useState(Date.now())
   const [verificationStatus, setVerificationStatus] = useState('idle')
   const [verificationRuns, setVerificationRuns] = useState([])
   const [splitError,    setSplitError]    = useState(null)
@@ -4440,6 +4949,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   const verificationInFlightRef = useRef(false)
   const verificationPendingQueueRef = useRef([])
   const runAnalysisInFlightRef = useRef(null)
+  const analysisProgressRef = useRef(null)
 
   const characters = data.characters || []
   const locations  = data.locations  || []
@@ -4449,8 +4959,19 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     ? latestStep3RunRecord.warningMessage.trim()
     : ''
   const visibleAnalysisWarning = analysisWarning || persistedAnalysisWarning || null
+  const humanDiagnosticsGroups = buildStep3HumanDiagnosticsGroups({
+    latestStep3RunRecord,
+    characters,
+    visibleAnalysisWarning,
+  })
   const verificationSummary = buildStep3VerificationSummary(verificationRuns)
   const verificationInProgress = isVerificationHarnessRunningStatus(verificationStatus)
+
+  useEffect(() => {
+    if (status !== 'analyzing') return undefined
+    const intervalId = window.setInterval(() => setAnalysisClockNow(Date.now()), 5000)
+    return () => window.clearInterval(intervalId)
+  }, [status])
 
   // 1차 분석 — AI로 인물·장소 추출
   const runAnalysis = useCallback(async (options = {}) => {
@@ -4458,6 +4979,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       return runAnalysisInFlightRef.current
     }
     const forceRefresh = options && typeof options === 'object' && options.forceRefresh === true
+    const forceOptionalRefresh = options && typeof options === 'object' && options.forceOptionalRefresh === true
 
     const executionPromise = (async () => {
       if (!apiKey) {
@@ -4472,6 +4994,54 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       pipelineState.passDiagnostics = {}
       const runStartedAt = new Date().toISOString()
       const runId = `step3_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      const updateStep3Progress = (entry = {}) => {
+        const previous = analysisProgressRef.current || {
+          runId,
+          startedAt: runStartedAt,
+          currentPassLabel: '분석 중: 준비',
+          currentPassId: '',
+          currentCharacterName: '',
+          completedPassCount: 0,
+          lastCompletedPass: '',
+          apiCallCount: 0,
+          cacheHitCount: 0,
+          forceRefresh,
+          currentRoute: '',
+        }
+        const next = {
+          ...previous,
+          runId,
+          startedAt: previous.startedAt || runStartedAt,
+          forceRefresh,
+        }
+        if (entry.type === 'started') {
+          next.currentPassLabel = entry.currentPassLabel || getStep3PassLabel(entry.passId, entry.route)
+          next.currentPassId = entry.passId || ''
+          next.currentCharacterName = entry.characterName || ''
+          next.currentRoute = entry.route || ''
+          next.currentPassStartedAt = entry.startedAt || new Date().toISOString()
+        } else if (entry.type === 'completed') {
+          next.completedPassCount = (next.completedPassCount || 0) + 1
+          next.lastCompletedPass = entry.currentPassLabel || getStep3PassLabel(entry.passId, entry.route)
+          next.lastCompletedStatus = entry.status || ''
+          next.lastCompletedFinishReason = entry.finishReason || ''
+          if (entry.apiCall) next.apiCallCount = (next.apiCallCount || 0) + 1
+          if (entry.cacheHit) next.cacheHitCount = (next.cacheHitCount || 0) + 1
+        } else if (entry.type === 'phase') {
+          next.currentPassLabel = entry.currentPassLabel || next.currentPassLabel
+          next.currentPassId = entry.passId || next.currentPassId || ''
+          next.currentCharacterName = entry.characterName || ''
+          next.currentRoute = entry.route || ''
+        }
+        analysisProgressRef.current = next
+        setAnalysisProgress(next)
+      }
+      const runObservedStructuredPass = (passOptions) => runCachedStructuredPass({
+        ...passOptions,
+        onProgress: updateStep3Progress,
+      })
+      setAnalysisClockNow(Date.now())
+      updateStep3Progress({ type: 'phase', currentPassLabel: '분석 중: 준비' })
       let scriptHash = ''
       let recallSanityError = ''
       let precisionSanityError = ''
@@ -4551,7 +5121,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       }
       let characterIndexOutput
       try {
-        characterIndexOutput = await runCachedStructuredPass({
+        characterIndexOutput = await runObservedStructuredPass({
           pipelineState,
           passId: 'pass_0_character_index',
           cacheKey: buildPassCacheKey({
@@ -4584,7 +5154,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       let locationEvidenceOutput
       let locationPassRouteHint = 'world_locations_full'
       try {
-        locationEvidenceOutput = await runCachedStructuredPass({
+        locationEvidenceOutput = await runObservedStructuredPass({
           pipelineState,
           passId: 'pass_1b_world_locations',
           cacheKey: buildPassCacheKey({
@@ -4606,7 +5176,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         if (isStep3MaxTokensError(error)) {
           try {
             locationPassRouteHint = 'world_evidence_minimal_places_retry'
-            locationEvidenceOutput = await runCachedStructuredPass({
+            locationEvidenceOutput = await runObservedStructuredPass({
               pipelineState,
               passId: 'pass_1b_world_locations',
               cacheKey: buildPassCacheKey({
@@ -4672,7 +5242,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       let worldDiagnosticsOutput
       let worldDiagnosticsRouteHint = 'world_diagnostics_full'
       try {
-        worldDiagnosticsOutput = await runCachedStructuredPass({
+        worldDiagnosticsOutput = await runObservedStructuredPass({
           pipelineState,
           passId: 'pass_1b_world_evidence',
           cacheKey: buildPassCacheKey({
@@ -4863,6 +5433,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const analysisCharacterIndexEntries = characterIndexEntries
         .sort((left, right) => scoreStep3AnalysisCandidate(right, existingAliasMap) - scoreStep3AnalysisCandidate(left, existingAliasMap))
         .slice(0, STEP3_MAX_CHARACTER_ANALYSIS_TARGETS)
+      updateStep3Progress({
+        type: 'phase',
+        currentPassLabel: '분석 중: 인물 증거 수집',
+      })
       pipelineState.candidateDiagnostics = {
         ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
         analysisTargetSelection: {
@@ -4889,7 +5463,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         const subsetBlocks = selectCharacterEvidenceSubsetBlocks(blocks, indexEntry, tier)
         const itemKey = normalizeNameToken(indexEntry?.name) || `character_${simpleHash(indexEntry)}`
         try {
-          const output = await runCachedStructuredPass({
+          const output = await runObservedStructuredPass({
             pipelineState,
             passId: 'pass_1a_character_evidence',
             itemKey,
@@ -4927,7 +5501,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           if (isStep3MaxTokensError(error)) {
             try {
               const retryBlocks = subsetBlocks.slice(0, 4)
-              const retryOutput = await runCachedStructuredPass({
+              const retryOutput = await runObservedStructuredPass({
                 pipelineState,
                 passId: 'pass_1a_character_evidence',
                 itemKey,
@@ -5033,6 +5607,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       }
       const evidenceCharacters = Array.isArray(evidenceParsed.characters) ? evidenceParsed.characters : []
       const biometric2rInfluenceByName = new Map()
+      let optionalRecoveryCharacterCount = 0
       const draftCharacters = await Promise.all(evidenceCharacters.map(async (characterEvidence) => {
         const evidenceSummary = buildEvidenceSummary(characterEvidence, { compact: true, maxCandidates: 2, includeBlockIds: false })
         const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence, {
@@ -5057,7 +5632,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             : [],
         })
         try {
-          const synthesized = await runCachedStructuredPass({
+          const synthesized = await runObservedStructuredPass({
             pipelineState,
             passId: 'pass_2_character_synthesis',
             itemKey: characterKey,
@@ -5094,13 +5669,50 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           let biometric = synthesized.biometric_description_en?.trim() || characterEvidence.biometric_hint_en || ''
           let recoveredBiometricSlots = null
           const recoveryTargetSlots = collectBiometricRecoveryTargets(biometric)
-          if (shouldRunBiometricRecovery({
+          const shouldRunRecovery = shouldRunBiometricRecovery({
             characterEvidence,
             priorCharacter,
             biometric,
             recoveryTargetSlots,
             synthesizedBaseStyling: synthesized.base_styling_core_en?.trim() || synthesized.styling_description_en?.trim() || '',
-          })) {
+          })
+          if (shouldRunRecovery && optionalRecoveryCharacterCount >= STEP3_OPTIONAL_RECOVERY_CHARACTER_LIMIT) {
+            const recoveryItemKey = `${characterKey}:biometric_recovery:skipped`
+            recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', recoveryItemKey, buildPassCacheKey({
+              passId: 'pass_2r_biometric_recovery',
+              scriptHash,
+              settingsHash,
+              extraHash: simpleHash({
+                version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+                character: characterKey,
+                route: 'biometric_recovery',
+                skippedTargets: recoveryTargetSlots,
+              }),
+            }), {
+              route: 'biometric_recovery',
+              characterName: characterEvidence?.name || '',
+              recoveryTargets: recoveryTargetSlots,
+              passKind: 'optional',
+              skipReason: 'optional_budget_exceeded',
+              reason: 'optional_budget_exceeded',
+              forceRefresh: Boolean(forceOptionalRefresh),
+              tokenBudget: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+              promptChars: 0,
+              timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+            })
+            updateStep3Progress({
+              type: 'completed',
+              passId: 'pass_2r_biometric_recovery',
+              route: 'biometric_recovery',
+              characterName: characterEvidence?.name || '',
+              currentPassLabel: getStep3PassLabel('pass_2r_biometric_recovery', 'biometric_recovery'),
+              status: 'skipped',
+              finishReason: 'SKIPPED',
+              cacheHit: false,
+              apiCall: false,
+            })
+          } else if (shouldRunRecovery) {
+            optionalRecoveryCharacterCount += 1
             try {
               const recovered = await runBiometricRecoveryWithRetry({
                 pipelineState,
@@ -5133,6 +5745,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                   currentTargetSlots
                 ),
                 forceRefresh,
+                optionalBudget: {
+                  maxGroups: STEP3_OPTIONAL_RECOVERY_GROUP_LIMIT,
+                },
+                onProgress: updateStep3Progress,
               })
               const recoveredBiometric = composeBiometricDescriptionFromSlots({
                 faceStructureHintEn: recovered.faceStructureHintEn || '',
@@ -5214,12 +5830,32 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           data.customStyleDescription || '',
           data.backgrounds || []
         )
-        const refined = await generateStructuredText({
+        const characterKey = normalizeNameToken(characterEvidence?.name) || `character_${simpleHash(characterEvidence)}`
+        const refined = await runObservedStructuredPass({
+          pipelineState,
+          passId: 'pass_2_character_refinement',
+          itemKey: characterKey,
+          cacheKey: buildPassCacheKey({
+            passId: 'pass_2_character_refinement',
+            scriptHash,
+            settingsHash,
+            extraHash: simpleHash({
+              version: STEP3_PASS_VERSIONS.pass_2_character_synthesis,
+              character: characterKey,
+              evidence: characterEvidence,
+            }),
+          }),
           prompt: refinedPrompt,
           apiKey,
           schema: CHARACTER_DESCRIPTION_SCHEMA,
           maxOutputTokens: 8192,
           temperature: 0.2,
+          transform: (parsed) => parsed,
+          diagnosticMeta: {
+            route: 'character_refinement',
+            characterName: characterEvidence?.name || '',
+          },
+          forceRefresh,
         })
         return {
           name: characterEvidence.name,
@@ -5288,8 +5924,41 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         if (!peer) return
         overlapTargets.set(targetKey, { target, peer, overlap: 0 })
       })
-      if (overlapTargets.size > 0) {
-        await Promise.all([...overlapTargets.values()].map(async ({ target, peer }) => {
+      const contrastiveTargets = [...overlapTargets.values()]
+        .filter(({ target, overlap }) => {
+          const targetEvidence = evidenceByName.get(normalizeNameToken(target?.name)) || {}
+          const targetTier = target?.characterSheetPrincipleState?.detailTier || determineCharacterTier(targetEvidence, authorityInputCharacters)
+          const coverage = Object.values(hasBiometricSlotCoverage(target?.biometric_description_en || '')).filter(Boolean).length
+          return targetTier === 'A' && (overlap >= 4 || coverage < 6)
+        })
+        .slice(0, STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT)
+      ;[...overlapTargets.values()].slice(STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT).forEach(({ target }) => {
+        const targetKey = normalizeNameToken(target?.name)
+        if (!targetKey) return
+        recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', `${targetKey}:contrastive:skipped`, buildPassCacheKey({
+          passId: 'pass_2r_biometric_recovery',
+          scriptHash,
+          settingsHash,
+          extraHash: simpleHash({
+            version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+            target: targetKey,
+            route: 'contrastive_biometric_recovery',
+            skipped: true,
+          }),
+        }), {
+          route: 'contrastive_biometric_recovery',
+          characterName: target?.name || '',
+          passKind: 'optional',
+          skipReason: 'optional_budget_exceeded',
+          reason: 'optional_budget_exceeded',
+          forceRefresh: Boolean(forceOptionalRefresh),
+          tokenBudget: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+          promptChars: 0,
+          timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+        })
+      })
+      if (contrastiveTargets.length > 0) {
+        await Promise.all(contrastiveTargets.map(async ({ target, peer }) => {
           const targetKey = normalizeNameToken(target?.name)
           const targetEvidence = evidenceByName.get(targetKey)
           const targetDraft = draftByName.get(targetKey)
@@ -5344,7 +6013,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 currentPriorSummary,
                 currentTargetSlots
               ),
-              forceRefresh,
+              forceRefresh: forceOptionalRefresh,
+              optionalBudget: {
+                maxGroups: Math.min(2, STEP3_OPTIONAL_RECOVERY_GROUP_LIMIT),
+              },
+              onProgress: updateStep3Progress,
             })
             const recoveredBiometric = composeBiometricDescriptionFromSlots({
               faceStructureHintEn: recovered.faceStructureHintEn || '',
@@ -5402,7 +6075,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const proposalEligibility = buildRecurringMainProposalEligibility(stabilized.characters || [])
       const proposalTargets = proposalEligibility
         .filter((entry) => entry.eligible)
-        .slice(0, STEP3_MAX_PROPOSAL_TARGETS)
+        .slice(0, Math.min(STEP3_MAX_PROPOSAL_TARGETS, STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT))
       const proposalTargetNames = new Set(proposalTargets.map((entry) => normalizeNameToken(entry?.name)))
       const nextProposalState = {}
       await Promise.all(proposalTargets.map(async (entry) => {
@@ -5417,7 +6090,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         const evidenceSummary = buildEvidenceSummary(characterEvidence)
         const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence)
         try {
-          const proposalResult = await runCachedStructuredPass({
+          const proposalResult = await runObservedStructuredPass({
             pipelineState,
             passId: 'pass_3_recurring_main_proposal',
             itemKey: characterKey,
@@ -5448,7 +6121,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             schema: STEP3_RECURRING_MAIN_PROPOSAL_SCHEMA,
             maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_3_recurring_main_proposal,
             transform: (parsed) => parsed,
-            forceRefresh,
+            forceRefresh: forceOptionalRefresh,
           })
           const previousEntry = previousProposalState[characterKey] || {}
           nextProposalState[characterKey] = {
@@ -5488,6 +6161,28 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           passStatus: entry.eligible ? 'skipped' : 'not_required',
           characterName: entry.name,
         }
+        if (entry.eligible) {
+          recordPassSkipped(pipelineState, 'pass_3_recurring_main_proposal', characterKey, buildPassCacheKey({
+            passId: 'pass_3_recurring_main_proposal',
+            scriptHash,
+            settingsHash,
+            extraHash: simpleHash({
+              version: STEP3_PASS_VERSIONS.pass_3_recurring_main_proposal,
+              character: characterKey,
+              skipped: true,
+            }),
+          }), {
+            route: 'recurring_main_proposal',
+            characterName: entry.name || '',
+            passKind: 'optional',
+            skipReason: 'optional_budget_exceeded',
+            reason: 'optional_budget_exceeded',
+            forceRefresh: Boolean(forceOptionalRefresh),
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_3_recurring_main_proposal,
+            promptChars: 0,
+            timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+          })
+        }
       })
       pipelineState.proposalStateByCharacter = nextProposalState
       const existingCharacterByName = new Map(
@@ -5506,12 +6201,73 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         name: entry?.name || '',
         stylingSignature: entry?.base_styling_core_en || entry?.styling_description_en || '',
       }))
-      await Promise.all(creativeLaneCharacters.map(async (stabilizedCharacter, index) => {
+      const creativeLaneRunTargets = creativeLaneCharacters.slice(0, STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT)
+      creativeLaneCharacters.slice(STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT).forEach((character) => {
+        const characterName = character?.name || ''
+        const characterKey = normalizeNameToken(characterName)
+        if (!characterKey) return
+        recordPassSkipped(pipelineState, CREATIVE_STYLING_LANE_PASS_ID, characterKey, buildPassCacheKey({
+          passId: CREATIVE_STYLING_LANE_PASS_ID,
+          scriptHash,
+          settingsHash,
+          extraHash: simpleHash({
+            version: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+            character: characterKey,
+            skipped: true,
+          }),
+        }), {
+          route: 'creative_styling_generation_lane',
+          characterName,
+          passKind: 'optional',
+          skipReason: 'optional_budget_exceeded',
+          reason: 'optional_budget_exceeded',
+          forceRefresh: Boolean(forceOptionalRefresh),
+          tokenBudget: STEP3_TOKEN_BUDGETS.pass_2c_creative_styling_generation,
+          promptChars: 0,
+          timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+        })
+      })
+      await Promise.all(creativeLaneRunTargets.map(async (stabilizedCharacter, index) => {
         const characterName = stabilizedCharacter?.name || ''
         const characterKey = normalizeNameToken(characterName)
         if (!characterKey) return
         const characterEvidence = evidenceByName.get(characterKey) || {}
         const existingCharacter = existingCharacterByName.get(characterKey) || {}
+        const existingStylingDraft = getCreativeDraftPrimaryReviewCandidate(existingCharacter, 'styling')
+        if (existingStylingDraft?.hasUsefulPrimaryCandidate) {
+          recordPassSkipped(pipelineState, CREATIVE_STYLING_LANE_PASS_ID, characterKey, buildPassCacheKey({
+            passId: CREATIVE_STYLING_LANE_PASS_ID,
+            scriptHash,
+            settingsHash,
+            extraHash: simpleHash({
+              version: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+              character: characterKey,
+              reason: 'higher_priority_display_available',
+            }),
+          }), {
+            route: 'creative_styling_generation_lane',
+            characterName,
+            passKind: 'optional',
+            skipReason: 'higher_priority_display_available',
+            reason: 'higher_priority_display_available',
+            forceRefresh: Boolean(forceOptionalRefresh),
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_2c_creative_styling_generation,
+            promptChars: 0,
+            timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+          })
+          updateStep3Progress({
+            type: 'completed',
+            passId: CREATIVE_STYLING_LANE_PASS_ID,
+            route: 'creative_styling_generation_lane',
+            characterName,
+            currentPassLabel: getStep3PassLabel(CREATIVE_STYLING_LANE_PASS_ID, 'creative_styling_generation_lane'),
+            status: 'skipped',
+            finishReason: 'SKIPPED',
+            cacheHit: false,
+            apiCall: false,
+          })
+          return
+        }
         const scriptContext = buildCharacterContextFromEvidence(script, blocks, characterEvidence, {
           maxEvidenceBlocks: 6,
           windowRadius: 0,
@@ -5582,7 +6338,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           const attemptContext = compactMode ? { ...creativeContext, compactMode: true } : creativeContext
           const prompt = buildCreativeStylingGenerationPrompt(attemptContext)
           const promptChars = typeof prompt === 'string' ? prompt.length : 0
-          await runCachedStructuredPass({
+          await runObservedStructuredPass({
             pipelineState,
             passId: CREATIVE_STYLING_LANE_PASS_ID,
             itemKey: characterKey,
@@ -5624,7 +6380,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               primaryPromptChars: primaryPromptChars || promptChars,
               compactRetryPromptChars: compactMode ? promptChars : 0,
             },
-            forceRefresh,
+            forceRefresh: forceOptionalRefresh,
           })
           return promptChars
         }
@@ -6438,7 +7194,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     onChange({ ...data, props: [...props, newProp] })
   }
 
-  if (status === 'analyzing') return <LoadingState emoji="🔍" title="인물·장소 분석 중" sub="AI가 대본 전체를 읽고 인물과 장소를 추출합니다" />
+  if (status === 'analyzing') return <LoadingState emoji="🔍" title={analysisProgress?.currentPassLabel || '인물·장소 분석 중'} sub="현재 단계, 경과 시간, 완료된 API 호출, 캐시 재사용 여부를 표시합니다." progress={analysisProgress} now={analysisClockNow} />
   if (status === 'splitting') return <LoadingState emoji="✂️" title="장면 분할 중" sub="AI가 이미지 1장 단위로 장면을 분리합니다" />
   if (status === 'error') return (
     <div className="max-w-3xl mx-auto px-4 py-20 text-center">
@@ -6497,10 +7253,28 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors"
         >재분석</button>
       </div>
-      {visibleAnalysisWarning && (
+      {humanDiagnosticsGroups.hasGroups && (
         <div className="mb-8 p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl">
-          <div className="text-sm font-medium text-amber-300 mb-1">일부 보강은 생략되고 기본 결과로 계속 진행했습니다</div>
-          <div className="text-xs text-amber-100/80">{visibleAnalysisWarning}</div>
+          <div className="text-sm font-medium text-amber-300 mb-2">Step3 review status</div>
+          <div className="flex flex-wrap gap-2">
+            {humanDiagnosticsGroups.groups.map((group) => (
+              <div key={group.id} className="rounded-lg border border-amber-500/20 bg-black/20 px-3 py-2">
+                <div className="text-xs font-medium text-amber-100">{group.label}</div>
+                {group.detail && <div className="text-[11px] text-amber-100/60 mt-0.5">{group.detail}</div>}
+              </div>
+            ))}
+          </div>
+          <details className="mt-3">
+            <summary className="cursor-pointer list-none text-xs text-amber-200/80 hover:text-amber-100">세부 진단 보기</summary>
+            <div className="mt-2 rounded-lg border border-amber-500/20 bg-black/20 p-2 text-[11px] text-amber-100/70 space-y-1">
+              {humanDiagnosticsGroups.rawWarning && <div>warning: {humanDiagnosticsGroups.rawWarning}</div>}
+              {humanDiagnosticsGroups.rawDiagnostics.slice(-6).map((entry, index) => (
+                <div key={`${entry?.passId || 'pass'}_${entry?.itemKey || 'item'}_${index}`}>
+                  {entry?.passId || '-'} / {entry?.route || '-'} / {entry?.status || '-'} {entry?.characterName ? `/ ${entry.characterName}` : ''}
+                </div>
+              ))}
+            </div>
+          </details>
         </div>
       )}
       <details className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/60 overflow-hidden">
@@ -6538,16 +7312,20 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           </div>
           {latestStep3RunRecord && (
             <div className="rounded-xl border border-gray-800 bg-black/20 p-3">
-              <div className="text-xs text-gray-400 mb-2">latest actual app-path run</div>
+              <div className="text-xs text-gray-400 mb-2">최근 실제 Step3 실행 진단</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-300">
-                <div>run_id: <span className="text-gray-400">{latestStep3RunRecord.runId}</span></div>
-                <div>script_hash: <span className="text-gray-400">{latestStep3RunRecord.scriptHash || 'n/a'}</span></div>
-                <div>status: <span className="text-gray-400">{latestStep3RunRecord.status}</span></div>
-                <div>trigger: <span className="text-gray-400">{latestStep3RunRecord.trigger}</span></div>
-                <div>characters: <span className="text-gray-400">{latestStep3RunRecord.finalCharacterCount}</span></div>
-                <div>places: <span className="text-gray-400">{latestStep3RunRecord.finalLocationCount}</span></div>
-                <div>props: <span className="text-gray-400">{latestStep3RunRecord.finalPropCount}</span></div>
-                <div>max_tokens_failures: <span className="text-gray-400">{latestStep3RunRecord.maxTokensFailures}</span></div>
+                <div>실행 ID: <span className="text-gray-400">{latestStep3RunRecord.runId}</span></div>
+                <div>스크립트 해시: <span className="text-gray-400">{latestStep3RunRecord.scriptHash || 'n/a'}</span></div>
+                <div>상태: <span className="text-gray-400">{latestStep3RunRecord.status}</span></div>
+                <div>실행 트리거: <span className="text-gray-400">{latestStep3RunRecord.trigger}</span></div>
+                <div>최종 인물: <span className="text-gray-400">{latestStep3RunRecord.finalCharacterCount}</span></div>
+                <div>최종 장소: <span className="text-gray-400">{latestStep3RunRecord.finalLocationCount}</span></div>
+                <div>최종 소품: <span className="text-gray-400">{latestStep3RunRecord.finalPropCount}</span></div>
+                <div>토큰 초과 실패: <span className="text-gray-400">{latestStep3RunRecord.maxTokensFailures}</span></div>
+                <div>완료된 API 호출: <span className="text-gray-400">{latestStep3RunRecord.apiCallCount ?? 0}</span></div>
+                <div>캐시 재사용: <span className="text-gray-400">{latestStep3RunRecord.cacheHitCount ?? 0}</span></div>
+                <div>timeout 횟수: <span className="text-gray-400">{latestStep3RunRecord.timeoutCount ?? 0}</span></div>
+                <div>총 소요 시간(ms): <span className="text-gray-400">{latestStep3RunRecord.totalDurationMs ?? '-'}</span></div>
                 <div>recall gate: <span className="text-gray-400">{latestStep3RunRecord.recallSanityGate}</span></div>
                 <div>precision gate: <span className="text-gray-400">{latestStep3RunRecord.precisionSanityGate}</span></div>
               </div>
@@ -6561,14 +7339,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 <table className="min-w-full text-xs text-left">
                   <thead className="text-gray-500">
                     <tr>
-                      <th className="py-1 pr-3">pass_id</th>
-                      <th className="py-1 pr-3">route</th>
-                      <th className="py-1 pr-3">status</th>
-                      <th className="py-1 pr-3">finish</th>
-                      <th className="py-1 pr-3">budget</th>
-                      <th className="py-1 pr-3">cache</th>
-                      <th className="py-1 pr-3">retry</th>
-                      <th className="py-1 pr-3">character</th>
+                      <th className="py-1 pr-3">단계 ID</th>
+                      <th className="py-1 pr-3">경로</th>
+                      <th className="py-1 pr-3">상태</th>
+                      <th className="py-1 pr-3">종료 사유</th>
+                      <th className="py-1 pr-3">토큰 예산</th>
+                      <th className="py-1 pr-3">소요(ms)</th>
+                      <th className="py-1 pr-3">timeout(ms)</th>
+                      <th className="py-1 pr-3">캐시</th>
+                      <th className="py-1 pr-3">재시도</th>
+                      <th className="py-1 pr-3">인물</th>
                     </tr>
                   </thead>
                   <tbody className="text-gray-300">
@@ -6579,6 +7359,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                         <td className="py-1 pr-3">{entry.status}</td>
                         <td className="py-1 pr-3">{entry.finishReason || '-'}</td>
                         <td className="py-1 pr-3">{entry.tokenBudget ?? '-'}</td>
+                        <td className="py-1 pr-3">{entry.durationMs ?? '-'}</td>
+                        <td className="py-1 pr-3">{entry.timeoutMs ?? '-'}</td>
                         <td className="py-1 pr-3">{entry.cache}</td>
                         <td className="py-1 pr-3">{entry.retryCount}</td>
                         <td className="py-1 pr-3">{entry.characterName || '-'}</td>

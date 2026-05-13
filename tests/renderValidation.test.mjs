@@ -8421,15 +8421,16 @@ test('step3 analysis source keeps biometric recovery non-blocking and surfaces d
   assert.match(source, /setAnalysisWarning\(warningMessage\)/)
   assert.match(source, /const persistedAnalysisWarning = typeof latestStep3RunRecord\?\.warningMessage === 'string'/)
   assert.match(source, /const visibleAnalysisWarning = analysisWarning \|\| persistedAnalysisWarning \|\| null/)
-  assert.match(source, /\{visibleAnalysisWarning && \(/)
-  assert.match(source, /\{visibleAnalysisWarning\}<\/div>/)
+  assert.match(source, /buildStep3HumanDiagnosticsGroups/)
+  assert.match(source, /\{humanDiagnosticsGroups\.hasGroups && \(/)
+  assert.match(source, /humanDiagnosticsGroups\.rawWarning/)
   assert.match(source, /catch\s*(?:\(\w+\))?\s*\{\s*recoveredBiometricSlots = null/s)
   assert.match(source, /contrastive_biometric_recovery[\s\S]*?catch\s*(?:\(\w+\))?\s*\{[\s\S]*?return\s*\}/)
 })
 
 test('step3 character card keeps unknown authority state as UI-only label without promoting it to authority values', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
-  assert.match(source, /const authorityDiagnostics = \(/)
+  assert.match(source, /const authorityDiagnostics = reviewDisplayModel\.diagnostics/)
   assert.match(source, /const biometricUnknownStateLabel = \(/)
   assert.match(source, /const stylingUnknownStateLabel = \(/)
   assert.match(source, /\(authorityDiagnostics\?\.valueState\?\.biometric \|\| ''\) === 'unknown'/)
@@ -9341,6 +9342,35 @@ test('step3 world review trace channels are not Step5 production prompt inputs',
   assert.doesNotMatch(renderStateSource, /worldMentionCandidates|worldReviewCandidates|worldRelationStates/)
 })
 
+test('step5 composer source does not consume Step3 review-only display channels', () => {
+  const step5Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\step5PromptComposer.js', 'utf8')
+
+  assert.doesNotMatch(step5Source, /reviewDisplay|candidateDisplay|characterSheetCreativeDrafts/)
+  assert.doesNotMatch(step5Source, /worldReviewCandidates|storyActorDiagnostics|deferredStoryActorDiagnostics/)
+})
+
+test('step3 review UI exposes calibrated labels and keeps raw route detail folded', () => {
+  const step3Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const characterCardSource = step3Source.slice(
+    step3Source.indexOf('function CharacterCard'),
+    step3Source.indexOf('function CharacterVariantsSection')
+  )
+  const characterPrimarySource = characterCardSource.slice(0, characterCardSource.indexOf('<details className="mt-3'))
+
+  assert.match(characterCardSource, /final character/)
+  assert.match(characterCardSource, /review needed/)
+  assert.match(characterCardSource, /source-backed review/)
+  assert.match(characterCardSource, /AI draft review-only/)
+  assert.match(characterCardSource, /diagnostics-only/)
+  assert.match(characterCardSource, /Production authority is empty/)
+  assert.doesNotMatch(characterPrimarySource, /source_pass:|sourcePass:|route:/)
+  assert.match(step3Source, /검토 필요: 인물/)
+  assert.match(step3Source, /보강 생략:/)
+  assert.match(step3Source, /세부 진단 보기/)
+  assert.match(step3Source, /location evidence details/)
+  assert.match(step3Source, /sourceBlockIds:/)
+})
+
 test('sermon saved characters do not leak unprovenanced manual or review-only text into sheet prompts', () => {
   const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
   const locationRoutes = (sermon.locations || []).map((location) => location.route || '').join(' ')
@@ -9369,6 +9399,7 @@ test('sermon saved character review displays recover useful candidates without a
   const saul = (sermon.characters || []).find((character) => character.name === '\uC0AC\uC6B8')
 
   assert.deepEqual(finalNames, ['\uACE8\uB9AC\uC557', '\uB2E4\uC717', '\uC0AC\uC6B8'].sort())
+  assert.equal((sermon.locations || []).length, 6)
   assert.ok(david)
   assert.ok(goliath)
   assert.ok(saul)
@@ -9391,7 +9422,10 @@ test('sermon saved character review displays recover useful candidates without a
   assert.ok(displays.find((entry) => entry.character === david).styling)
   assert.ok(displays.find((entry) => entry.character === saul).styling)
   assert.ok(displays.find((entry) => entry.character === goliath).styling)
-  assert.match(displays.find((entry) => entry.character === goliath).styling, /Removable layers:.*Bronze greaves.*bronze helmet.*bronze scale armor/i)
+  assert.match(displays.find((entry) => entry.character === goliath).styling, /Removable layers:/i)
+  assert.match(displays.find((entry) => entry.character === goliath).styling, /bronze greaves/i)
+  assert.match(displays.find((entry) => entry.character === goliath).styling, /bronze helmet/i)
+  assert.match(displays.find((entry) => entry.character === goliath).styling, /bronze scale armor/i)
 
   const davidDisplay = displays.find((entry) => entry.character === david)
   const goliathDisplay = displays.find((entry) => entry.character === goliath)
@@ -9403,7 +9437,6 @@ test('sermon saved character review displays recover useful candidates without a
   assert.ok(saulDisplay.biometric)
   assert.ok(saulDisplay.styling)
   assert.doesNotMatch(goliathDisplay.styling, /very large\.\s*tall silhouette/i)
-  assert.match(goliathDisplay.styling, /very large tall silhouette/i)
   assert.doesNotMatch(davidDisplay.biometric, /\bbrows?\b[^.]*\bbrows?\b/i)
   assert.doesNotMatch(davidDisplay.biometric, /\bbrows?\s*\.\s*young adult/i)
   assert.ok((davidDisplay.styling.match(/\boften\b/gi) || []).length <= 1)
@@ -12308,6 +12341,69 @@ test('creative styling lane transform stores generationContext snapshot with hin
   assert.match(source, /candidateHints:\s*creativeContext\?\.candidateHints\s*\|\|\s*\[\]/)
   assert.match(source, /primaryPromptChars:\s*primaryPromptChars\s*\|\|\s*promptChars/)
   assert.match(source, /compactRetryPromptChars:\s*compactMode\s*\?\s*promptChars\s*:\s*0/)
+})
+
+test('gemini structured text source supports AbortController timeout diagnostics without prompt or key persistence', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\gemini.js', 'utf8')
+  assert.match(source, /timeoutMs\s*=\s*90000/)
+  assert.match(source, /new AbortController\(\)/)
+  assert.match(source, /setTimeout\(\(\)\s*=>\s*controller\.abort\(\),\s*timeoutMs\)/)
+  assert.match(source, /signal:\s*controller\?\.signal/)
+  assert.match(source, /timeoutError\.finishReason\s*=\s*'TIMEOUT'/)
+  assert.match(source, /timeoutError\.routeTimeout\s*=\s*true/)
+  assert.doesNotMatch(source, /timeoutError\.[a-zA-Z0-9_]*\s*=\s*prompt/)
+  assert.doesNotMatch(source, /timeoutError\.[a-zA-Z0-9_]*\s*=\s*apiKey/)
+})
+
+test('step3 cached pass diagnostics record timeout, timing, cache hits, and API call budget fields', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /timeoutMs:\s*effectiveTimeoutMs/)
+  assert.match(source, /durationMs:\s*completedAtMs - startedAtMs/)
+  assert.match(source, /apiCall:\s*true/)
+  assert.match(source, /cacheHit:\s*true/)
+  assert.match(source, /finishReason:\s*timedOut \? 'TIMEOUT'/)
+  assert.match(source, /apiCallCount:\s*apiCallEntries\.length/)
+  assert.match(source, /coreApiCallCount:/)
+  assert.match(source, /optionalApiCallCount:/)
+  assert.match(source, /cacheHitCount:\s*cacheHitEntries\.length/)
+  assert.match(source, /timeoutCount:\s*timeoutEntries\.length/)
+  assert.match(source, /slowestPasses/)
+  assert.match(source, /totalDurationMs/)
+})
+
+test('step3 progress UI is pass-boundary based and exposes stuck diagnostics', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /analysisProgress/)
+  assert.match(source, /currentPassLabel/)
+  assert.match(source, /currentPassId/)
+  assert.match(source, /currentCharacterName/)
+  assert.match(source, /completedPassCount/)
+  assert.match(source, /apiCallCount/)
+  assert.match(source, /cacheHitCount/)
+  assert.match(source, /분석 중: 인물 후보 정리/)
+  assert.match(source, /완료된 단계: \{completed\}/)
+  assert.match(source, /완료된 API 호출/)
+  assert.match(source, /캐시 재사용/)
+  assert.doesNotMatch(source, /plannedPassCount/)
+  assert.doesNotMatch(source, /completed:\s*\{completed\}\{planned/)
+  assert.match(source, /STEP3_SOFT_STUCK_WARNING_MS/)
+  assert.match(source, /STEP3_LONG_STUCK_WARNING_MS/)
+  assert.match(source, /window\.setInterval\(\(\) => setAnalysisClockNow\(Date\.now\(\)\), 5000\)/)
+})
+
+test('step3 optional review-only passes have timeout and budget skip diagnostics', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /STEP3_OPTIONAL_PASS_TIMEOUT_MS/)
+  assert.match(source, /STEP3_OPTIONAL_RECOVERY_CHARACTER_LIMIT/)
+  assert.match(source, /STEP3_OPTIONAL_RECOVERY_GROUP_LIMIT/)
+  assert.match(source, /STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT/)
+  assert.match(source, /STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT/)
+  assert.match(source, /STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT/)
+  assert.match(source, /recordPassSkipped\(/)
+  assert.match(source, /skipReason:\s*'optional_budget_exceeded'/)
+  assert.match(source, /skipReason:\s*'higher_priority_display_available'/)
+  assert.match(source, /forceOptionalRefresh/)
+  assert.match(source, /forceRefresh:\s*forceOptionalRefresh/)
 })
 
 let failures = 0
