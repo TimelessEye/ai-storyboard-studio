@@ -9824,8 +9824,38 @@ test('step3 review UI exposes calibrated labels and keeps raw route detail folde
   assert.match(step3Source, /검토 필요: 인물/)
   assert.match(step3Source, /보강 생략:/)
   assert.match(step3Source, /세부 진단 보기/)
-  assert.match(step3Source, /location evidence details/)
+  assert.match(step3Source, /장소 근거 세부 정보/)
   assert.match(step3Source, /sourceBlockIds:/)
+})
+
+test('step3 world UI labels final anchors in Korean and keeps raw trace folded', () => {
+  const step3Source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const locationCardSource = step3Source.slice(
+    step3Source.indexOf('function LocationCard'),
+    step3Source.indexOf('const ASSET_TYPE_LABELS')
+  )
+  const propCardSource = step3Source.slice(
+    step3Source.indexOf('function PropCard'),
+    step3Source.indexOf('export default function Step3Analysis')
+  )
+
+  assert.match(step3Source, /월드 진단 및 검토용 후보/)
+  assert.match(step3Source, /진단\/검토용 자료는 확인용으로만 표시되며 최종 장소, 최종 소품, Step5, render, authority 입력으로 연결되지 않습니다/)
+  assert.match(step3Source, /후속 검토용 시각 확장 경로/)
+  assert.match(step3Source, /공식 최종 장소 목록/)
+  assert.match(step3Source, /공식 최종 소품 목록/)
+  assert.match(locationCardSource, /최종 장소 앵커/)
+  assert.match(locationCardSource, /원문 근거 간결 앵커/)
+  assert.match(locationCardSource, /시각 확장은 후속 검토용 경로이며 최종 authority가 아닙니다/)
+  assert.match(locationCardSource, /장소 근거 세부 정보/)
+  assert.match(propCardSource, /최종 소품/)
+  assert.match(propCardSource, /상호작용\/연속성 근거를 통과한 항목/)
+  assert.match(propCardSource, /소품 근거 세부 정보/)
+  assert.doesNotMatch(locationCardSource, /final location anchor|source-backed compact|location evidence details/)
+  assert.doesNotMatch(propCardSource, /final handled prop|Final props are handled|prop evidence details/)
+  assert.match(step3Source, /sourceBlockIds:/)
+  assert.match(step3Source, /sourcePass:/)
+  assert.match(step3Source, /route:/)
 })
 
 test('sermon saved characters do not leak unprovenanced manual or review-only text into sheet prompts', () => {

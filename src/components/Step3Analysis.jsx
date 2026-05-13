@@ -4147,6 +4147,162 @@ function ReviewStatusBadge({ children, tone = 'neutral' }) {
   )
 }
 
+function getWorldCandidateRoleLabel(value = '') {
+  const normalized = compactDisplayText(value || '').toLowerCase()
+  return {
+    location_anchor: '장소 앵커',
+    set_piece_or_structure: '세트 구조 진단',
+    handled_prop: '상호작용 소품',
+    persistent_prop: '지속 소품',
+    set_dressing: '세트 드레싱 진단',
+    animal_creature: '동물/생물 진단',
+    animal_creature_review: '동물/생물 검토',
+    faction_group: '집단/세력 진단',
+    wardrobe_or_worn_equipment: '착용 장비 진단',
+    carried_equipment_or_weapon: '휴대 장비 진단',
+    relation_state: '관계/상태 진단',
+    commentary_or_non_story_world: '비스토리월드 진단',
+    prop_hand_prop: '상호작용 소품',
+  }[normalized] || ''
+}
+
+function getWorldReviewStatusLabel(value = '') {
+  const normalized = compactDisplayText(value || '').toLowerCase()
+  if (normalized === 'diagnostic_only') return '진단/검토용'
+  if (normalized === 'review_candidate') return '검토 후보'
+  if (normalized === 'review_only') return '검토용'
+  return '진단/검토용'
+}
+
+function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정보' }) {
+  const sourceBlockIds = asNonEmptyArray(item.sourceBlockIds || item.evidenceBlockIds)
+  const sceneIds = asNonEmptyArray(item.sceneIds || (item.sceneId ? [item.sceneId] : []))
+  const route = compactDisplayText(item.route || '')
+  const sourcePass = compactDisplayText(item.sourcePass || '')
+  const candidateRole = compactDisplayText(item.candidateRole || item.category || item.propRole || '')
+  const evidenceSummary = compactDisplayText(item.evidenceSummary || item.sampleText || item.actionEvidence || item.reason || '')
+
+  return (
+    <details className="mt-2 rounded-lg border border-gray-800 bg-black/20">
+      <summary className="cursor-pointer list-none px-2.5 py-1.5 text-[11px] text-gray-500 hover:text-gray-300">
+        {label}
+      </summary>
+      <div className="px-2.5 pb-2 text-[11px] text-gray-500 space-y-1">
+        <div>sourceBlockIds: {formatReviewList(sourceBlockIds)}</div>
+        <div>sceneIds: {formatReviewList(sceneIds)}</div>
+        <div>sourcePass: {sourcePass || '-'}</div>
+        <div>route: {route || '-'}</div>
+        <div>candidateRole: {candidateRole || '-'}</div>
+        {evidenceSummary && <div>evidence: {evidenceSummary}</div>}
+      </div>
+    </details>
+  )
+}
+
+function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandidates = [], characters = [] }) {
+  const worldReviewCandidates = asArray(worldEvidenceInput.worldReviewCandidates).slice(0, 12)
+  const worldEntityCandidates = asArray(worldEvidenceInput.worldEntityCandidates).slice(0, 12)
+  const equipmentReviewCandidates = asArray(characters)
+    .flatMap((character) => asArray(character?.equipmentReviewCandidates).map((candidate) => ({
+      ...candidate,
+      ownerName: character?.name || '',
+    })))
+    .slice(0, 12)
+  const storyActors = asArray(storyActorReviewCandidates).slice(0, 12)
+  const hasDiagnostics = worldReviewCandidates.length > 0
+    || worldEntityCandidates.length > 0
+    || equipmentReviewCandidates.length > 0
+    || storyActors.length > 0
+
+  if (!hasDiagnostics) {
+    return (
+      <div className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/40 p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <ReviewStatusBadge tone="diagnostic">진단/검토용 월드 자료</ReviewStatusBadge>
+          <ReviewStatusBadge tone="draft">후속 검토용 시각 확장 경로 미구현</ReviewStatusBadge>
+        </div>
+        <p className="mt-2 text-xs text-gray-500">
+          위 최종 장소는 원문 근거가 있는 간결한 앵커입니다. 현재 표시할 검토용 월드 후보는 저장되어 있지 않습니다.
+        </p>
+      </div>
+    )
+  }
+
+  const renderCandidate = (candidate, index, prefix) => (
+    <div key={`${prefix}_${candidate?.label || candidate?.name || index}_${index}`} className="rounded-lg border border-gray-800 bg-black/20 p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-gray-200">{candidate?.label || candidate?.name || candidate?.ownerName || '후보'}</span>
+        {candidate?.ownerName && <span className="text-[11px] text-gray-500">대상 인물: {candidate.ownerName}</span>}
+        <ReviewStatusBadge tone="diagnostic">{getWorldReviewStatusLabel(candidate?.reviewStatus)}</ReviewStatusBadge>
+        {getWorldCandidateRoleLabel(candidate?.candidateRole || candidate?.category || candidate?.propRole) && (
+          <ReviewStatusBadge tone="neutral">{getWorldCandidateRoleLabel(candidate?.candidateRole || candidate?.category || candidate?.propRole)}</ReviewStatusBadge>
+        )}
+      </div>
+      {(candidate?.reason || candidate?.evidenceSummary || candidate?.sampleText) && (
+        <div className="mt-1 text-[11px] text-gray-500 line-clamp-2">
+          {candidate.reason || candidate.evidenceSummary || candidate.sampleText}
+        </div>
+      )}
+      <WorldSourceTraceDetails item={candidate} label="원본 진단 추적" />
+    </div>
+  )
+
+  return (
+    <details className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/40 overflow-hidden">
+      <summary className="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-sm font-medium text-white">월드 진단 및 검토용 후보</div>
+          <div className="text-xs text-gray-500">
+            진단/검토용 자료는 확인용으로만 표시되며 최종 장소, 최종 소품, Step5, render, authority 입력으로 연결되지 않습니다.
+          </div>
+        </div>
+        <span className="text-xs text-gray-500">
+          월드 {worldReviewCandidates.length + worldEntityCandidates.length} · 장비 {equipmentReviewCandidates.length} · 스토리 액터 {storyActors.length}
+        </span>
+      </summary>
+      <div className="px-4 pb-4 space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <ReviewStatusBadge tone="source">최종 배열은 간결한 앵커 유지</ReviewStatusBadge>
+          <ReviewStatusBadge tone="diagnostic">진단/검토용</ReviewStatusBadge>
+          <ReviewStatusBadge tone="draft">후속 검토용 시각 확장 경로</ReviewStatusBadge>
+        </div>
+        {worldReviewCandidates.length > 0 && (
+          <div>
+            <div className="text-xs text-gray-400 mb-2">월드 검토 후보</div>
+            <div className="grid grid-cols-1 gap-2">
+              {worldReviewCandidates.map((candidate, index) => renderCandidate(candidate, index, 'world_review'))}
+            </div>
+          </div>
+        )}
+        {worldEntityCandidates.length > 0 && (
+          <div>
+            <div className="text-xs text-gray-400 mb-2">유형화된 월드 진단</div>
+            <div className="grid grid-cols-1 gap-2">
+              {worldEntityCandidates.map((candidate, index) => renderCandidate(candidate, index, 'world_entity'))}
+            </div>
+          </div>
+        )}
+        {equipmentReviewCandidates.length > 0 && (
+          <div>
+            <div className="text-xs text-gray-400 mb-2">장비 진단</div>
+            <div className="grid grid-cols-1 gap-2">
+              {equipmentReviewCandidates.map((candidate, index) => renderCandidate(candidate, index, 'equipment'))}
+            </div>
+          </div>
+        )}
+        {storyActors.length > 0 && (
+          <div>
+            <div className="text-xs text-gray-400 mb-2">스토리 액터 진단</div>
+            <div className="grid grid-cols-1 gap-2">
+              {storyActors.map((candidate, index) => renderCandidate(candidate, index, 'story_actor'))}
+            </div>
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
 const STEP3_REVIEW_UI_LABELS = {
   lifecycle: {
     approved: '\uACF5\uC2DD \uC2B9\uC778',
@@ -5081,10 +5237,7 @@ function LocationCard({ location, onUpdate, onDelete }) {
   const [nameVal, setNameVal] = useState(location.name)
   const [descVal, setDescVal] = useState(location.description)
   const sourceBlockIds = asNonEmptyArray(location.sourceBlockIds || location.evidenceBlockIds)
-  const sceneIds = asNonEmptyArray(location.sceneIds)
-  const route = compactDisplayText(location.route || '')
-  const sourcePass = compactDisplayText(location.sourcePass || '')
-  const evidenceSummary = compactDisplayText(location.evidenceSummary || location.evidence_summary || '')
+  const candidateRole = compactDisplayText(location.candidateRole || '')
 
   if (editing) return (
     <div className="bg-gray-900 border border-brand-500/50 rounded-xl p-4 flex flex-col gap-3">
@@ -5106,22 +5259,15 @@ function LocationCard({ location, onUpdate, onDelete }) {
       <div className="flex-1 min-w-0">
         <div className="font-medium text-sm text-white">{location.name}</div>
         <div className="mt-1 flex flex-wrap gap-1">
-          {sourceBlockIds.length > 0 && <ReviewStatusBadge tone="source">source-backed</ReviewStatusBadge>}
-          {route && <ReviewStatusBadge tone="diagnostic">{route}</ReviewStatusBadge>}
+          <ReviewStatusBadge tone="source">최종 장소 앵커</ReviewStatusBadge>
+          {sourceBlockIds.length > 0 && <ReviewStatusBadge tone="source">원문 근거 간결 앵커</ReviewStatusBadge>}
+          {getWorldCandidateRoleLabel(candidateRole) && <ReviewStatusBadge tone="neutral">{getWorldCandidateRoleLabel(candidateRole)}</ReviewStatusBadge>}
+        </div>
+        <div className="mt-1 text-[11px] text-gray-600">
+          원문 근거가 있는 앵커 설명만 표시합니다. 시각 확장은 후속 검토용 경로이며 최종 authority가 아닙니다.
         </div>
         <div className="text-xs text-gray-500 mt-1 leading-relaxed line-clamp-2">{location.description}</div>
-        <details className="mt-2 rounded-lg border border-gray-800 bg-black/20">
-          <summary className="cursor-pointer list-none px-2.5 py-1.5 text-[11px] text-gray-500 hover:text-gray-300">
-            location evidence details
-          </summary>
-          <div className="px-2.5 pb-2 text-[11px] text-gray-500 space-y-1">
-            <div>sourceBlockIds: {formatReviewList(sourceBlockIds)}</div>
-            <div>sceneIds: {formatReviewList(sceneIds)}</div>
-            <div>sourcePass: {sourcePass || '-'}</div>
-            <div>route: {route || '-'}</div>
-            {evidenceSummary && <div>evidence summary: {evidenceSummary}</div>}
-          </div>
-        </details>
+        <WorldSourceTraceDetails item={location} label="장소 근거 세부 정보" />
       </div>
       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
         <button onClick={() => { setNameVal(location.name); setDescVal(location.description); setEditing(true) }}
@@ -5148,6 +5294,8 @@ function PropCard({ prop, onUpdate, onDelete }) {
   const [showVariants, setShowVariants] = useState(false)
 
   const variants = prop.variants || []
+  const sourceBlockIds = asNonEmptyArray(prop.sourceBlockIds || prop.evidenceBlockIds)
+  const propRole = compactDisplayText(prop.propRole || prop.candidateRole || '')
 
   const addVariant = () => {
     const newV = { variant_id: `${prop.prop_id}_v${Date.now()}`, variant_name: '', description_en: '' }
@@ -5193,9 +5341,16 @@ function PropCard({ prop, onUpdate, onDelete }) {
           <div className="flex items-center gap-2 flex-wrap">
             <div className="font-medium text-sm text-white">{prop.name}</div>
             <span className="text-xs text-gray-700 bg-gray-800 px-1.5 py-0.5 rounded">{ASSET_TYPE_LABELS[prop.asset_type] || prop.asset_type}</span>
+            <ReviewStatusBadge tone="source">최종 소품</ReviewStatusBadge>
+            {sourceBlockIds.length > 0 && <ReviewStatusBadge tone="source">원문 근거</ReviewStatusBadge>}
+            {getWorldCandidateRoleLabel(propRole) && <ReviewStatusBadge tone="neutral">{getWorldCandidateRoleLabel(propRole)}</ReviewStatusBadge>}
             {variants.length > 0 && <span className="text-xs text-amber-600">배리언트 {variants.length}개</span>}
           </div>
+          <div className="mt-1 text-[11px] text-gray-600">
+            최종 소품은 상호작용/연속성 근거를 통과한 항목입니다. 진단 자료, 장비, 동물, 스토리 액터는 별도 스키마가 열리기 전까지 검토용으로만 남습니다.
+          </div>
           <div className="text-xs text-gray-500 mt-0.5 leading-relaxed line-clamp-2">{prop.description_en || '(영문 설명 없음)'}</div>
+          <WorldSourceTraceDetails item={prop} label="소품 근거 세부 정보" />
         </div>
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
           <button onClick={() => { setNameVal(prop.name); setDescVal(prop.description_en); setAssetType(prop.asset_type || 'prop'); setEditing(true) }}
@@ -5426,6 +5581,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   })
   const verificationSummary = buildStep3VerificationSummary(verificationRuns)
   const verificationInProgress = isVerificationHarnessRunningStatus(verificationStatus)
+  const worldEvidenceInput = data.step3AnalysisState?.candidateDiagnostics?.worldEvidenceInput || {}
+  const storyActorReviewCandidates = data.step3AnalysisState?.candidateDiagnostics?.storyActorReviewCandidates || []
 
   useEffect(() => {
     if (status !== 'analyzing') return undefined
@@ -8153,6 +8310,13 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               📍 주요 장소
               <span className="text-xs font-normal text-gray-600 bg-gray-800 px-2 py-0.5 rounded-full border border-gray-700">{locations.length}곳</span>
             </h2>
+            <div className="mt-1 flex flex-wrap gap-1">
+              <ReviewStatusBadge tone="source">공식 최종 장소 목록</ReviewStatusBadge>
+              <ReviewStatusBadge tone="draft">후속 검토용 시각 확장 경로</ReviewStatusBadge>
+            </div>
+            <p className="text-xs text-gray-600 mt-0.5">
+              장소 설명은 원문 근거가 있는 간결한 앵커입니다. 문구가 짧아 보이는 것은 시각 확장이 아직 승격되지 않았다는 뜻이지, 장소 authority 실패가 아닙니다.
+            </p>
             <p className="text-xs text-gray-600 mt-0.5">텍스트 설명만 사용 · 이미지 시트 생성 없음</p>
           </div>
           <button onClick={() => { setShowAddLoc(true); setShowAddChar(false) }}
@@ -8175,6 +8339,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       </section>
 
       {/* 소품 섹션 */}
+      <WorldDiagnosticsPanel
+        worldEvidenceInput={worldEvidenceInput}
+        storyActorReviewCandidates={storyActorReviewCandidates}
+        characters={characters}
+      />
+
       {props.length > 0 && (
         <section className="mb-10">
           <div className="flex items-center justify-between mb-4">
@@ -8183,6 +8353,13 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 🎭 주요 소품
                 <span className="text-xs font-normal text-gray-600 bg-gray-800 px-2 py-0.5 rounded-full border border-gray-700">{props.length}개</span>
               </h2>
+              <div className="mt-1 flex flex-wrap gap-1">
+                <ReviewStatusBadge tone="source">공식 최종 소품 목록</ReviewStatusBadge>
+                <ReviewStatusBadge tone="diagnostic">상호작용/연속성 근거 통과</ReviewStatusBadge>
+              </div>
+              <p className="text-xs text-gray-600 mt-0.5">
+                검토용 월드 진단, 장비 메모, 스토리 액터, 동물/세력 후보는 이 최종 소품 목록에 들어가지 않습니다.
+              </p>
               <p className="text-xs text-gray-600 mt-0.5">여러 장면에 반복 등장하는 중요 물건 · 이미지 생성 시 시각적 일관성 주입</p>
             </div>
             <button onClick={addProp}
