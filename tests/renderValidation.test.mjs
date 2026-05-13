@@ -18,6 +18,7 @@ import {
 } from '../src/utils/step3CandidateAdmission.js'
 import {
   buildSceneBoundedWorldEvidencePackets,
+  buildLocationVisualDraftsFromLocationAnchors,
   compactWorldLocationEvidencePayload,
   compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
@@ -13667,6 +13668,108 @@ test('saved sermon David fixture has non-empty review displays while approved fi
     assert.equal(character?.characterSheetAuthorityV2?.legacyFields?.biometric_description_en || '', '')
     assert.equal(character?.characterSheetAuthorityV2?.legacyFields?.base_styling_core_en || '', '')
   })
+})
+
+test('location visual drafts stay review-only and do not enter Step5 or render state', () => {
+  const draftText = 'DRAFT_ONLY_LOCATION_VISUAL_RICHNESS_SHOULD_NOT_RENDER'
+  const project = createProject({
+    locations: [{
+      id: 'loc_compact_hall',
+      name: 'Compact Hall',
+      description: 'Compact source-backed hall anchor.',
+      sourceBlockIds: [0],
+      sourcePass: 'pass_1b_world_locations',
+      route: 'world_locations_full',
+    }],
+    step3AnalysisState: {
+      candidateDiagnostics: {
+        worldEvidenceInput: {
+          locationVisualDrafts: [{
+            locationId: 'loc_compact_hall',
+            locationName: 'Compact Hall',
+            sourceLocationName: 'Compact Hall',
+            sourceBlockIds: [0],
+            sceneIds: ['scene_1'],
+            draftText,
+            authorityLevel: 'review_only',
+            candidateStatus: 'draft_only',
+            sourceKind: 'source_context_visual_draft',
+            sourcePass: 'pass_1b_world_locations',
+            route: 'location_visual_draft_deterministic_read_path',
+          }],
+        },
+      },
+    },
+    scenes: [createScene({
+      id: 'scene_1',
+      text: 'A figure waits in the compact hall.',
+      setting: 'Compact Hall',
+      visualPromptSeed: 'A figure waits in the compact hall.',
+      authorityStatus: 'authoritative',
+    })],
+  })
+
+  const recomputed = recomputeProjectRenderStates(project)
+  const scene = recomputed.scenes[0]
+  const renderStateText = JSON.stringify(scene.render_state)
+  assert.doesNotMatch(renderStateText, /locationVisualDrafts|DRAFT_ONLY_LOCATION_VISUAL_RICHNESS_SHOULD_NOT_RENDER/)
+
+  const renderPackage = buildSceneRenderPackage(scene, { ...project, scenes: [scene] })
+  assert.match(renderPackage.basePrompt, /SETTING: Compact source-backed hall anchor\./)
+  assert.doesNotMatch(renderPackage.basePrompt, /locationVisualDrafts|DRAFT_ONLY_LOCATION_VISUAL_RICHNESS_SHOULD_NOT_RENDER/)
+  assert.doesNotMatch(renderPackage.apiPrompt, /locationVisualDrafts|DRAFT_ONLY_LOCATION_VISUAL_RICHNESS_SHOULD_NOT_RENDER/)
+})
+
+test('location visual draft builder preserves final location anchors while creating review-only metadata', () => {
+  const finalLocations = [{
+    id: 'loc_glasshouse',
+    name: 'Glasshouse Workshop',
+    description: 'Compact source-backed workshop anchor.',
+    sceneIds: ['scene_workshop'],
+    sourceBlockIds: [4],
+    sourcePass: 'pass_1b_world_locations',
+    route: 'world_locations_full',
+  }]
+  const drafts = buildLocationVisualDraftsFromLocationAnchors({
+    locations: finalLocations,
+    sceneBoundedEvidencePackets: [{
+      sceneId: 'scene_workshop',
+      blockIds: [4],
+      text: 'In a rain-spotted glasshouse workshop, a mechanic studies parts beneath suspended work lamps.',
+    }],
+  })
+
+  assert.equal(finalLocations[0].description, 'Compact source-backed workshop anchor.')
+  assert.equal(drafts.length, 1)
+  assert.equal(drafts[0].locationId, 'loc_glasshouse')
+  assert.equal(drafts[0].sourceLocationName, 'Glasshouse Workshop')
+  assert.equal(drafts[0].authorityLevel, 'review_only')
+  assert.equal(drafts[0].candidateStatus, 'draft_only')
+  assert.equal(drafts[0].sourceKind, 'source_context_visual_draft')
+  assert.equal(drafts[0].route, 'location_visual_draft_deterministic_read_path')
+  assert.match(drafts[0].draftText, /review-only visual draft|rain-spotted glasshouse workshop|suspended work lamps/i)
+})
+
+test('Step3 UI source exposes Korean review-only location visual draft guard', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const renderSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\renderState.js', 'utf8')
+  const promptSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\step5PromptComposer.js', 'utf8')
+
+  assert.match(source, /검토용 장소 시각 초안/)
+  assert.match(source, /최종 장소 설명과 분리된 review-only 후보/)
+  assert.match(source, /Step5, render, authority 입력으로 자동 연결되지 않습니다/)
+  assert.match(source, /candidate\?\.draftText/)
+  assert.match(source, /function getWorldCandidateStatusLabel/)
+  assert.match(source, /normalized === 'draft_only'\) return '검토용 초안'/)
+  assert.match(source, /normalized === 'review_candidate'\) return '검토 후보'/)
+  assert.match(source, /normalized === 'diagnostic_only'\) return '진단\/검토용'/)
+  assert.match(source, /getWorldCandidateStatusLabel\(candidate\?\.candidateStatus\)/)
+  assert.doesNotMatch(source, /<ReviewStatusBadge tone="draft">\{candidate\.candidateStatus\}<\/ReviewStatusBadge>/)
+  assert.match(source, /const candidateStatus = compactDisplayText\(item\.candidateStatus \|\| item\.reviewStatus \|\| ''\)/)
+  assert.match(source, /<div>candidateStatus: \{candidateStatus \|\| '-'\}<\/div>/)
+  assert.match(source, /WorldSourceTraceDetails/)
+  assert.doesNotMatch(renderSource, /locationVisualDrafts/)
+  assert.doesNotMatch(promptSource, /locationVisualDrafts/)
 })
 
 let failures = 0

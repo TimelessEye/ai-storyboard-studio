@@ -97,6 +97,7 @@ import {
   compactWorldLocationEvidencePayload,
   compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
+  buildLocationVisualDraftsFromLocationAnchors,
   buildWorldReviewCandidatesFromSourceEvidence,
   materializeFinalLocationRecords,
   summarizeWorldEvidencePromptInput,
@@ -4174,12 +4175,22 @@ function getWorldReviewStatusLabel(value = '') {
   return '진단/검토용'
 }
 
+function getWorldCandidateStatusLabel(value = '') {
+  const normalized = compactDisplayText(value || '').toLowerCase()
+  if (normalized === 'draft_only') return '검토용 초안'
+  if (normalized === 'review_candidate') return '검토 후보'
+  if (normalized === 'diagnostic_only') return '진단/검토용'
+  if (normalized === 'review_only') return '검토용'
+  return ''
+}
+
 function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정보' }) {
   const sourceBlockIds = asNonEmptyArray(item.sourceBlockIds || item.evidenceBlockIds)
   const sceneIds = asNonEmptyArray(item.sceneIds || (item.sceneId ? [item.sceneId] : []))
   const route = compactDisplayText(item.route || '')
   const sourcePass = compactDisplayText(item.sourcePass || '')
   const candidateRole = compactDisplayText(item.candidateRole || item.category || item.propRole || '')
+  const candidateStatus = compactDisplayText(item.candidateStatus || item.reviewStatus || '')
   const evidenceSummary = compactDisplayText(item.evidenceSummary || item.sampleText || item.actionEvidence || item.reason || '')
 
   return (
@@ -4193,6 +4204,7 @@ function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정�
         <div>sourcePass: {sourcePass || '-'}</div>
         <div>route: {route || '-'}</div>
         <div>candidateRole: {candidateRole || '-'}</div>
+        <div>candidateStatus: {candidateStatus || '-'}</div>
         {evidenceSummary && <div>evidence: {evidenceSummary}</div>}
       </div>
     </details>
@@ -4200,6 +4212,7 @@ function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정�
 }
 
 function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandidates = [], characters = [] }) {
+  const locationVisualDrafts = asArray(worldEvidenceInput.locationVisualDrafts).slice(0, 12)
   const worldReviewCandidates = asArray(worldEvidenceInput.worldReviewCandidates).slice(0, 12)
   const worldEntityCandidates = asArray(worldEvidenceInput.worldEntityCandidates).slice(0, 12)
   const equipmentReviewCandidates = asArray(characters)
@@ -4209,7 +4222,8 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
     })))
     .slice(0, 12)
   const storyActors = asArray(storyActorReviewCandidates).slice(0, 12)
-  const hasDiagnostics = worldReviewCandidates.length > 0
+  const hasDiagnostics = locationVisualDrafts.length > 0
+    || worldReviewCandidates.length > 0
     || worldEntityCandidates.length > 0
     || equipmentReviewCandidates.length > 0
     || storyActors.length > 0
@@ -4231,13 +4245,23 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
   const renderCandidate = (candidate, index, prefix) => (
     <div key={`${prefix}_${candidate?.label || candidate?.name || index}_${index}`} className="rounded-lg border border-gray-800 bg-black/20 p-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-gray-200">{candidate?.label || candidate?.name || candidate?.ownerName || '후보'}</span>
+        <span className="text-xs font-medium text-gray-200">{candidate?.label || candidate?.name || candidate?.locationName || candidate?.ownerName || '후보'}</span>
         {candidate?.ownerName && <span className="text-[11px] text-gray-500">대상 인물: {candidate.ownerName}</span>}
-        <ReviewStatusBadge tone="diagnostic">{getWorldReviewStatusLabel(candidate?.reviewStatus)}</ReviewStatusBadge>
+        <ReviewStatusBadge tone={candidate?.authorityLevel === 'review_only' ? 'draft' : 'diagnostic'}>
+          {candidate?.authorityLevel === 'review_only' ? '검토용' : getWorldReviewStatusLabel(candidate?.reviewStatus)}
+        </ReviewStatusBadge>
+        {getWorldCandidateStatusLabel(candidate?.candidateStatus) && (
+          <ReviewStatusBadge tone="draft">{getWorldCandidateStatusLabel(candidate?.candidateStatus)}</ReviewStatusBadge>
+        )}
         {getWorldCandidateRoleLabel(candidate?.candidateRole || candidate?.category || candidate?.propRole) && (
           <ReviewStatusBadge tone="neutral">{getWorldCandidateRoleLabel(candidate?.candidateRole || candidate?.category || candidate?.propRole)}</ReviewStatusBadge>
         )}
       </div>
+      {candidate?.draftText && (
+        <div className="mt-1 text-[11px] text-gray-400 leading-relaxed">
+          {candidate.draftText}
+        </div>
+      )}
       {(candidate?.reason || candidate?.evidenceSummary || candidate?.sampleText) && (
         <div className="mt-1 text-[11px] text-gray-500 line-clamp-2">
           {candidate.reason || candidate.evidenceSummary || candidate.sampleText}
@@ -4266,6 +4290,17 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           <ReviewStatusBadge tone="diagnostic">진단/검토용</ReviewStatusBadge>
           <ReviewStatusBadge tone="draft">후속 검토용 시각 확장 경로</ReviewStatusBadge>
         </div>
+        {locationVisualDrafts.length > 0 && (
+          <div>
+            <div className="text-xs text-gray-400 mb-2">검토용 장소 시각 초안</div>
+            <div className="text-[11px] text-gray-600 mb-2">
+              최종 장소 설명과 분리된 review-only 후보입니다. Step5, render, authority 입력으로 자동 연결되지 않습니다.
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {locationVisualDrafts.map((candidate, index) => renderCandidate(candidate, index, 'location_visual_draft'))}
+            </div>
+          </div>
+        )}
         {worldReviewCandidates.length > 0 && (
           <div>
             <div className="text-xs text-gray-400 mb-2">월드 검토 후보</div>
@@ -6296,10 +6331,15 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           boundaryRole: entry.boundaryRole,
         })),
       }
+      const locationVisualDrafts = buildLocationVisualDraftsFromLocationAnchors({
+        locations: Array.isArray(routedWorldEvidenceOutput?.places) ? routedWorldEvidenceOutput.places : [],
+        sceneBoundedEvidencePackets,
+      })
       pipelineState.candidateDiagnostics = {
         ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
         worldEvidenceInput: {
           ...(pipelineState.candidateDiagnostics?.worldEvidenceInput || {}),
+          locationVisualDrafts,
           propMaterialization: {
             inputPropCount: Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props.length : 0,
             materializedPropCount: routedWorldEvidenceOutput.props.length,

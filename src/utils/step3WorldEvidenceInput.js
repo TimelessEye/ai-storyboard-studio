@@ -631,6 +631,82 @@ export function buildWorldReviewCandidatesFromSourceEvidence({
   return Array.from(byKey.values()).slice(0, 30)
 }
 
+function sourceTextByBlockId(sceneBoundedEvidencePackets = []) {
+  const blockTextById = new Map()
+  ;(Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : []).forEach((packet) => {
+    const text = compactText(packet?.text || '')
+    if (!text) return
+    const blockIds = compactBlockIds(packet?.blockIds || [], 12)
+    blockIds.forEach((blockId) => {
+      if (!blockTextById.has(blockId)) blockTextById.set(blockId, text)
+    })
+  })
+  return blockTextById
+}
+
+function collectLocationDraftSourceExcerpts(location = {}, sceneBoundedEvidencePackets = []) {
+  const sourceBlockIds = compactBlockIds(location?.sourceBlockIds || location?.evidenceBlockIds || [], 8)
+  const sceneIds = compactSceneIds(location?.sceneIds || [], 6)
+  const byBlockId = sourceTextByBlockId(sceneBoundedEvidencePackets)
+  const excerpts = sourceBlockIds
+    .map((blockId) => capText(byBlockId.get(blockId) || '', 220))
+    .filter(Boolean)
+
+  if (excerpts.length > 0) return compactArray(excerpts, 3)
+
+  return (Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : [])
+    .filter((packet) => {
+      if (sceneIds.length === 0) return false
+      return sceneIds.includes(compactText(packet?.sceneId || ''))
+    })
+    .map((packet) => capText(packet?.text || '', 220))
+    .filter(Boolean)
+    .slice(0, 3)
+}
+
+export function buildLocationVisualDraftsFromLocationAnchors({
+  locations = [],
+  sceneBoundedEvidencePackets = [],
+  route = 'location_visual_draft_deterministic_read_path',
+} = {}) {
+  return (Array.isArray(locations) ? locations : [])
+    .map((location, index) => {
+      const locationName = compactText(location?.name || '')
+      if (!locationName) return null
+      const sourceLocationName = compactText(location?.sourceLocationName || locationName)
+      const sourceBlockIds = compactBlockIds(location?.sourceBlockIds || location?.evidenceBlockIds || [], 8)
+      const sceneIds = compactSceneIds(location?.sceneIds || [], 6)
+      const sourceDescription = compactText(location?.description_en || location?.description || '')
+      const sourceExcerpts = collectLocationDraftSourceExcerpts(location, sceneBoundedEvidencePackets)
+      const sourceContext = sourceExcerpts.join(' ')
+      const draftText = capText([
+        `Review-only visual draft for ${locationName}.`,
+        sourceDescription ? `Keep the final anchor compact: ${sourceDescription}` : '',
+        sourceContext ? `Use only the cited source context when a human expands visual design: ${sourceContext}` : 'No additional source excerpt is available; keep any expansion conservative until reviewed.',
+      ].filter(Boolean).join(' '), 720)
+
+      return {
+        draftId: compactText(location?.id || `location_visual_draft_${String(index + 1).padStart(3, '0')}`),
+        locationId: compactText(location?.id || ''),
+        locationName,
+        sourceLocationName,
+        sourceBlockIds,
+        sceneIds,
+        draftText,
+        authorityLevel: 'review_only',
+        candidateStatus: 'draft_only',
+        sourceKind: 'source_context_visual_draft',
+        sourcePass: compactText(location?.sourcePass || 'pass_1b_world_locations'),
+        route,
+        productionConsumption: 'disabled',
+        reviewOnly: true,
+        sourceExcerpt: sourceExcerpts[0] || '',
+      }
+    })
+    .filter(Boolean)
+    .slice(0, 12)
+}
+
 function compactBlockIdsForWorldRetry(values = [], max = 8) {
   return compactArray(
     (Array.isArray(values) ? values : []).filter((value) => Number.isInteger(value)),

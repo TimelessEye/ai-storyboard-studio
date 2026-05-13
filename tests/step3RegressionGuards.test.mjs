@@ -13,6 +13,7 @@ import {
 import { getCreativeDraftPrimaryReviewCandidate } from '../src/utils/characterSheetCreativeDrafts.js'
 import { buildNormalizedVariantSuggestion, hasVariantSuggestionAppearanceDelta } from '../src/utils/variantPolicy.js'
 import { buildSemanticWorldPayload } from '../src/utils/worldSemanticPayload.js'
+import { buildLocationVisualDraftsFromLocationAnchors } from '../src/utils/step3WorldEvidenceInput.js'
 import { buildCharacterSheetSynthesisPrompt, buildCreativeStylingGenerationPrompt, buildSheetPrompt } from '../src/utils/gemini.js'
 
 const scenes = [
@@ -1231,6 +1232,56 @@ function findCharacter(result, name) {
   ].filter(Boolean).join(' ')
   assert.doesNotMatch(stylingCorpus, /,\s*a sleeveless dress\s+her hair/i)
   assert.doesNotMatch(stylingCorpus, /her hair is treated[^.]{0,120}her hair is treated/i)
+}
+
+{
+  const finalLocations = [
+    {
+      id: 'loc_cross_genre_quiet_station',
+      name: 'Quiet Transit Station',
+      description: 'A compact source-backed station anchor.',
+      sceneIds: ['scene_train_1'],
+      sourceBlockIds: [0],
+      sourcePass: 'pass_1b_world_locations',
+      route: 'world_locations_full',
+      candidateRole: 'location_anchor',
+    },
+    {
+      id: 'loc_archive_orbit',
+      name: 'Orbital Archive',
+      description: 'A compact source-backed archive anchor.',
+      sceneIds: ['scene_space_1'],
+      sourceBlockIds: [1],
+      sourcePass: 'pass_1b_world_locations',
+      route: 'world_locations_full',
+      candidateRole: 'location_anchor',
+    },
+  ]
+  const drafts = buildLocationVisualDraftsFromLocationAnchors({
+    locations: finalLocations,
+    sceneBoundedEvidencePackets: [
+      {
+        sceneId: 'scene_train_1',
+        blockIds: [0],
+        text: 'Mara waits under the cracked glass roof of a quiet transit station while rain stripes the platform edge.',
+      },
+      {
+        sceneId: 'scene_space_1',
+        blockIds: [1],
+        text: 'An archivist floats through an orbital archive with magnetic shelves and a wide view of the planet below.',
+      },
+    ],
+  })
+
+  assert.equal(drafts.length, 2)
+  assert.equal(finalLocations[0].description, 'A compact source-backed station anchor.')
+  assert.equal(drafts[0].authorityLevel, 'review_only')
+  assert.equal(drafts[0].candidateStatus, 'draft_only')
+  assert.equal(drafts[0].productionConsumption, 'disabled')
+  assert.equal(drafts[0].sourceKind, 'source_context_visual_draft')
+  assert.deepEqual(drafts[0].sourceBlockIds, [0])
+  assert.match(drafts[0].draftText, /quiet transit station|cracked glass roof|review-only visual draft/i)
+  assert.match(drafts[1].draftText, /orbital archive|magnetic shelves|planet below/i)
 }
 
 console.log('step3 regression guards passed')
