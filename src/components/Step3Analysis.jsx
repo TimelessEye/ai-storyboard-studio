@@ -51,11 +51,14 @@ import {
   getCharacterSheetEditStylingInitialValue,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
+  getCharacterSheetAuthorityReviewBiometricDisplay,
   getCharacterSheetDisplayBiometric,
   getCharacterSheetDisplayStyling,
   getCharacterSheetReviewBiometricDisplay,
   getCharacterSheetReviewStylingDisplay,
   getActiveEmotionSelection,
+  hasBiometricReviewDisplayHygieneIssue,
+  normalizeBiometricReviewOnlyDisplayArtifacts,
   enrichCharacterEquipmentEvidenceFromBlocks,
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
@@ -3222,6 +3225,115 @@ function shouldRunBiometricRecovery({
   return true
 }
 
+function getBiometricReviewAvailabilityText(character = {}) {
+  return compactDisplayText(getCharacterSheetAuthorityReviewBiometricDisplay(character))
+}
+
+function isUsefulBiometricRecoveryReviewText(text = '') {
+  const normalized = compactDisplayText(normalizeBiometricReviewOnlyDisplayArtifacts(text))
+  if (normalized.length < 60) return false
+  if (hasBiometricReviewDisplayHygieneIssue(normalized)) return false
+  const coverageCount = Object.values(hasBiometricSlotCoverage(normalized)).filter(Boolean).length
+  return coverageCount >= 2
+}
+
+function getUsefulBiometricRecoveryReviewAvailability(character = {}, {
+  scriptHash = '',
+  priorScriptHash = '',
+  sourceScriptHash = '',
+} = {}) {
+  const authorityReviewText = getBiometricReviewAvailabilityText(character)
+  const authorityReviewIsCurrent = Boolean(
+    scriptHash
+    && priorScriptHash
+    && scriptHash === priorScriptHash
+  )
+  if (authorityReviewIsCurrent && isUsefulBiometricRecoveryReviewText(authorityReviewText)) {
+    return {
+      hasUsefulReview: true,
+      source: 'same_script_authority_review_display',
+      reviewText: authorityReviewText,
+    }
+  }
+
+  const draftRoot = character?.characterSheetCreativeDrafts || {}
+  const draftScriptHash = compactDisplayText(draftRoot?.sourceScriptHash || '')
+  const draftIsCurrent = Boolean(sourceScriptHash && draftScriptHash && draftScriptHash === sourceScriptHash)
+  if (draftIsCurrent) {
+    const biometricDraft = getCreativeDraftPrimaryReviewCandidate(character, 'biometric', { sourceScriptHash })
+    if (
+      biometricDraft?.hasUsefulPrimaryCandidate
+      && isUsefulBiometricRecoveryReviewText(biometricDraft?.reviewSummary || '')
+    ) {
+      return {
+        hasUsefulReview: true,
+        source: 'same_script_biometric_creative_draft',
+        reviewText: biometricDraft.reviewSummary || '',
+      }
+    }
+  }
+
+  return {
+    hasUsefulReview: false,
+    source: '',
+    reviewText: '',
+  }
+}
+
+function recordBiometricRecoverySkippedForReview({
+  pipelineState,
+  characterKey = '',
+  characterName = '',
+  route = 'biometric_recovery',
+  scriptHash = '',
+  settingsHash = '',
+  recoveryTargetSlots = [],
+  skipSource = '',
+  forceRefresh = false,
+  onProgress = null,
+}) {
+  if (!pipelineState || !characterKey) return
+  const itemKey = `${characterKey}:${route}:review_available_skipped`
+  recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', itemKey, buildPassCacheKey({
+    passId: 'pass_2r_biometric_recovery',
+    scriptHash,
+    settingsHash,
+    extraHash: simpleHash({
+      version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+      character: characterKey,
+      route,
+      skippedTargets: recoveryTargetSlots,
+      reason: 'higher_priority_display_available',
+      skipSource,
+    }),
+  }), {
+    route,
+    characterName,
+    recoveryTargets: recoveryTargetSlots,
+    passKind: 'optional',
+    skipReason: 'higher_priority_display_available',
+    reason: 'higher_priority_display_available',
+    skipSource,
+    forceRefresh: Boolean(forceRefresh),
+    tokenBudget: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+    promptChars: 0,
+    timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+  })
+  if (typeof onProgress === 'function') {
+    onProgress({
+      type: 'completed',
+      passId: 'pass_2r_biometric_recovery',
+      route,
+      characterName,
+      currentPassLabel: getStep3PassLabel('pass_2r_biometric_recovery', route),
+      status: 'skipped',
+      finishReason: 'SKIPPED',
+      cacheHit: false,
+      apiCall: false,
+    })
+  }
+}
+
 function extractBiometricSignature(text) {
   const source = typeof text === 'string' ? text : ''
   const family = (patterns, fallbackPattern = null) => {
@@ -5816,6 +5928,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         }))
       }
       const evidenceCharacters = Array.isArray(evidenceParsed.characters) ? evidenceParsed.characters : []
+      const existingCharacterByName = new Map(
+        (Array.isArray(data.characters) ? data.characters : [])
+          .map((character) => [normalizeNameToken(character?.name), character])
+      )
       const biometric2rInfluenceByName = new Map()
       let optionalRecoveryCharacterCount = 0
       const draftCharacters = await Promise.all(evidenceCharacters.map(async (characterEvidence) => {
@@ -5886,7 +6002,28 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             recoveryTargetSlots,
             synthesizedBaseStyling: synthesized.base_styling_core_en?.trim() || synthesized.styling_description_en?.trim() || '',
           })
-          if (shouldRunRecovery && optionalRecoveryCharacterCount >= STEP3_OPTIONAL_RECOVERY_CHARACTER_LIMIT) {
+          const primaryRecoveryReviewAvailability = getUsefulBiometricRecoveryReviewAvailability(
+            existingCharacterByName.get(characterKey) || {},
+            {
+              scriptHash,
+              priorScriptHash: priorStep3CacheMetadata?.scriptHash || '',
+              sourceScriptHash: creativeDraftScriptHash,
+            }
+          )
+          if (shouldRunRecovery && !forceOptionalRefresh && primaryRecoveryReviewAvailability?.hasUsefulReview) {
+            recordBiometricRecoverySkippedForReview({
+              pipelineState,
+              characterKey,
+              characterName: characterEvidence?.name || '',
+              route: 'biometric_recovery',
+              scriptHash,
+              settingsHash,
+              recoveryTargetSlots,
+              skipSource: primaryRecoveryReviewAvailability.source,
+              forceRefresh,
+              onProgress: updateStep3Progress,
+            })
+          } else if (shouldRunRecovery && optionalRecoveryCharacterCount >= STEP3_OPTIONAL_RECOVERY_CHARACTER_LIMIT) {
             const recoveryItemKey = `${characterKey}:biometric_recovery:skipped`
             recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', recoveryItemKey, buildPassCacheKey({
               passId: 'pass_2r_biometric_recovery',
@@ -6186,6 +6323,29 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           const effectiveContrastiveTargetSlots = contrastiveTargetSlots.length > 0
             ? contrastiveTargetSlots
             : ['faceStructureHintEn', 'eyeConstructionHintEn', 'bodyFrameHintEn']
+          const contrastiveRecoveryReviewAvailability = getUsefulBiometricRecoveryReviewAvailability(
+            existingCharacterByName.get(targetKey) || {},
+            {
+              scriptHash,
+              priorScriptHash: priorStep3CacheMetadata?.scriptHash || '',
+              sourceScriptHash: creativeDraftScriptHash,
+            }
+          )
+          if (!forceOptionalRefresh && contrastiveRecoveryReviewAvailability?.hasUsefulReview) {
+            recordBiometricRecoverySkippedForReview({
+              pipelineState,
+              characterKey: `${targetKey}:contrastive`,
+              characterName: target?.name || '',
+              route: 'contrastive_biometric_recovery',
+              scriptHash,
+              settingsHash,
+              recoveryTargetSlots: effectiveContrastiveTargetSlots,
+              skipSource: contrastiveRecoveryReviewAvailability.source,
+              forceRefresh: forceOptionalRefresh,
+              onProgress: updateStep3Progress,
+            })
+            return
+          }
           try {
             const recovered = await runBiometricRecoveryWithRetry({
               pipelineState,
@@ -6395,10 +6555,6 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         }
       })
       pipelineState.proposalStateByCharacter = nextProposalState
-      const existingCharacterByName = new Map(
-        (Array.isArray(data.characters) ? data.characters : [])
-          .map((character) => [normalizeNameToken(character?.name), character])
-      )
       const creativeLaneTargetKeys = new Set(
         analysisCharacterIndexEntries
           .map((entry) => normalizeNameToken(entry?.name || entry?.label || ''))

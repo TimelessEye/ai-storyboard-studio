@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 import {
   buildStep3AdmissionInvariantResult,
@@ -96,6 +96,7 @@ import {
   buildEvidenceSummary,
   getCharacterSheetApprovedBiometricProse,
   getCharacterSheetApprovedStylingProse,
+  getCharacterSheetAuthorityReviewBiometricDisplay,
   getCharacterSheetEditBiometricInitialValue,
   getCharacterSheetEditStylingInitialValue,
   getCharacterSheetReviewBiometricDisplay,
@@ -103,6 +104,8 @@ import {
   getCharacterSheetDisplayBiometric,
   getCharacterSheetDisplayStyling,
   getActiveEmotionSelection,
+  hasBiometricReviewDisplayHygieneIssue,
+  normalizeBiometricReviewOnlyDisplayArtifacts,
   enrichCharacterEquipmentEvidenceFromBlocks,
   mapAuthorityDecisionToProjectionStateful,
   STYLING_PROJECTION_MODES,
@@ -9326,6 +9329,100 @@ test('review biometric display dedupes repeated age-axis phrases without approvi
   assert.equal(materialized.approvedPrompt.biometric, '')
 })
 
+test('review biometric display removes age-axis sentence seams before usefulness gating', () => {
+  const character = {
+    name: 'David',
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        reviewDisplay: {
+          biometric: 'large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. young adult. compact head-to-body proportions with a light, delicate build',
+        },
+      },
+    },
+  }
+  const display = getCharacterSheetReviewBiometricDisplay(character)
+
+  assert.ok(display)
+  assert.match(display, /thin understated brows,\s*young adult with compact head-to-body proportions/i)
+  assert.doesNotMatch(display, /\bbrows?\s*\.\s*young adult/i)
+  assert.equal(hasBiometricReviewDisplayHygieneIssue('thin understated brows. young adult'), true)
+  assert.equal(
+    hasBiometricReviewDisplayHygieneIssue(
+      normalizeBiometricReviewOnlyDisplayArtifacts('thin understated brows. young adult. compact head-to-body proportions with a light, delicate build')
+    ),
+    false
+  )
+  assert.equal(hasBiometricReviewDisplayHygieneIssue(display), false)
+})
+
+test('biometric recovery skip availability excludes stale creative draft UI fallback', () => {
+  const staleBiometricDraft = normalizeCreativeDraftCandidate({
+    slot: 'biometric',
+    candidateId: 'stale_bio_draft',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    value: {
+      detailText: 'Angular face structure with deep-set eyes, firm straight brows, a prominent nose, compact head-to-body proportions, and a tall sturdy body frame.',
+      biometricSlots: {
+        faceShape: 'angular face structure',
+        eyeShapeAndSpacing: 'deep-set eyes',
+        bodyProportion: 'tall sturdy body frame',
+      },
+    },
+    views: {
+      reviewSummary: 'Angular face structure with deep-set eyes, firm straight brows, a prominent nose, compact head-to-body proportions, and a tall sturdy body frame.',
+    },
+  })
+  const character = {
+    name: 'Stale Draft',
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        reviewDisplay: { biometric: '' },
+        candidateDisplay: { biometric: '' },
+      },
+    },
+    characterSheetCreativeDrafts: {
+      sourceScriptHash: 'old_script_hash',
+      biometric: {
+        primaryReviewCandidateId: 'stale_bio_draft',
+        candidates: [staleBiometricDraft],
+      },
+    },
+  }
+
+  const uiDisplay = getCharacterSheetReviewBiometricDisplay(character)
+  const authorityDisplay = getCharacterSheetAuthorityReviewBiometricDisplay(character)
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const availabilityBody = source.slice(
+    source.indexOf('function getBiometricReviewAvailabilityText'),
+    source.indexOf('function isUsefulBiometricRecoveryReviewText')
+  )
+
+  assert.match(uiDisplay, /Angular face structure/i)
+  assert.equal(authorityDisplay, '')
+  assert.match(availabilityBody, /getCharacterSheetAuthorityReviewBiometricDisplay\(character\)/)
+  assert.doesNotMatch(availabilityBody, /getCharacterSheetReviewBiometricDisplay\(character\)/)
+  assert.match(source, /draftScriptHash\s*&&\s*draftScriptHash\s*===\s*sourceScriptHash/)
+})
+
+test('same-script detected biometric review display normalizes cleanly for recovery skip availability', () => {
+  const character = {
+    name: 'Detected Current',
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        reviewDisplay: {
+          biometric: 'large wide-set eyes with clean outlines and minimal internal detail, thin understated brows. young adult. compact head-to-body proportions with a light, delicate build',
+        },
+      },
+    },
+  }
+  const authorityDisplay = getCharacterSheetAuthorityReviewBiometricDisplay(character)
+
+  assert.match(authorityDisplay, /thin understated brows,\s*young adult with compact head-to-body proportions/i)
+  assert.doesNotMatch(authorityDisplay, /\bbrows?\s*\.\s*young adult/i)
+  assert.equal(hasBiometricReviewDisplayHygieneIssue(authorityDisplay), false)
+})
+
 test('review display prose polish repairs broken joins and repeated fragments without authority promotion', () => {
   const biometricDraft = normalizeCreativeDraftCandidate({
     slot: 'biometric',
@@ -12605,6 +12702,59 @@ test('step3 optional review-only passes have timeout and budget skip diagnostics
   assert.match(source, /skipReason:\s*'higher_priority_display_available'/)
   assert.match(source, /forceOptionalRefresh/)
   assert.match(source, /forceRefresh:\s*forceOptionalRefresh/)
+})
+
+test('step3 optional biometric recovery skips when current review display is already useful', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const availabilityBody = source.slice(
+    source.indexOf('function getBiometricReviewAvailabilityText'),
+    source.indexOf('function isUsefulBiometricRecoveryReviewText')
+  )
+
+  assert.match(source, /function getUsefulBiometricRecoveryReviewAvailability/)
+  assert.match(availabilityBody, /getCharacterSheetAuthorityReviewBiometricDisplay\(character\)/)
+  assert.doesNotMatch(availabilityBody, /getCharacterSheetReviewBiometricDisplay\(character\)/)
+  assert.match(source, /normalizeBiometricReviewOnlyDisplayArtifacts\(text\)/)
+  assert.match(source, /hasBiometricReviewDisplayHygieneIssue\(normalized\)/)
+  assert.match(source, /same_script_authority_review_display/)
+  assert.match(source, /same_script_biometric_creative_draft/)
+  assert.match(source, /recordBiometricRecoverySkippedForReview/)
+  assert.match(source, /skipReason:\s*'higher_priority_display_available'/)
+  assert.match(source, /skipSource/)
+  assert.match(source, /priorScriptHash:\s*priorStep3CacheMetadata\?\.scriptHash\s*\|\|\s*''/)
+  assert.match(source, /sourceScriptHash:\s*creativeDraftScriptHash/)
+  assert.match(source, /shouldRunRecovery\s*&&\s*!forceOptionalRefresh\s*&&\s*primaryRecoveryReviewAvailability\?\.hasUsefulReview/)
+  assert.match(source, /!forceOptionalRefresh\s*&&\s*contrastiveRecoveryReviewAvailability\?\.hasUsefulReview/)
+  assert.match(source, /apiCall:\s*false/)
+})
+
+test('saved sermon David fixture has non-empty review displays while approved fields stay blank', () => {
+  const fixturePath = 'D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json'
+  if (!existsSync(fixturePath)) return
+  const project = JSON.parse(readFileSync(fixturePath, 'utf8'))
+  const runRecords = project?.step3AnalysisState?.runRecords || []
+  const latestRun = runRecords[runRecords.length - 1] || {}
+
+  assert.equal(latestRun.finalCharacterCount, 3)
+  assert.equal(latestRun.finalLocationCount, 6)
+  assert.equal(latestRun.finalPropCount, 0)
+  assert.equal(latestRun.timeoutCount, 0)
+  assert.ok(Number.isFinite(latestRun.optionalApiCallCount || 0))
+
+  const characters = project.characters || []
+  assert.ok(characters.length >= 3)
+  assert.ok(characters.some((character) => (
+    character?.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric
+    || character?.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.biometric
+  )))
+  characters.forEach((character) => {
+    assert.equal(character?.characterSheetAuthorityV2?.biometric?.selectedValue || '', '')
+    assert.equal(character?.characterSheetAuthorityV2?.styling?.selectedValue || '', '')
+    assert.equal(character?.characterSheetAuthorityV2?.approvedPrompt?.biometric || '', '')
+    assert.equal(character?.characterSheetAuthorityV2?.approvedPrompt?.styling || '', '')
+    assert.equal(character?.characterSheetAuthorityV2?.legacyFields?.biometric_description_en || '', '')
+    assert.equal(character?.characterSheetAuthorityV2?.legacyFields?.base_styling_core_en || '', '')
+  })
 })
 
 let failures = 0

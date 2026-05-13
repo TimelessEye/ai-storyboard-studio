@@ -651,6 +651,46 @@ function normalizeReviewOnlyDisplayArtifacts(value = '') {
   return text
 }
 
+export function hasBiometricReviewDisplayHygieneIssue(value = '') {
+  const text = normalizeText(value).replace(/\s+/g, ' ')
+  if (!text) return false
+  return Boolean(
+    /\bbrows?\s*\.\s*(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)\b/i.test(text)
+    || /\b(?:eyes?|nose|mouth|lips?|face|jaw|frame|build|proportions?)\s*\.\s*(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)\b/i.test(text)
+    || /\b(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)\s*\.\s*(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)\b/i.test(text)
+    || /\b(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)\s*\.\s*(?:compact|slender|petite|broad|tall|short|light|delicate|sturdy|head-to-body|body|frame|build|proportions?)\b/i.test(text)
+    || /\b(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)(?:\s*,\s*|\s+and\s+|\s+with\s+)(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)\b/i.test(text)
+    || /(?:^|[.!?]\s+)(?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?)[.!?]?$/i.test(text)
+  )
+}
+
+export function normalizeBiometricReviewOnlyDisplayArtifacts(value = '') {
+  let text = normalizeReviewOnlyDisplayArtifacts(value)
+  if (!text) return ''
+  text = text
+    .replace(/\b((?:thin|thick|soft|straight|arched|understated|sparse|fine|defined|curved|gentle|firm)[^.!?;]{0,60}\bbrows?)\s*\.\s*((?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?))\s*\.\s*((?:compact|slender|petite|broad|tall|short|light|delicate|sturdy|head-to-body|body|frame|build|proportions?)[^.!?]*)/gi, '$1, $2 with $3')
+    .replace(/\b((?:eyes?|nose|mouth|lips?|face|jaw|frame|build|proportions?)[^.!?;]{0,80})\s*\.\s*((?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?))\s*\.\s*((?:compact|slender|petite|broad|tall|short|light|delicate|sturdy|head-to-body|body|frame|build|proportions?)[^.!?]*)/gi, '$1, $2 with $3')
+    .replace(/\b((?:thin|thick|soft|straight|arched|understated|sparse|fine|defined|curved|gentle|firm)[^.!?;]{0,60}\bbrows?)\s*\.\s*((?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?))\b/gi, '$1, $2')
+    .replace(/\b((?:eyes?|nose|mouth|lips?|face|jaw|frame|build|proportions?)[^.!?;]{0,80})\s*\.\s*((?:child|teen(?:ager)?|young adult|adult|middle-aged(?: adult)?|elderly(?: adult)?))\b/gi, '$1, $2')
+  text = cleanSentenceArtifacts(polishReviewOnlyDisplayProse(text))
+  return hasBiometricReviewDisplayHygieneIssue(text) ? '' : text
+}
+
+export function getCharacterSheetAuthorityReviewBiometricDisplay(character = {}) {
+  const diagnostics = character?.characterSheetAuthorityV2?.diagnostics || {}
+  const candidates = [
+    diagnostics?.reviewDisplay?.biometric,
+    diagnostics?.candidateDisplay?.biometric,
+    character?.characterSheetBiometricProjection?.reviewDisplay,
+    character?.characterSheetBiometricProjection?.candidateDisplay,
+  ]
+  for (const candidate of candidates) {
+    const normalized = normalizeBiometricReviewOnlyDisplayArtifacts(candidate || '')
+    if (normalized && !isLowInformationUnknownNote(normalized)) return normalized
+  }
+  return ''
+}
+
 function extractFullCharacterReviewSlot(value = '', slot = 'biometric') {
   const text = normalizeText(value)
   if (!text) return ''
@@ -682,7 +722,7 @@ function getCreativeDraftReviewDisplayText(character = {}, slot = 'biometric', {
     ? normalizeReviewOnlyDisplayArtifacts(
       sanitizePrimaryStylingHeadline(summary, removableLayers, { allowRemovableLayer: true })
     )
-    : normalizeReviewOnlyDisplayArtifacts(summary)
+    : normalizeBiometricReviewOnlyDisplayArtifacts(summary)
   return normalized && !isLowInformationUnknownNote(normalized) ? normalized : ''
 }
 
@@ -705,13 +745,11 @@ export function getCharacterSheetReviewBiometricDisplay(character = {}) {
   if (approved) return approved
   const materializedDisplay = pickReviewOrCandidateDisplay(materialized, 'biometric')
   const directDiagnostics = normalizeText(
-    character?.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric
-    || character?.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.biometric
-    || ''
+    getCharacterSheetAuthorityReviewBiometricDisplay(character)
   )
   const creativeDraftDisplay = getCreativeDraftReviewDisplayText(character, 'biometric')
   const identityContext = getReviewIdentityContextDisplay(character)
-  return normalizeReviewOnlyDisplayArtifacts(
+  return normalizeBiometricReviewOnlyDisplayArtifacts(
     materializedDisplay
     || directDiagnostics
     || creativeDraftDisplay
