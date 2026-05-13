@@ -6,6 +6,22 @@
 - Audit stale prompt/cache reuse paths
 - Re-evaluate render-centric architecture direction
 
+## Step3 v2 Active Workstream Order
+- 1. Character Design System Audit / Character Design Quality Implementation
+  - Covers character analysis quality, Creative Draft quality, cast contrast, same-face prevention, custom reference style-vs-identity separation, and expression sheet policy.
+- 2. Cast Contrast Diagnostics
+  - Add diagnostics for whether characters are visually distinct enough across biometric/styling/review-only draft channels without promoting review text to authority.
+- 3. Custom Reference Style/Identity Separation
+  - Define and verify how custom reference images transfer style, linework, and rendering method without copying reference-person identity into unrelated characters.
+- 4. Expression Delta / Render-State Audit
+  - Decide whether expression sheets are canonical sheets or expression deltas, then verify emotion toggles and render-state consumption.
+- 5. Variant End-to-End Step3-Step5 Audit
+  - Verify accepted variants, `activeVariantId`, expression toggles, Step5 prompt packaging, and render package consumption end to end.
+- 6. World / Location / Prop Visual Design
+  - Improve location description depth, location visual expansion, equipment/props/world diagnostics, and visual design handoff after character identity tracks are stable.
+- 7. Review UI / Handoff UX
+  - Clarify how cards display approved authority, review-only candidates, diagnostics, and user approval/edit flow.
+
 ## Step3 v2 Phase 1 Closeout Follow-up
 - Step3 custom-reference character differentiation: when using custom style/reference images, define how reference-image identity should influence character sheets. Main characters and close family may inherit reference-person anchors, while unrelated/supporting characters should receive distinct source-backed or creative-draft visual identities to avoid same-face/same-body drift. Keep this separate from authority approval and Step5 leakage; requires a design pass before implementation.
 - Step3 custom-reference style fidelity audit: verify that custom reference images transfer illustration style, linework, shape language, and rendering method in addition to palette/mood. Define tests for whether Step3/Step5 prompts preserve the intended art style without over-copying reference-person identity into unrelated characters.
