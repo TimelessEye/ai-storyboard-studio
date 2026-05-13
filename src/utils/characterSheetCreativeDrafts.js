@@ -328,7 +328,7 @@ function hasBiometricAxisFromText(text = '') {
   const hasEyeConstruction = /\b(almond|wide-set eyes?|close-set eyes?|hooded eyes?|eye construction|eyes with)\b/i.test(normalized)
   const hasBrowCharacter = /\b(brow|brows|eyebrow)\b/i.test(normalized)
   const hasNoseMouthTreatment = /\b(nose|mouth|lips?)\b/i.test(normalized)
-  const hasBodyProportion = /\b(body|build|proportion|head-to-body|frame|shoulder|waist|hip)\b/i.test(normalized)
+  const hasBodyProportion = /\b(body|build|proportions?|head-to-body|frame|shoulder|waist|hip)\b/i.test(normalized)
   return {
     hasHeadShape,
     hasEyeConstruction,
@@ -1957,66 +1957,323 @@ function extractFamilyToken(text = '', regex = /.^/) {
   return normalizeNameToken(match?.[1] || match?.[0] || '')
 }
 
+function normalizeAxisFingerprint(value = '') {
+  return normalizeNameToken(value)
+    .replace(/\b(a|an|the|with|and|or|of|in|on|for|to|as|kept|treated|shape|family|axis|notes?)\b/g, ' ')
+    .replace(/[^a-z0-9가-힣]+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function selectProfilePrimaryCandidate(character = {}, slot = 'biometric', context = {}) {
+  const normalizedSlot = normalizeSlot(slot)
+  const drafts = normalizeCreativeDraftsRoot(character?.characterSheetCreativeDrafts, {
+    ...context,
+    character,
+    characterId: context?.characterId || character?.id || '',
+    characterName: context?.characterName || character?.name || '',
+    detailTier: context?.detailTier || character?.characterSheetPrincipleState?.detailTier || '',
+  })
+  const slotBucket = drafts?.[normalizedSlot] && typeof drafts[normalizedSlot] === 'object'
+    ? drafts[normalizedSlot]
+    : { candidates: [], primaryReviewCandidateId: '' }
+  return resolveCreativeDraftPrimaryCandidate(slotBucket, normalizedSlot, context)?.primaryCandidate || null
+}
+
+function buildProfileAxisEvidence({
+  axis = '',
+  value = '',
+  source = '',
+  evidence = '',
+} = {}) {
+  const normalizedValue = normalizeAxisFingerprint(value)
+  if (!axis || !normalizedValue) return null
+  return {
+    axis,
+    value: normalizedValue,
+    source: normalizeText(source),
+    evidence: normalizeText(evidence || value),
+  }
+}
+
+function collectCreativeDraftRepeatedText(profile = {}) {
+  return ['biometric', 'styling', 'fullCharacter']
+    .map((slot) => {
+      const candidate = profile?.creativeCandidates?.[slot]
+      const text = normalizeText(
+        candidate?.views?.reviewSummary
+        || candidate?.value?.detailText
+        || composeStructuredSlotReviewSummary(candidate, slot)
+        || ''
+      )
+      const normalized = normalizeAxisFingerprint(text)
+      if (!candidate || !normalized || normalized.length < 16) return null
+      const blockers = asArray(candidate?.approvalBlockers).map((entry) => normalizeNameToken(entry))
+      const sourceKind = normalizeNameToken(candidate?.sourceKind)
+      const lowInfo = blockers.includes('low_info')
+        || blockers.includes('generic_candidate')
+        || sourceKind === 'design_default'
+        || sourceKind === 'style_default'
+        || isPlaceholderOnlyCreativeDraftText(text)
+        || textTokenCount(text) <= 12
+      return {
+        slot,
+        text,
+        normalized,
+        candidateId: normalizeText(candidate?.candidateId || ''),
+        sourcePass: normalizeText(candidate?.sourcePass || ''),
+        lowInfo,
+      }
+    })
+    .filter(Boolean)
+}
+
 function buildCreativeDraftFamilyProfile(character = {}, context = {}) {
   const biometric = getCreativeDraftPrimaryReviewCandidate(character, 'biometric', context)
   const styling = getCreativeDraftPrimaryReviewCandidate(character, 'styling', context)
-  const biometricText = biometric?.reviewSummary || ''
-  const stylingText = styling?.reviewSummary || ''
+  const fullCharacter = getCreativeDraftPrimaryReviewCandidate(character, 'fullCharacter', context)
+  const biometricCandidate = selectProfilePrimaryCandidate(character, 'biometric', context)
+  const stylingCandidate = selectProfilePrimaryCandidate(character, 'styling', context)
+  const fullCharacterCandidate = selectProfilePrimaryCandidate(character, 'fullCharacter', context)
+  const biometricProfile = candidateStructuredSlotProfile(biometricCandidate, 'biometric')
+  const stylingProfile = candidateStructuredSlotProfile(stylingCandidate, 'styling')
+  const authorityDiagnostics = character?.characterSheetAuthorityV2?.diagnostics || {}
+  const biometricText = normalizeText(
+    authorityDiagnostics?.reviewDisplay?.biometric
+    || authorityDiagnostics?.candidateDisplay?.biometric
+    || character?.characterSheetBiometricProjection?.reviewDisplay
+    || biometric?.reviewSummary
+    || ''
+  )
+  const stylingText = normalizeText(
+    authorityDiagnostics?.reviewDisplay?.styling
+    || authorityDiagnostics?.candidateDisplay?.styling
+    || character?.characterSheetVariantProjection?.reviewDisplay
+    || styling?.reviewSummary
+    || ''
+  )
+  const biometricAxes = [
+    buildProfileAxisEvidence({
+      axis: 'face_shape_base',
+      value: biometricProfile?.fields?.faceShape || extractFamilyToken(biometricText, FACE_FAMILY_RE),
+      source: biometricProfile?.fields?.faceShape ? 'creativeDraft.structuredSlot' : 'biometric.reviewDisplay',
+      evidence: biometricProfile?.fields?.faceShape || biometricText,
+    }),
+    buildProfileAxisEvidence({
+      axis: 'eye_construction_base',
+      value: biometricProfile?.fields?.eyeShapeAndSpacing || extractFamilyToken(biometricText, EYE_FAMILY_RE),
+      source: biometricProfile?.fields?.eyeShapeAndSpacing ? 'creativeDraft.structuredSlot' : 'biometric.reviewDisplay',
+      evidence: biometricProfile?.fields?.eyeShapeAndSpacing || biometricText,
+    }),
+    buildProfileAxisEvidence({
+      axis: 'body_proportion_base',
+      value: biometricProfile?.fields?.bodyProportion || extractFamilyToken(biometricText, BODY_FAMILY_RE),
+      source: biometricProfile?.fields?.bodyProportion ? 'creativeDraft.structuredSlot' : 'biometric.reviewDisplay',
+      evidence: biometricProfile?.fields?.bodyProportion || biometricText,
+    }),
+  ].filter(Boolean)
+  const stylingAxes = [
+    buildProfileAxisEvidence({
+      axis: 'hair_silhouette',
+      value: stylingProfile?.fields?.hairAxis,
+      source: 'creativeDraft.structuredSlot',
+      evidence: stylingProfile?.fields?.hairAxis,
+    }),
+    buildProfileAxisEvidence({
+      axis: 'garment_silhouette',
+      value: stylingProfile?.fields?.garmentSilhouette || extractFamilyToken(stylingText, SILHOUETTE_FAMILY_RE),
+      source: stylingProfile?.fields?.garmentSilhouette ? 'creativeDraft.structuredSlot' : 'styling.reviewDisplay',
+      evidence: stylingProfile?.fields?.garmentSilhouette || stylingText,
+    }),
+    buildProfileAxisEvidence({
+      axis: 'palette_family',
+      value: stylingProfile?.fields?.paletteFamily || extractFamilyToken(stylingText, PALETTE_FAMILY_RE),
+      source: stylingProfile?.fields?.paletteFamily ? 'creativeDraft.structuredSlot' : 'styling.reviewDisplay',
+      evidence: stylingProfile?.fields?.paletteFamily || stylingText,
+    }),
+    buildProfileAxisEvidence({
+      axis: 'detail_density',
+      value: stylingProfile?.fields?.materialTextureNote || stylingProfile?.fields?.invariantDesignNotes,
+      source: 'creativeDraft.structuredSlot',
+      evidence: stylingProfile?.fields?.materialTextureNote || stylingProfile?.fields?.invariantDesignNotes,
+    }),
+  ].filter(Boolean)
   return {
+    id: normalizeText(character?.id || character?.characterId || ''),
     name: normalizeText(character?.name || ''),
+    tier: normalizeText(character?.characterSheetPrincipleState?.detailTier || ''),
     biometric: {
       hasUsefulPrimaryCandidate: Boolean(biometric?.hasUsefulPrimaryCandidate),
       faceShapeFamily: extractFamilyToken(biometricText, FACE_FAMILY_RE),
       eyeShapeFamily: extractFamilyToken(biometricText, EYE_FAMILY_RE),
       bodyProportionFamily: extractFamilyToken(biometricText, BODY_FAMILY_RE),
+      axes: biometricAxes,
+      reviewText: biometricText,
     },
     styling: {
       hasUsefulPrimaryCandidate: Boolean(styling?.hasUsefulPrimaryCandidate),
       dominantShapeFamily: extractFamilyToken(stylingText, DOMINANT_SHAPE_FAMILY_RE),
       silhouetteFamily: extractFamilyToken(stylingText, SILHOUETTE_FAMILY_RE),
       paletteFamily: extractFamilyToken(stylingText, PALETTE_FAMILY_RE),
+      axes: stylingAxes,
+      reviewText: stylingText,
+    },
+    creativeCandidates: {
+      biometric: biometricCandidate,
+      styling: stylingCandidate,
+      fullCharacter: fullCharacterCandidate,
+    },
+    creativeDrafts: {
+      biometric,
+      styling,
+      fullCharacter,
+      repeatedTexts: [],
     },
   }
 }
 
-export function buildCreativeDraftContrastWarnings(characters = [], context = {}) {
+function sharedAxisMatches(leftAxes = [], rightAxes = []) {
+  return asArray(leftAxes).flatMap((leftAxis) => {
+    const rightAxis = asArray(rightAxes).find((candidate) => (
+      candidate?.axis === leftAxis?.axis
+      && candidate?.value
+      && leftAxis?.value
+      && candidate.value === leftAxis.value
+    ))
+    if (!rightAxis) return []
+    return [{
+      axis: leftAxis.axis,
+      value: leftAxis.value,
+      sources: uniq([leftAxis.source, rightAxis.source]),
+      evidence: [leftAxis.evidence, rightAxis.evidence].filter(Boolean).slice(0, 2),
+    }]
+  })
+}
+
+function characterRef(profile = {}) {
+  return {
+    id: profile?.id || '',
+    name: profile?.name || profile?.id || '',
+  }
+}
+
+function buildCastContrastWarning({
+  type = 'cast_contrast_review',
+  characters = [],
+  comparedAxis = '',
+  sharedAxes = [],
+  severity = 'info',
+  reason = '',
+  suggestedAction = '',
+} = {}) {
+  return {
+    type,
+    code: `step3.cast_contrast.${type}`,
+    reviewStatus: 'diagnostic_only',
+    axis: comparedAxis,
+    comparedAxis,
+    characters: asArray(characters).map((entry) => entry?.name || entry).filter(Boolean),
+    characterRefs: asArray(characters).map((entry) => (
+      typeof entry === 'string' ? { id: '', name: entry } : characterRef(entry)
+    )),
+    sharedAxes: asArray(sharedAxes).map((entry) => (
+      typeof entry === 'string' ? entry : entry?.axis
+    )).filter(Boolean),
+    evidence: asArray(sharedAxes).filter((entry) => entry && typeof entry === 'object'),
+    reason: normalizeText(reason),
+    severity: severity === 'warning' ? 'warning' : 'info',
+    suggestedAction: normalizeText(suggestedAction || 'Review or edit one character if the similarity is not intentional; approve manually only through the existing authority edit path.'),
+    blockedFromAuthority: true,
+  }
+}
+
+export function buildStep3CastContrastDiagnostics(characters = [], context = {}) {
   const list = asArray(characters).filter((character) => character && typeof character === 'object')
   const profiles = list.map((character) => buildCreativeDraftFamilyProfile(character, context))
+  profiles.forEach((profile) => {
+    profile.creativeDrafts.repeatedTexts = collectCreativeDraftRepeatedText(profile)
+  })
   const warnings = []
   for (let i = 0; i < profiles.length; i += 1) {
     for (let j = i + 1; j < profiles.length; j += 1) {
       const left = profiles[i]
       const right = profiles[j]
-      const sharedBiometricAxes = [
-        left?.biometric?.faceShapeFamily && left.biometric.faceShapeFamily === right?.biometric?.faceShapeFamily ? 'face_shape_family' : '',
-        left?.biometric?.eyeShapeFamily && left.biometric.eyeShapeFamily === right?.biometric?.eyeShapeFamily ? 'eye_shape_family' : '',
-        left?.biometric?.bodyProportionFamily && left.biometric.bodyProportionFamily === right?.biometric?.bodyProportionFamily ? 'body_proportion_family' : '',
-      ].filter(Boolean)
-      const sharedStylingAxes = [
-        left?.styling?.dominantShapeFamily && left.styling.dominantShapeFamily === right?.styling?.dominantShapeFamily ? 'dominant_shape_family' : '',
-        left?.styling?.silhouetteFamily && left.styling.silhouetteFamily === right?.styling?.silhouetteFamily ? 'silhouette_family' : '',
-        left?.styling?.paletteFamily && left.styling.paletteFamily === right?.styling?.paletteFamily ? 'palette_family' : '',
-      ].filter(Boolean)
+      const sharedBiometricAxes = sharedAxisMatches(left?.biometric?.axes, right?.biometric?.axes)
+      const sharedStylingAxes = sharedAxisMatches(left?.styling?.axes, right?.styling?.axes)
+      const bothHaveBiometricReview = Boolean(left?.biometric?.reviewText || left?.biometric?.hasUsefulPrimaryCandidate)
+        && Boolean(right?.biometric?.reviewText || right?.biometric?.hasUsefulPrimaryCandidate)
+      const bothHaveStylingReview = Boolean(left?.styling?.reviewText || left?.styling?.hasUsefulPrimaryCandidate)
+        && Boolean(right?.styling?.reviewText || right?.styling?.hasUsefulPrimaryCandidate)
 
-      if (sharedBiometricAxes.length >= 2 && left?.biometric?.hasUsefulPrimaryCandidate && right?.biometric?.hasUsefulPrimaryCandidate) {
-        warnings.push({
+      if (sharedBiometricAxes.length >= 2 && bothHaveBiometricReview) {
+        warnings.push(buildCastContrastWarning({
           type: 'same_face_risk',
-          characters: [left.name, right.name],
+          characters: [left, right],
+          comparedAxis: 'biometric',
           sharedAxes: sharedBiometricAxes,
-          severity: sharedBiometricAxes.length >= 3 ? 'high' : 'medium',
-        })
+          severity: 'warning',
+          reason: `Shared biometric-adjacent axes: ${sharedBiometricAxes.map((entry) => entry.axis).join(', ')}.`,
+          suggestedAction: 'Review/edit one character or add source-backed distinguishing face/body detail; if the similarity is intentional, leave it as a diagnostic note or approve manually through the existing authority path.',
+        }))
       }
-      if (sharedStylingAxes.length >= 2 && left?.styling?.hasUsefulPrimaryCandidate && right?.styling?.hasUsefulPrimaryCandidate) {
-        warnings.push({
-          type: 'same_style_risk',
-          characters: [left.name, right.name],
+      if (sharedStylingAxes.length >= 3 && bothHaveStylingReview) {
+        warnings.push(buildCastContrastWarning({
+          type: 'same_style_stack_risk',
+          characters: [left, right],
+          comparedAxis: 'styling',
           sharedAxes: sharedStylingAxes,
-          severity: sharedStylingAxes.length >= 3 ? 'high' : 'medium',
-        })
+          severity: 'warning',
+          reason: `Shared hair/garment/palette-style stack across ${sharedStylingAxes.length} styling axes.`,
+          suggestedAction: 'Review/edit one character, add a distinguishing hair, garment silhouette, palette, or detail-density choice, or approve the similarity manually if it is intentional.',
+        }))
+      } else if (sharedStylingAxes.length === 2 && sharedBiometricAxes.length >= 1 && bothHaveStylingReview) {
+        warnings.push(buildCastContrastWarning({
+          type: 'same_body_or_silhouette_risk',
+          characters: [left, right],
+          comparedAxis: 'structuredSlot',
+          sharedAxes: [...sharedBiometricAxes.slice(0, 1), ...sharedStylingAxes],
+          severity: 'info',
+          reason: 'Shared body/face signal plus shared styling silhouette may reduce cast readability.',
+          suggestedAction: 'Spot-check whether the characters remain visually distinguishable; add a review-only distinguishing styling cue if needed.',
+        }))
       }
     }
   }
+  const repeatedByText = new Map()
+  profiles.forEach((profile) => {
+    profile.creativeDrafts.repeatedTexts.forEach((entry) => {
+      const key = `${entry.slot}:${entry.normalized}`
+      const existing = repeatedByText.get(key) || { slot: entry.slot, text: entry.text, entries: [] }
+      existing.entries.push({ profile, entry })
+      repeatedByText.set(key, existing)
+    })
+  })
+  repeatedByText.forEach((bucket) => {
+    const uniqueEntries = bucket.entries.filter((entry, index, list) =>
+      list.findIndex((candidate) => candidate.profile.id === entry.profile.id || candidate.profile.name === entry.profile.name) === index
+    )
+    if (uniqueEntries.length < 2) return
+    if (!uniqueEntries.some((entry) => entry.entry.lowInfo)) return
+    warnings.push(buildCastContrastWarning({
+      type: 'shared_generic_creative_draft_risk',
+      characters: uniqueEntries.map((entry) => entry.profile),
+      comparedAxis: 'creativeDraft',
+      sharedAxes: [{
+        axis: `${bucket.slot}_review_summary`,
+        value: normalizeAxisFingerprint(bucket.text),
+        sources: uniqueEntries.map((entry) => entry.entry.sourcePass || 'creativeDraft').filter(Boolean),
+        evidence: [bucket.text],
+      }],
+      severity: 'warning',
+      reason: `Repeated low-information Creative Draft ${bucket.slot} summary appears across multiple characters.`,
+      suggestedAction: 'Review/edit one character, add distinguishing draft detail, or leave the repeated fallback unapproved if no source-backed distinction exists.',
+    }))
+  })
   return warnings
+}
+
+export function buildCreativeDraftContrastWarnings(characters = [], context = {}) {
+  return buildStep3CastContrastDiagnostics(characters, context)
 }
 
 export function sanitizeCreativeDraftsForAuthorityInput(character = {}) {

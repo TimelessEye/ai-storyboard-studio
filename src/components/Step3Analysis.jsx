@@ -70,6 +70,7 @@ import {
 } from '../utils/characterSheetAuthorityV2'
 import {
   CREATIVE_STYLING_LANE_PASS_ID,
+  buildStep3CastContrastDiagnostics,
   buildCreativeStylingGenerationContext,
   collectCreativeDraftCandidates,
   createCreativeDraftSourceScriptHash,
@@ -2572,6 +2573,20 @@ export function buildStep3HumanDiagnosticsGroups({
       tone: 'degraded',
     })
   }
+  const castWarnings = Array.isArray(latestStep3RunRecord?.castContrastDiagnostics)
+    ? latestStep3RunRecord.castContrastDiagnostics.filter((entry) => entry?.severity === 'warning')
+    : []
+  if (castWarnings.length > 0) {
+    const names = [...new Set(castWarnings.flatMap((entry) => (
+      Array.isArray(entry?.characters) ? entry.characters : []
+    )).filter(Boolean))]
+    groups.push({
+      id: 'cast-contrast-review',
+      label: `캐스트 대비 진단: 경고 ${castWarnings.length}건`,
+      detail: names.join(', '),
+      tone: 'review',
+    })
+  }
   const warning = compactDisplayText(visibleAnalysisWarning || latestStep3RunRecord?.warningMessage || '')
   if (warning && groups.length === 0) {
     groups.push({
@@ -2605,6 +2620,7 @@ function buildStep3RunRecord({
   finalPropCount = 0,
   characterAuthorityDiagnostics = [],
   creativeDraftDiagnostics = [],
+  castContrastDiagnostics = [],
   authorityFailureCount = 0,
   affectedCharacters = [],
   unresolvedATierCharacters = [],
@@ -2725,6 +2741,11 @@ function buildStep3RunRecord({
     creativeDraftDiagnostics: Array.isArray(creativeDraftDiagnostics)
       ? creativeDraftDiagnostics
       : [],
+    castContrastDiagnostics: Array.isArray(castContrastDiagnostics)
+      ? castContrastDiagnostics
+      : [],
+    castContrastWarningCount: (Array.isArray(castContrastDiagnostics) ? castContrastDiagnostics : [])
+      .filter((entry) => entry?.severity === 'warning').length,
     creativeDraftCandidateCount: (Array.isArray(creativeDraftDiagnostics) ? creativeDraftDiagnostics : [])
       .reduce((sum, entry) => sum + (Number.isFinite(entry?.candidateCount) ? entry.candidateCount : 0), 0),
     authorityFailureCount: Number.isFinite(authorityFailureCount) ? authorityFailureCount : 0,
@@ -7299,6 +7320,19 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           stylingHasUsefulPrimaryCandidate: Boolean(stylingPrimary.hasUsefulPrimaryCandidate),
         }
       })
+      const castContrastDiagnostics = buildStep3CastContrastDiagnostics(chars, {
+        detailTier: 'A',
+        sourceScriptHash: creativeDraftScriptHash,
+      })
+      pipelineState.candidateDiagnostics = {
+        ...(pipelineState.candidateDiagnostics && typeof pipelineState.candidateDiagnostics === 'object' ? pipelineState.candidateDiagnostics : {}),
+        castContrast: {
+          reviewStatus: 'diagnostic_only',
+          warningCount: castContrastDiagnostics.filter((entry) => entry?.severity === 'warning').length,
+          infoCount: castContrastDiagnostics.filter((entry) => entry?.severity !== 'warning').length,
+          diagnostics: castContrastDiagnostics,
+        },
+      }
       const lowInfoAuthorityFailures = characterAuthorityDiagnostics
         .filter((entry) => (
           entry?.detailTier === 'A'
@@ -7367,6 +7401,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         finalPropCount,
         characterAuthorityDiagnostics,
         creativeDraftDiagnostics,
+        castContrastDiagnostics,
         authorityFailureCount: authorityFailureEntries.length,
         affectedCharacters,
         unresolvedATierCharacters,
@@ -7998,6 +8033,31 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                   </tbody>
                 </table>
               </div>
+              {(latestStep3RunRecord.castContrastDiagnostics || []).length > 0 && (
+                <details className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/5">
+                  <summary className="cursor-pointer list-none px-3 py-2 flex items-center justify-between gap-3 text-xs text-amber-200/90">
+                    <span>캐스트 대비 진단</span>
+                    <span>경고 {latestStep3RunRecord.castContrastWarningCount || 0}건</span>
+                  </summary>
+                  <div className="px-3 pb-3 space-y-2">
+                    {(latestStep3RunRecord.castContrastDiagnostics || []).slice(0, 8).map((entry, index) => (
+                      <div key={`cast_contrast_${entry?.type || 'diagnostic'}_${index}`} className="rounded-md border border-amber-500/10 bg-black/20 p-2 text-xs">
+                        <div className="flex flex-wrap gap-2 text-amber-100">
+                          <span>{entry?.severity || 'info'}</span>
+                          <span>{entry?.type || entry?.code || 'cast_contrast'}</span>
+                          <span>{entry?.comparedAxis || entry?.axis || '-'}</span>
+                        </div>
+                        <div className="mt-1 text-amber-100/70">
+                          {(entry?.characters || []).join(', ') || '-'}: {entry?.reason || '-'}
+                        </div>
+                        {entry?.suggestedAction && (
+                          <div className="mt-1 text-amber-200/70">권장 조치: {entry.suggestedAction}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           )}
           {verificationRuns.length > 0 && (

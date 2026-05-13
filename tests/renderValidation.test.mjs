@@ -119,6 +119,7 @@ import {
 } from '../src/utils/appearanceBoundaryPolicy.js'
 import {
   CREATIVE_STYLING_LANE_PASS_ID,
+  buildStep3CastContrastDiagnostics,
   buildCreativeStylingGenerationContext,
   buildCreativeDraftContrastWarnings,
   collectCreativeDraftCandidates,
@@ -9848,6 +9849,30 @@ test('sermon saved character review displays recover useful candidates without a
   assert.match(deferredLabels, /\uC774\uC2A4\uB77C\uC5D8/)
 })
 
+test('sermon saved read-path keeps three characters and cast diagnostics out of Step5 authority', () => {
+  const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
+  const finalNames = (sermon.characters || []).map((character) => character.name).sort()
+  const diagnostics = buildStep3CastContrastDiagnostics(sermon.characters || [], { detailTier: 'A' })
+  const prompts = (sermon.characters || []).map((character) => buildSheetPrompt(character, ['neutral'], 'webtoon')).join('\n---\n')
+
+  assert.deepEqual(finalNames, ['\uACE8\uB9AC\uC557', '\uB2E4\uC717', '\uC0AC\uC6B8'].sort())
+  assert.ok(Array.isArray(diagnostics))
+  assert.ok(diagnostics.every((entry) => entry.reviewStatus === 'diagnostic_only'))
+  assert.ok(diagnostics.every((entry) => entry.blockedFromAuthority === true))
+
+  for (const character of sermon.characters || []) {
+    assert.equal(character.characterSheetBiometricProjection?.selectedValue || '', '')
+    assert.equal(character.characterSheetVariantProjection?.selectedValue || '', '')
+    assert.equal(character.biometric_description_en || '', '')
+    assert.equal(character.base_styling_core_en || '', '')
+    assert.equal(character.styling_description_en || '', '')
+    assert.equal(character.activeVariantId || '', '')
+  }
+  assert.doesNotMatch(prompts, /AI draft:|large forward-facing eyes with clear iris definition|simple shepherd's attire|Rugged giant, primal warrior/i)
+  assert.match(prompts, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+  assert.match(prompts, /\[BASE STYLING\]:\s*$/m)
+})
+
 test('user-provenanced manual authority remains allowed in sheet prompts', () => {
   const manualBiometric = 'rounded-soft face geometry with simplified planes, large wide-set eyes with clean outlines, thin understated brows, tiny nose and small mouth, compact head-to-body proportions'
   const character = {
@@ -11958,6 +11983,241 @@ test('creative draft diagnostics can emit simple same-face or same-style warning
   const warnings = buildCreativeDraftContrastWarnings([left, right], { detailTier: 'A' })
   assert.ok(warnings.length >= 1)
   assert.ok(warnings.some((warning) => warning.type === 'same_face_risk' || warning.type === 'same_style_risk'))
+})
+
+test('cast contrast diagnostics warns on matching biometric structured slots', () => {
+  const makeCharacter = (id, name) => ({
+    id,
+    name,
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      null,
+      {
+        ...createEmptyCharacterSheetCreativeDrafts({ id, name }, { sourceScriptHash: 'script_cast' }),
+        biometric: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'biometric',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: {
+                detailText: 'Face/body structured draft for review.',
+                biometricSlots: {
+                  faceShape: 'oval face with smooth jaw planes',
+                  eyeShapeAndSpacing: 'almond eyes with balanced spacing',
+                  bodyProportion: 'compact head-to-body proportions',
+                },
+              },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+      },
+      { sourceScriptHash: 'script_cast', detailTier: 'A' }
+    ),
+  })
+
+  const diagnostics = buildStep3CastContrastDiagnostics([
+    makeCharacter('char_one', 'One'),
+    makeCharacter('char_two', 'Two'),
+  ], { detailTier: 'A' })
+
+  const warning = diagnostics.find((entry) => entry.type === 'same_face_risk')
+  assert.ok(warning)
+  assert.equal(warning.severity, 'warning')
+  assert.equal(warning.comparedAxis, 'biometric')
+  assert.ok(warning.sharedAxes.includes('face_shape_base'))
+  assert.ok(warning.sharedAxes.includes('eye_construction_base'))
+  assert.deepEqual(warning.characters, ['One', 'Two'])
+  assert.equal(warning.blockedFromAuthority, true)
+})
+
+test('cast contrast diagnostics does not flag same-face when only palette is shared', () => {
+  const makeCharacter = (id, name, bioSlots, stylingSlots) => ({
+    id,
+    name,
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      null,
+      {
+        ...createEmptyCharacterSheetCreativeDrafts({ id, name }, { sourceScriptHash: 'script_palette' }),
+        biometric: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'biometric',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: {
+                detailText: 'Structured biometric draft for review.',
+                biometricSlots: bioSlots,
+              },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+        styling: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'styling',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: {
+                detailText: 'Structured styling draft for review.',
+                stylingSlots,
+              },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+      },
+      { sourceScriptHash: 'script_palette', detailTier: 'A' }
+    ),
+  })
+
+  const diagnostics = buildStep3CastContrastDiagnostics([
+    makeCharacter(
+      'char_left',
+      'Left',
+      {
+        faceShape: 'angular face with high cheek planes',
+        eyeShapeAndSpacing: 'hooded eyes with narrow spacing',
+        bodyProportion: 'tall long-limbed proportion',
+      },
+      {
+        hairAxis: 'cropped swept-back hair mass',
+        garmentSilhouette: 'boxy short jacket over straight trousers',
+        paletteFamily: 'neutral graphite palette',
+      }
+    ),
+    makeCharacter(
+      'char_right',
+      'Right',
+      {
+        faceShape: 'round face with soft cheek volume',
+        eyeShapeAndSpacing: 'wide-set round eyes',
+        bodyProportion: 'broad grounded frame',
+      },
+      {
+        hairAxis: 'long low braid silhouette',
+        garmentSilhouette: 'long vertical tunic silhouette',
+        paletteFamily: 'neutral graphite palette',
+      }
+    ),
+  ], { detailTier: 'A' })
+
+  assert.equal(diagnostics.some((entry) => entry.type === 'same_face_risk'), false)
+  assert.equal(diagnostics.some((entry) => entry.type === 'same_style_stack_risk'), false)
+})
+
+test('cast contrast diagnostics flags repeated generic Creative Draft summaries as review-only', () => {
+  const makeCharacter = (id, name) => ({
+    id,
+    name,
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      null,
+      {
+        ...createEmptyCharacterSheetCreativeDrafts({ id, name }, { sourceScriptHash: 'script_generic' }),
+        styling: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'styling',
+              sourceKind: 'style_default',
+              sourcePass: 'pass_2c_creative_styling_generation',
+              value: {
+                detailText: 'Shared style-default draft.',
+                stylingSlots: {
+                  hairAxis: 'simple contained hair shape',
+                  garmentSilhouette: 'plain practical silhouette',
+                  paletteFamily: 'neutral palette',
+                },
+              },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+      },
+      { sourceScriptHash: 'script_generic', detailTier: 'A' }
+    ),
+  })
+
+  const diagnostics = buildStep3CastContrastDiagnostics([
+    makeCharacter('char_a', 'A'),
+    makeCharacter('char_b', 'B'),
+  ], { detailTier: 'A' })
+  const warning = diagnostics.find((entry) => entry.type === 'shared_generic_creative_draft_risk')
+
+  assert.ok(warning)
+  assert.equal(warning.severity, 'warning')
+  assert.equal(warning.comparedAxis, 'creativeDraft')
+  assert.equal(warning.reviewStatus, 'diagnostic_only')
+  assert.equal(warning.blockedFromAuthority, true)
+})
+
+test('cast contrast diagnostics are diagnostics-only and do not mutate authority or render state', () => {
+  const character = {
+    id: 'char_diag',
+    name: 'Diagnostics Only',
+    characterSheetBiometricProjection: {
+      selectedSource: '',
+      selectedValue: '',
+      approvedPrompt: '',
+    },
+    characterSheetVariantProjection: {
+      selectedSource: '',
+      selectedValue: '',
+      approvedPrompt: '',
+    },
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    styling_description_en: '',
+    variants: [],
+    activeVariantId: '',
+    manualOverrides: {},
+    characterSheetCreativeDrafts: mergeCharacterSheetCreativeDrafts(
+      null,
+      {
+        ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_diag', name: 'Diagnostics Only' }, { sourceScriptHash: 'script_no_leak' }),
+        biometric: {
+          candidates: [
+            normalizeCreativeDraftCandidate({
+              slot: 'biometric',
+              sourceKind: 'pass_synthesis',
+              sourcePass: 'pass_2_character_synthesis',
+              value: {
+                detailText: 'Face/body structured draft for review.',
+                biometricSlots: {
+                  faceShape: 'oval face',
+                  eyeShapeAndSpacing: 'almond eyes',
+                  bodyProportion: 'compact body proportion',
+                },
+              },
+            }),
+          ],
+          primaryReviewCandidateId: '',
+        },
+      },
+      { sourceScriptHash: 'script_no_leak', detailTier: 'A' }
+    ),
+  }
+  const before = JSON.parse(JSON.stringify(character))
+  const peer = JSON.parse(JSON.stringify({
+    ...character,
+    id: 'char_peer',
+    name: 'Peer',
+  }))
+
+  const diagnostics = buildStep3CastContrastDiagnostics([character, peer], { detailTier: 'A' })
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.ok(diagnostics.some((entry) => entry.type === 'same_face_risk'))
+  assert.deepEqual(character, before)
+  assert.equal(character.characterSheetBiometricProjection.selectedValue, '')
+  assert.equal(character.characterSheetVariantProjection.selectedValue, '')
+  assert.equal(character.biometric_description_en, '')
+  assert.equal(character.base_styling_core_en, '')
+  assert.equal(character.styling_description_en, '')
+  assert.deepEqual(character.variants, [])
+  assert.equal(character.activeVariantId, '')
+  assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+  assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
 })
 
 test('creative styling generation context marks sparse styling slots as unknown', () => {
