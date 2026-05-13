@@ -9342,6 +9342,107 @@ test('Creative Draft display is used only when higher-priority review sources ar
   assert.equal(materialized.approvedPrompt.styling, '')
 })
 
+test('Creative Draft primary display derives styling display from rich structured slots when summary is thin', () => {
+  const stylingDraft = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateId: 'sty_slots_rich',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    sourceKind: 'style_default_candidate',
+    sourcePass: 'pass_2c_creative_styling_generation',
+    value: {
+      detailText: 'Humble shepherd attire, practical and earthy.',
+      stylingSlots: {
+        hairAxis: 'short tousled dark hair kept close to the head',
+        garmentSilhouette: 'loose knee-length shepherd tunic with a narrow belt and open stride',
+        paletteFamily: 'sun-baked earth neutrals with warm beige accents',
+        invariantDesignNotes: 'practical, uncluttered shepherd outline',
+        materialTextureNote: 'coarse woven cloth texture',
+      },
+      removableLayerNotes: ['small sling pouch kept separate from base styling'],
+    },
+    views: { reviewSummary: 'Humble shepherd attire.' },
+  })
+  const drafts = mergeCharacterSheetCreativeDrafts(
+    null,
+    {
+      ...createEmptyCharacterSheetCreativeDrafts({ id: 'char_david', name: 'David' }, { sourceScriptHash: 'script_a' }),
+      styling: {
+        candidates: [stylingDraft],
+        primaryReviewCandidateId: stylingDraft.candidateId,
+      },
+    },
+    { sourceScriptHash: 'script_a', detailTier: 'A' }
+  )
+  const character = {
+    id: 'char_david',
+    name: 'David',
+    characterSheetCreativeDrafts: drafts,
+  }
+
+  const draftView = getCreativeDraftPrimaryReviewCandidate(character, 'styling', { detailTier: 'A' })
+  const display = getCharacterSheetReviewStylingDisplay(character)
+  const materialized = materializeCharacterSheetAuthority(character)
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.equal(draftView.displayProvenance, 'derived_from_structured_draft_slots')
+  assert.match(display, /short tousled dark hair/i)
+  assert.match(display, /loose knee-length shepherd tunic/i)
+  assert.match(display, /sun-baked earth neutrals/i)
+  assert.match(display, /practical, uncluttered shepherd outline/i)
+  assert.match(display, /small sling pouch kept separate/i)
+  assert.equal(drafts.diagnostics.thinVisibleSummaryCount, 1)
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.equal(getCharacterSheetDisplayStyling(character), '')
+  assert.doesNotMatch(prompt, /short tousled dark hair|shepherd tunic|sun-baked earth/i)
+})
+
+test('Creative Draft primary display derives biometric display from structured axes without role facts', () => {
+  const biometricDraft = normalizeCreativeDraftCandidate({
+    slot: 'biometric',
+    candidateId: 'bio_slots_rich',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    sourceKind: 'pass_2r_recovery',
+    sourcePass: 'pass_2r_biometric_recovery',
+    value: {
+      detailText: 'young shepherd context only',
+      biometricSlots: {
+        faceShape: 'oval face structure with simplified cheek planes',
+        eyeShapeAndSpacing: 'large forward-facing eyes with clean outlines',
+        noseMouthStructure: 'small straight nose and compact neutral mouth',
+        bodyProportion: 'compact head-to-body proportions',
+      },
+    },
+    views: { reviewSummary: 'young shepherd context only' },
+  })
+  const character = {
+    name: 'Role Context Draft',
+    roleLabel: 'shepherd',
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_slots_rich',
+        candidates: [biometricDraft],
+      },
+    },
+  }
+
+  const display = getCharacterSheetReviewBiometricDisplay(character)
+  const draftView = getCreativeDraftPrimaryReviewCandidate(character, 'biometric')
+  const materialized = materializeCharacterSheetAuthority(character)
+
+  assert.equal(draftView.displayProvenance, 'derived_from_structured_draft_slots')
+  assert.match(display, /Face structure: oval face structure/i)
+  assert.match(display, /Eyes: large forward-facing eyes/i)
+  assert.match(display, /Body proportion: compact head-to-body proportions/i)
+  assert.doesNotMatch(display, /young shepherd|Identity context/i)
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+})
+
 test('role-only review context remains non-authoritative identity context', () => {
   const character = {
     name: 'Role Context Lead',
@@ -9708,6 +9809,15 @@ test('sermon saved character review displays recover useful candidates without a
   assert.doesNotMatch(davidDisplay.biometric, /\bbrows?\b[^.]*\bbrows?\b/i)
   assert.doesNotMatch(davidDisplay.biometric, /\bbrows?\s*\.\s*young adult/i)
   assert.ok((davidDisplay.styling.match(/\boften\b/gi) || []).length <= 1)
+  assert.equal(davidDisplay.stylingDraft.displayProvenance, 'derived_from_structured_draft_slots')
+  assert.equal(goliathDisplay.stylingDraft.displayProvenance, 'derived_from_structured_draft_slots')
+  assert.equal(saulDisplay.stylingDraft.displayProvenance, 'derived_from_structured_draft_slots')
+  assert.match(davidDisplay.styling, /Hair:|Garment silhouette:|Palette:/i)
+  assert.match(goliathDisplay.styling, /Hair:|Garment silhouette:|Palette:/i)
+  assert.match(saulDisplay.styling, /Hair:|Garment silhouette:|Palette:/i)
+  assert.doesNotMatch(davidDisplay.styling, /^Humble shepherd attire, practical and earthy\.?$/i)
+  assert.doesNotMatch(goliathDisplay.styling, /^Rugged warrior, practical gear, tribal elements\.?$/i)
+  assert.doesNotMatch(saulDisplay.styling, /^Austere, practical, grounded royalty\.?$/i)
 
   const allReviewDisplay = displays.map((entry) => `${entry.biometric}\n${entry.styling}`).join('\n')
   assert.doesNotMatch(allReviewDisplay, /Her facial|His facial|AI draft:|smaller compact impression,\s*smaller compact impression|often paired/i)

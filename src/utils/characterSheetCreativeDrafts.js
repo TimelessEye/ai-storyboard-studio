@@ -303,10 +303,6 @@ function textTokenCount(value = '') {
   return normalizeText(value).split(/\s+/).filter(Boolean).length
 }
 
-function candidateSignalText(candidate = {}) {
-  return normalizeText(candidate?.value?.detailText || candidate?.views?.reviewSummary || '')
-}
-
 function hasStylingAxisFromText(text = '') {
   const normalized = normalizeText(text)
   const hasHairAxis = /\b(hair|bun|ponytail|braid|bob|bangs?|fringe|waves?)\b/i.test(normalized)
@@ -343,6 +339,126 @@ function hasBiometricAxisFromText(text = '') {
       .filter(Boolean)
       .length,
   }
+}
+
+function firstSlotText(slots = {}, keys = []) {
+  for (const key of keys) {
+    const value = slots?.[key]
+    if (Array.isArray(value)) {
+      const joined = value.map((entry) => normalizeText(entry)).filter(Boolean).join('; ')
+      if (joined) return joined
+      continue
+    }
+    const text = normalizeText(value)
+    if (text) return text
+  }
+  return ''
+}
+
+function candidateStructuredSlotProfile(candidate = {}, slot = 'fullCharacter') {
+  const normalizedSlot = normalizeSlot(slot || candidate?.slot)
+  const value = candidate?.value && typeof candidate.value === 'object' ? candidate.value : {}
+  if (normalizedSlot === 'styling') {
+    const slots = value?.stylingSlots && typeof value.stylingSlots === 'object' ? value.stylingSlots : {}
+    const removableLayerNotes = uniq([
+      ...asArray(value?.removableLayerNotes).map((entry) => normalizeText(entry)),
+      ...asArray(slots?.removableLayerNotes).map((entry) => normalizeText(entry)),
+      firstSlotText(slots, ['removableLayerSummary', 'accessoryNotes']),
+    ].filter(Boolean))
+    const fields = {
+      hairAxis: firstSlotText(slots, ['hairAxis', 'hairSilhouette', 'hair', 'hairStyle']),
+      garmentSilhouette: firstSlotText(slots, ['garmentSilhouette', 'garmentOrSilhouette', 'outfitSilhouette', 'defaultOutfitState', 'silhouette']),
+      paletteFamily: firstSlotText(slots, ['paletteFamily', 'palette', 'colorPalette', 'paletteDirection']),
+      invariantDesignNotes: firstSlotText(slots, ['invariantDesignNotes', 'invariantDesignNote', 'designInvariant', 'designNote', 'motifNotes']),
+      materialTextureNote: firstSlotText(slots, ['materialTextureNote', 'materialNote', 'textureNote', 'surfaceDetailDensity', 'materialAttitude']),
+      removableLayerNotes,
+    }
+    const coverage = [
+      fields.hairAxis,
+      fields.garmentSilhouette,
+      fields.paletteFamily,
+      fields.invariantDesignNotes,
+      fields.materialTextureNote,
+      fields.removableLayerNotes.length > 0 ? 'removable' : '',
+    ].filter(Boolean).length
+    return { slot: normalizedSlot, fields, coverage }
+  }
+  if (normalizedSlot === 'biometric') {
+    const slots = value?.biometricSlots && typeof value.biometricSlots === 'object' ? value.biometricSlots : {}
+    const fields = {
+      faceShape: firstSlotText(slots, ['faceShape', 'faceStructure', 'faceStructureHint', 'faceStructureHintEn']),
+      jawAndChin: firstSlotText(slots, ['jawAndChin', 'jawChin', 'jawStructure']),
+      featureLayout: firstSlotText(slots, ['featureLayout', 'featurePlacement', 'facialFeatureLayout']),
+      eyeShapeAndSpacing: firstSlotText(slots, ['eyeShapeAndSpacing', 'eyeConstruction', 'eyeConstructionHint', 'eyeConstructionHintEn']),
+      noseMouthStructure: firstSlotText(slots, ['noseMouthStructure', 'noseMouth', 'noseMouthHint', 'noseMouthHintEn']),
+      bodyProportion: firstSlotText(slots, ['bodyProportion', 'bodyFrame', 'bodyFrameHint', 'bodyFrameHintEn']),
+      overallSilhouette: firstSlotText(slots, ['overallSilhouette', 'silhouette']),
+      distinctiveMarkers: firstSlotText(slots, ['distinctiveMarkers', 'distinctiveMarker', 'markers']),
+    }
+    const coverage = Object.values(fields).filter(Boolean).length
+    return { slot: normalizedSlot, fields, coverage }
+  }
+  return { slot: normalizedSlot, fields: {}, coverage: 0 }
+}
+
+function composeStructuredSlotReviewSummary(candidate = {}, slot = 'fullCharacter') {
+  const profile = candidateStructuredSlotProfile(candidate, slot)
+  if (profile.slot === 'styling') {
+    const fields = profile.fields || {}
+    return normalizeText([
+      fields.hairAxis ? `Hair: ${fields.hairAxis}` : '',
+      fields.garmentSilhouette ? `Garment silhouette: ${fields.garmentSilhouette}` : '',
+      fields.paletteFamily ? `Palette: ${fields.paletteFamily}` : '',
+      fields.invariantDesignNotes ? `Invariant design note: ${fields.invariantDesignNotes}` : '',
+      fields.removableLayerNotes?.length ? `Removable layer: ${fields.removableLayerNotes.join('; ')}` : '',
+      fields.materialTextureNote ? `Material/texture: ${fields.materialTextureNote}` : '',
+    ].filter(Boolean).join('. '))
+  }
+  if (profile.slot === 'biometric') {
+    const fields = profile.fields || {}
+    return normalizeText([
+      fields.faceShape ? `Face structure: ${fields.faceShape}` : '',
+      fields.jawAndChin ? `Jaw/chin: ${fields.jawAndChin}` : '',
+      fields.featureLayout ? `Feature layout: ${fields.featureLayout}` : '',
+      fields.eyeShapeAndSpacing ? `Eyes: ${fields.eyeShapeAndSpacing}` : '',
+      fields.noseMouthStructure ? `Nose/mouth: ${fields.noseMouthStructure}` : '',
+      fields.bodyProportion ? `Body proportion: ${fields.bodyProportion}` : '',
+      fields.overallSilhouette ? `Overall silhouette: ${fields.overallSilhouette}` : '',
+      fields.distinctiveMarkers ? `Distinctive markers: ${fields.distinctiveMarkers}` : '',
+    ].filter(Boolean).join('. '))
+  }
+  return ''
+}
+
+function structuredSlotCoverageFromText(text = '', slot = 'fullCharacter') {
+  if (slot === 'styling') return hasStylingAxisFromText(text).slotCoverage
+  if (slot === 'biometric') return hasBiometricAxisFromText(text).slotCoverage
+  return Math.max(hasStylingAxisFromText(text).slotCoverage, hasBiometricAxisFromText(text).slotCoverage)
+}
+
+function shouldPreferStructuredSlotsForDisplay(candidate = {}, slot = 'fullCharacter') {
+  const normalizedSlot = normalizeSlot(slot || candidate?.slot)
+  const structuredSummary = composeStructuredSlotReviewSummary(candidate, normalizedSlot)
+  if (!structuredSummary) return false
+  const profile = candidateStructuredSlotProfile(candidate, normalizedSlot)
+  const summary = normalizeText(candidate?.views?.reviewSummary || '')
+  const detailText = normalizeText(candidate?.value?.detailText || '')
+  const visibleText = summary || detailText
+  const visibleCoverage = structuredSlotCoverageFromText(visibleText, normalizedSlot)
+  const visibleThin = !visibleText
+    || isPlaceholderOnlyCreativeDraftText(visibleText)
+    || textTokenCount(visibleText) <= 10
+    || visibleCoverage + 1 < profile.coverage
+  return Boolean(profile.coverage >= 2 && visibleThin)
+}
+
+function candidateSignalText(candidate = {}) {
+  return normalizeText(
+    candidate?.value?.detailText
+    || composeStructuredSlotReviewSummary(candidate, candidate?.slot)
+    || candidate?.views?.reviewSummary
+    || ''
+  )
 }
 
 function normalizeDetailTier(value = '') {
@@ -653,6 +769,48 @@ function computeCandidatePrioritySignals(candidate = {}, context = {}) {
     stylingAxisWithSlots.hasPaletteAxis || stylingAxisWithSlots.hasInvariantAxis || stylingAxisWithSlots.hasDetailedGarmentAxis,
   ].filter(Boolean).length
   const biometricAxis = hasBiometricAxisFromText(text)
+  const biometricSlots = (candidate?.value?.biometricSlots && typeof candidate.value.biometricSlots === 'object')
+    ? candidate.value.biometricSlots
+    : {}
+  const biometricSlotProfile = candidateStructuredSlotProfile(candidate, 'biometric')
+  const biometricAxisWithSlots = {
+    hasHeadShape: biometricAxis.hasHeadShape || Boolean(
+      normalizeText(biometricSlots?.faceShape)
+      || normalizeText(biometricSlots?.faceStructure)
+      || normalizeText(biometricSlots?.faceStructureHintEn)
+    ),
+    hasEyeConstruction: biometricAxis.hasEyeConstruction || Boolean(
+      normalizeText(biometricSlots?.eyeShapeAndSpacing)
+      || normalizeText(biometricSlots?.eyeConstruction)
+      || normalizeText(biometricSlots?.eyeConstructionHintEn)
+    ),
+    hasBrowCharacter: biometricAxis.hasBrowCharacter || Boolean(
+      normalizeText(biometricSlots?.browHint)
+      || normalizeText(biometricSlots?.browHintEn)
+      || normalizeText(biometricSlots?.featureLayout)
+    ),
+    hasNoseMouthTreatment: biometricAxis.hasNoseMouthTreatment || Boolean(
+      normalizeText(biometricSlots?.noseMouthStructure)
+      || normalizeText(biometricSlots?.noseMouth)
+      || normalizeText(biometricSlots?.noseMouthHintEn)
+    ),
+    hasBodyProportion: biometricAxis.hasBodyProportion || Boolean(
+      normalizeText(biometricSlots?.bodyProportion)
+      || normalizeText(biometricSlots?.bodyFrame)
+      || normalizeText(biometricSlots?.bodyFrameHintEn)
+      || normalizeText(biometricSlots?.overallSilhouette)
+    ),
+  }
+  biometricAxisWithSlots.slotCoverage = Math.max(
+    [
+      biometricAxisWithSlots.hasHeadShape,
+      biometricAxisWithSlots.hasEyeConstruction,
+      biometricAxisWithSlots.hasBrowCharacter,
+      biometricAxisWithSlots.hasNoseMouthTreatment,
+      biometricAxisWithSlots.hasBodyProportion,
+    ].filter(Boolean).length,
+    biometricSlotProfile.coverage
+  )
   const relationHintRisk = (
     RELATION_HINT_RE.test(text)
     || normalizedLabels.includes('relation_hint_used')
@@ -660,7 +818,7 @@ function computeCandidatePrioritySignals(candidate = {}, context = {}) {
   )
   const slotCoverage = slot === 'styling'
     ? stylingAxisWithSlots.slotCoverage
-    : (slot === 'biometric' ? biometricAxis.slotCoverage : Math.max(stylingAxisWithSlots.slotCoverage, biometricAxis.slotCoverage))
+    : (slot === 'biometric' ? biometricAxisWithSlots.slotCoverage : Math.max(stylingAxisWithSlots.slotCoverage, biometricAxisWithSlots.slotCoverage))
   const detailRich = detailLevel === 'rich' || textTokenCount(text) >= 12 || /,/.test(text)
   const contrastiveDistinctness = (
     (normalizeNameToken(candidate?.candidateKind) === 'contrastive_design_candidate' ? 2 : 0)
@@ -696,9 +854,12 @@ function computeCandidatePrioritySignals(candidate = {}, context = {}) {
     }
   }
   if (slot === 'biometric') {
-    const hasFaceOrFeature = biometricAxis.hasHeadShape || biometricAxis.hasEyeConstruction || biometricAxis.hasBrowCharacter || biometricAxis.hasNoseMouthTreatment
-    const hasBody = biometricAxis.hasBodyProportion
-    useful = useful && ((hasFaceOrFeature && hasBody) || biometricAxis.slotCoverage >= 3)
+    const hasFaceOrFeature = biometricAxisWithSlots.hasHeadShape
+      || biometricAxisWithSlots.hasEyeConstruction
+      || biometricAxisWithSlots.hasBrowCharacter
+      || biometricAxisWithSlots.hasNoseMouthTreatment
+    const hasBody = biometricAxisWithSlots.hasBodyProportion
+    useful = useful && ((hasFaceOrFeature && hasBody) || biometricAxisWithSlots.slotCoverage >= 3)
   }
   return {
     useful,
@@ -741,6 +902,10 @@ function shouldPreferDetailTextForDisplay(summary = '', detailText = '') {
 function resolvePrimaryCandidateReviewSummary(candidate = {}) {
   const summary = normalizeText(candidate?.views?.reviewSummary || '')
   const detailText = normalizeText(candidate?.value?.detailText || '')
+  const structuredSummary = composeStructuredSlotReviewSummary(candidate, candidate?.slot)
+  if (shouldPreferStructuredSlotsForDisplay(candidate, candidate?.slot)) {
+    return structuredSummary
+  }
   if (shouldPreferDetailTextForDisplay(summary, detailText)) return detailText
   return summary || detailText
 }
@@ -1592,11 +1757,25 @@ function pickPrimaryReviewCandidateId(candidates = [], context = {}) {
   return ''
 }
 
+function collectThinVisibleSummaryDiagnostics(candidates = [], slot = 'biometric') {
+  return asArray(candidates)
+    .filter((candidate) => shouldPreferStructuredSlotsForDisplay(candidate, slot))
+    .map((candidate) => ({
+      candidateId: normalizeText(candidate?.candidateId || ''),
+      slot: normalizeSlot(slot || candidate?.slot),
+      code: 'rich_structured_slots_thin_visible_summary',
+      displayProvenance: 'derived_from_structured_draft_slots',
+      structuredSlotCoverage: candidateStructuredSlotProfile(candidate, slot).coverage,
+    }))
+    .filter((entry) => entry.candidateId)
+}
+
 export function rankCreativeDraftCandidates(drafts = {}, context = {}) {
   const normalized = normalizeCreativeDraftsRoot(drafts, context)
   const usefulCandidateCountBySlot = {}
   const primaryReviewCandidateIdBySlot = {}
   const hasUsefulPrimaryCandidateBySlot = {}
+  const thinVisibleSummaryBySlot = {}
   CREATIVE_DRAFT_SLOTS.forEach((slot) => {
     const normalizedCandidates = dedupeCandidates(
       asArray(normalized?.[slot]?.candidates)
@@ -1610,6 +1789,7 @@ export function rankCreativeDraftCandidates(drafts = {}, context = {}) {
     usefulCandidateCountBySlot[slot] = clamped.filter((candidate) => isUsefulCreativeDraftCandidate(candidate, context)).length
     primaryReviewCandidateIdBySlot[slot] = primaryReviewCandidateId
     hasUsefulPrimaryCandidateBySlot[slot] = Boolean(primaryReviewCandidateId)
+    thinVisibleSummaryBySlot[slot] = collectThinVisibleSummaryDiagnostics(clamped, slot)
     normalized[slot] = {
       candidates: clamped,
       primaryReviewCandidateId,
@@ -1628,6 +1808,10 @@ export function rankCreativeDraftCandidates(drafts = {}, context = {}) {
     usefulCandidateCountBySlot,
     primaryReviewCandidateIdBySlot,
     hasUsefulPrimaryCandidateBySlot,
+    thinVisibleSummaryBySlot,
+    thinVisibleSummaryCount: CREATIVE_DRAFT_SLOTS
+      .map((slot) => asArray(thinVisibleSummaryBySlot[slot]).length)
+      .reduce((sum, count) => sum + count, 0),
   }
   normalized.updatedAt = nowIso(context)
   return normalized
@@ -1754,6 +1938,9 @@ export function getCreativeDraftPrimaryReviewCandidate(character = {}, slot = 'b
     hasCreativeDraft: candidateCount > 0,
     hasUsefulPrimaryCandidate,
     reviewSummary: resolvePrimaryCandidateReviewSummary(primaryCandidate),
+    displayProvenance: shouldPreferStructuredSlotsForDisplay(primaryCandidate, normalizedSlot)
+      ? 'derived_from_structured_draft_slots'
+      : (primaryCandidate ? 'candidate_review_summary' : ''),
     uiBadge: normalizeText(primaryCandidate?.views?.uiBadge || (primaryCandidate ? 'AI draft' : '')),
     candidateStatus: primaryCandidate ? normalizeCandidateStatus(primaryCandidate?.candidateStatus) : '',
     authorityLevel: primaryCandidate ? normalizeAuthorityLevel(primaryCandidate?.authorityLevel) : 'non_canonical',
