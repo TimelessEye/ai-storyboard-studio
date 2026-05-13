@@ -929,14 +929,24 @@ function findCharacter(result, name) {
   const windowRoom = semanticWorld.places.find((place) => place.name === 'Window-side Room')
   const boatDeck = semanticWorld.places.find((place) => place.name === 'Boat Deck')
   assert.equal(semanticWorld.props.filter((prop) => /photo/i.test(prop.name)).length, 1)
-  assert.match(photo.description_en, /Ella and her sister/i)
-  assert.match(photo.visual_content, /young Ella and her sister/i)
-  assert.doesNotMatch(photo.description_en, /^A small printed photograph handled in the scene\.?$/i)
-  assert.match(letter.description_en, /photograph reveal|memory context/i)
-  assert.doesNotMatch(letter.description_en, /^A letter that appears in the scene\.?$/i)
-  assert.match(quietRoom.description_en, /letter and childhood photo memory/i)
-  assert.match(windowRoom.description_en, /window-side table holding the photo and letter context/i)
-  assert.match(boatDeck.description_en, /small boat|waterside scene/i)
+  assert.match(photo.description_en, /small photo found inside the letter/i)
+  assert.doesNotMatch(photo.description_en, /Young Ella and her sister together/i)
+  assert.equal(letter.description_en, 'A letter that appears in the scene.')
+  assert.equal(quietRoom.description_en, 'A quiet interior room.')
+  assert.equal(windowRoom.description_en, 'An interior room centered around a window-side table.')
+  assert.equal(boatDeck.description_en, 'The deck area of a small boat.')
+}
+
+{
+  const semanticWorld = buildSemanticWorldPayload({
+    places: [{ name: 'Quiet Place', description_en: 'David waits in a quiet place.', sourceBlockIds: [0] }],
+    props: [],
+    blocks: ['David waits in a quiet place and later remembers a letter mentioned in the sermon.'],
+    characters: [{ name: 'David' }],
+  })
+
+  assert.equal(semanticWorld.places[0].description_en, 'David waits in a quiet place.')
+  assert.deepEqual(semanticWorld.props, [])
 }
 
 {

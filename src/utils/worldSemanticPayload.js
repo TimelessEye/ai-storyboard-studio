@@ -69,66 +69,27 @@ function buildWorldSemanticContext({ props = [], places = [], blocks = [], chara
   }
 }
 
-function semanticPayloadHasRequiredTerms(value = '', terms = []) {
-  const normalized = text(value).toLowerCase()
-  return terms.every((term) => normalized.includes(String(term).toLowerCase()))
-}
-
 function semanticPropPayloadForKey(key = '', prop = {}, context = {}) {
-  const sourceText = entityText(prop)
   if (key === 'photo') {
-    if (hasChildhoodPhotoPayload(sourceText) || (context.hasPhoto && context.hasElla && context.hasSister)) {
-      return {
-        key,
-        description: 'A childhood photograph showing young Ella and her sister together.',
-        semanticNote: 'Childhood photo linking Ella and her sister.',
-        visualContent: 'Young Ella and her sister together in a small printed photograph.',
-      }
-    }
     return {
       key,
-      description: 'A printed photograph with story-relevant visual content.',
-      semanticNote: 'Story-relevant photograph.',
-      visualContent: 'A small printed photograph.',
+      description: text(prop?.description_en || prop?.description),
+      semanticNote: text(prop?.semantic_note_en),
+      visualContent: text(prop?.visual_content),
     }
   }
   if (key === 'letter') {
-    if (context.hasPhoto) {
-      return {
-        key,
-        description: 'A letter or envelope tied to the photograph reveal and memory context.',
-        semanticNote: 'Letter connected to the photo reveal.',
-        visualContent: 'A handled letter or envelope associated with the photograph.',
-      }
-    }
     return {
       key,
-      description: 'A letter carrying scene-relevant information.',
-      semanticNote: 'Scene-linked letter.',
-      visualContent: 'A handled letter.',
+      description: text(prop?.description_en || prop?.description),
+      semanticNote: text(prop?.semantic_note_en),
+      visualContent: text(prop?.visual_content),
     }
   }
   return null
 }
 
 function enforceSemanticPayloadCopyConstraints(payload = null) {
-  if (!payload) return null
-  if (payload.key === 'photo' && !semanticPayloadHasRequiredTerms(payload.description, ['Ella', 'sister'])) {
-    return {
-      ...payload,
-      description: 'A childhood photograph showing young Ella and her sister together.',
-      semanticNote: 'Childhood photo linking Ella and her sister.',
-      visualContent: 'Young Ella and her sister together in a small printed photograph.',
-    }
-  }
-  if (payload.key === 'letter' && !semanticPayloadHasRequiredTerms(payload.description, ['letter'])) {
-    return {
-      ...payload,
-      description: 'A letter or envelope tied to the photograph reveal and memory context.',
-      semanticNote: 'Letter connected to the photo reveal.',
-      visualContent: 'A handled letter or envelope associated with the photograph.',
-    }
-  }
   return payload
 }
 
@@ -151,7 +112,7 @@ function consolidateKeyPropSemanticPayload(props = [], context = {}) {
     const preserveSpecificIdentity = hasSpecificKeyPropIdentity(seed, key)
     const mergedText = items.map(entityText).join(' ')
     const payload = enforceSemanticPayloadCopyConstraints(
-      semanticPropPayloadForKey(key, { ...seed, description_en: mergedText }, context)
+      semanticPropPayloadForKey(key, seed, context)
     )
     const genericPropId = key === 'photo' ? 'prop_photo' : 'prop_letter'
     const genericName = key === 'photo' ? 'Photo' : 'Letter'
@@ -180,55 +141,11 @@ function consolidateKeyPropSemanticPayload(props = [], context = {}) {
       referencedCharacterIds: capArray(items.flatMap((item) => asArray(item.referencedCharacterIds)), 6),
     })
   })
-  if (context.hasPhoto && !groups.has('photo')) {
-    const payload = enforceSemanticPayloadCopyConstraints(semanticPropPayloadForKey('photo', {}, context))
-    consolidated.push({
-      prop_id: 'prop_photo',
-      name: 'Photo',
-      description_en: payload.description,
-      visual_content: payload.visualContent,
-      semantic_note_en: payload.semanticNote,
-      aliases: ['Photo'],
-      sceneIds: [],
-      referencedCharacterIds: [],
-      asset_type: 'prop',
-    })
-  }
-  if (context.hasLetter && !groups.has('letter')) {
-    const payload = enforceSemanticPayloadCopyConstraints(semanticPropPayloadForKey('letter', {}, context))
-    consolidated.push({
-      prop_id: 'prop_letter',
-      name: 'Letter',
-      description_en: payload.description,
-      visual_content: payload.visualContent,
-      semantic_note_en: payload.semanticNote,
-      aliases: ['Letter'],
-      sceneIds: [],
-      referencedCharacterIds: [],
-      asset_type: 'prop',
-    })
-  }
   return [...passthrough, ...consolidated]
 }
 
 function placeSemanticDescription(place = {}, context = {}) {
-  const name = text(place?.name)
-  const description = text(place?.description_en || place?.description)
-  const key = normalizeKey(name)
-  if (/quiet.*room|quiet_room/.test(key)) {
-    return context.hasPhoto || context.hasLetter
-      ? 'Quiet interior room where the letter and childhood photo memory are handled.'
-      : (description || 'Quiet interior room with subdued story focus.')
-  }
-  if (/window.*room|window.*side|window_table/.test(key)) {
-    return context.hasPhoto || context.hasLetter
-      ? 'Interior room centered on a window-side table holding the photo and letter context.'
-      : (description || 'Interior room centered around a window-side table.')
-  }
-  if (/dock|pier/.test(key)) return 'Small dock or pier anchoring the waterside transition and boat access.'
-  if (/waterside|waterfront|shore/.test(key)) return 'Waterside edge near the dock, visually linking the river approach and boat departure.'
-  if (/boat.*deck/.test(key)) return 'Deck area of the small boat used for the later waterside scene.'
-  return description
+  return text(place?.description_en || place?.description)
 }
 
 function reduceDescriptionCollisions(items = [], field = 'description_en') {
