@@ -227,6 +227,96 @@ function test(name, fn) {
   tests.push({ name, fn })
 }
 
+function extractFunctionSource(source = '', functionName = '') {
+  const pattern = new RegExp(`(?:export\\s+)?function\\s+${functionName}\\s*\\(`)
+  const match = pattern.exec(source)
+  assert.ok(match, `Missing function ${functionName}`)
+  const functionStart = source.indexOf('function', match.index)
+  const paramsStart = source.indexOf('(', functionStart)
+  assert.ok(paramsStart > functionStart, `Missing params for ${functionName}`)
+  let paramsDepth = 0
+  let paramsEnd = -1
+  for (let index = paramsStart; index < source.length; index += 1) {
+    const char = source[index]
+    if (char === '(') paramsDepth += 1
+    if (char === ')') paramsDepth -= 1
+    if (paramsDepth === 0) {
+      paramsEnd = index
+      break
+    }
+  }
+  assert.ok(paramsEnd > paramsStart, `Unclosed params for ${functionName}`)
+  const bodyStart = source.indexOf('{', paramsEnd)
+  assert.ok(bodyStart > functionStart, `Missing body for ${functionName}`)
+  let depth = 0
+  for (let index = bodyStart; index < source.length; index += 1) {
+    const char = source[index]
+    if (char === '{') depth += 1
+    if (char === '}') depth -= 1
+    if (depth === 0) return source.slice(functionStart, index + 1)
+  }
+  assert.fail(`Unclosed function ${functionName}`)
+}
+
+function buildStep3LocalFloorHarness() {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const harness = [
+    `const STEP3_MAX_CHARACTER_ANALYSIS_TARGETS = 6`,
+    `const STEP3_GLOBAL_PASS_ITEM = '__global__'`,
+    `const STEP3_STRUCTURED_PASS_TIMEOUT_MS = 90000`,
+    `function normalizeNameToken(value = '') { return typeof value === 'string' ? value.trim().toLowerCase() : '' }`,
+    `function compactBlockIds(values = [], limit = 8) {
+      return [...new Set((Array.isArray(values) ? values : [])
+        .map((value) => Number(value))
+        .filter((value) => Number.isInteger(value) && value >= 0))]
+        .sort((left, right) => left - right)
+        .slice(0, limit)
+    }`,
+    `function compactSceneIds(values = [], limit = 6) {
+      return [...new Set((Array.isArray(values) ? values : [])
+        .map((value) => String(value || '').trim())
+        .filter(Boolean))]
+        .slice(0, limit)
+    }`,
+    `function capArray(values = [], limit = 8) {
+      return [...new Set((Array.isArray(values) ? values : []).filter(Boolean))].slice(0, limit)
+    }`,
+    `function hasStrongCharacterCandidateEvidence(entry = {}) { return Boolean(entry && entry.strong === true) }`,
+    `function getPassOutputBucket(state, passId) {
+      if (!state.passOutputs) state.passOutputs = {}
+      if (!state.passOutputs[passId]) state.passOutputs[passId] = {}
+      return state.passOutputs[passId]
+    }`,
+    `function getPassDiagnosticBucket(state, passId) {
+      if (!state.passDiagnostics) state.passDiagnostics = {}
+      if (!state.passDiagnostics[passId]) state.passDiagnostics[passId] = {}
+      return state.passDiagnostics[passId]
+    }`,
+    `function writePassResult(state, passId, itemKey, cacheKey, payload, diagnostic = {}) {
+      getPassOutputBucket(state, passId)[itemKey] = { cacheKey, payload, updatedAt: 'test-now' }
+      getPassDiagnosticBucket(state, passId)[itemKey] = { pass_id: passId, itemKey, cacheKey, failureHistory: [], ...diagnostic }
+    }`,
+    `function isStep3OptionalPass() { return false }`,
+    `function getStep3PassTimeoutMs() { return STEP3_STRUCTURED_PASS_TIMEOUT_MS }`,
+    `function getStep3PassLabel(passId = '', route = '') { return route || passId }`,
+    extractFunctionSource(source, 'buildWorldEvidenceFromExistingState'),
+    extractFunctionSource(source, 'buildWorldEvidenceFromLocalCandidates'),
+    extractFunctionSource(source, 'mergeWorldEvidenceOutputs'),
+    extractFunctionSource(source, 'sourceBackedWorldPlaces'),
+    extractFunctionSource(source, 'buildWorldLocationFloor'),
+    extractFunctionSource(source, 'hasSufficientSourceBackedLocationFloor'),
+    extractFunctionSource(source, 'hasSufficientLocalCharacterIndexFloor'),
+    extractFunctionSource(source, 'writeLocalCompletedStructuredPass'),
+    `return {
+      buildWorldLocationFloor,
+      hasSufficientSourceBackedLocationFloor,
+      hasSufficientLocalCharacterIndexFloor,
+      writeLocalCompletedStructuredPass,
+    }`,
+  ].join('\n')
+  return Function(harness)()
+}
+
 test('variant with missing activation evidence emits a warning', () => {
   const [scene] = recomputeScenes(createProject({
     characters: [{
@@ -12369,6 +12459,117 @@ test('step3 cached pass diagnostics record timeout, timing, cache hits, and API 
   assert.match(source, /timeoutCount:\s*timeoutEntries\.length/)
   assert.match(source, /slowestPasses/)
   assert.match(source, /totalDurationMs/)
+  assert.match(source, /apiSkippedCount:\s*apiSkippedEntries\.length/)
+  assert.match(source, /localFloorCount:\s*localFloorEntries\.length/)
+  assert.match(source, /localFloorUsed/)
+  assert.match(source, /apiSkipped/)
+})
+
+test('step3 core pass latency uses local character and location floors before API', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.match(source, /function hasSufficientLocalCharacterIndexFloor/)
+  assert.match(source, /localCharacterIndexSufficient/)
+  assert.match(source, /route:\s*'local_character_index_floor'/)
+  assert.match(source, /reason:\s*'local_index_sufficient'/)
+  assert.match(source, /buildCharacterIndexPayloadFromLocalCandidates/)
+  assert.match(source, /function buildWorldLocationFloor/)
+  assert.match(source, /hasSufficientSourceBackedLocationFloor/)
+  assert.match(source, /source_backed_local_floor_sufficient/)
+  assert.match(source, /route:\s*'world_locations_local_floor'/)
+  assert.match(source, /priorScriptHash:\s*priorStep3CacheMetadata\.scriptHash/)
+  assert.match(source, /sourceBackedLocationFloor/)
+  assert.match(source, /localWorldFallbackForMerge\.places = \[\]/)
+  assert.match(source, /writeLocalCompletedStructuredPass/)
+})
+
+test('step3 local floor helpers accept strong local candidates and source-backed locations', () => {
+  const {
+    buildWorldLocationFloor,
+    hasSufficientSourceBackedLocationFloor,
+    hasSufficientLocalCharacterIndexFloor,
+    writeLocalCompletedStructuredPass,
+  } = buildStep3LocalFloorHarness()
+  const strongBundle = {
+    accepted: [
+      { label: '다윗', entityType: 'character', strong: true },
+      { label: '골리앗', entityType: 'character', strong: true },
+      { label: '사울', entityType: 'character', strong: true },
+    ],
+  }
+  assert.equal(hasSufficientLocalCharacterIndexFloor(strongBundle, new Map()), true)
+  assert.equal(hasSufficientLocalCharacterIndexFloor({
+    accepted: [{ label: '형들', entityType: 'role_group', strong: true }],
+  }, new Map()), false)
+
+  const blocks = [
+    '다윗은 조용한 장소에서 기도했어요.',
+    '다윗은 들판에서 양을 지켰어요.',
+    '다윗은 엘라 골짜기 근처에 도착했어요.',
+  ]
+  const floor = buildWorldLocationFloor({
+    data: {
+      locations: [
+        { name: 'Quiet Place', description: 'quiet source place', sceneIds: ['scene_1'], sourceBlockIds: [0], sourcePass: 'pass_1b_world_locations', route: 'world_locations_fallback' },
+        { name: 'Field', description: 'field source place', sceneIds: ['scene_2'], sourceBlockIds: [1], sourcePass: 'pass_1b_world_locations', route: 'world_locations_fallback' },
+        { name: 'Valley of Elah', description: 'valley source place', sceneIds: ['scene_3'], sourceBlockIds: [2], sourcePass: 'pass_1b_world_locations', route: 'world_locations_fallback' },
+      ],
+    },
+    localWorldCandidates: { places: [], props: [] },
+    blocks,
+    scriptHash: 'same-script',
+    priorScriptHash: 'same-script',
+  })
+  assert.deepEqual(floor.places.map((place) => place.name), ['Quiet Place', 'Field', 'Valley of Elah'])
+  assert.ok(floor.places.every((place) => place.sourceBlockIds.length === 1))
+  assert.equal(hasSufficientSourceBackedLocationFloor(floor), true)
+  assert.equal(hasSufficientSourceBackedLocationFloor({ places: floor.places.slice(0, 2) }), false)
+  assert.deepEqual(buildWorldLocationFloor({
+    data: { locations: floor.places },
+    localWorldCandidates: { places: [], props: [] },
+    blocks,
+    scriptHash: 'new-script',
+    priorScriptHash: 'old-script',
+  }).places, [])
+
+  const pipelineState = {}
+  const payload = { places: floor.places, props: [], worldEntityCandidates: [] }
+  writeLocalCompletedStructuredPass({
+    pipelineState,
+    passId: 'pass_1b_world_locations',
+    cacheKey: 'cache_key',
+    payload,
+    route: 'world_locations_local_floor',
+    reason: 'source_backed_local_floor_sufficient',
+    forceRefresh: true,
+    tokenBudget: 2048,
+    placeCount: 3,
+  })
+  const diagnostic = pipelineState.passDiagnostics.pass_1b_world_locations.__global__
+  assert.equal(diagnostic.status, 'local_completed')
+  assert.equal(diagnostic.apiSkipped, true)
+  assert.equal(diagnostic.localFloorUsed, true)
+  assert.equal(diagnostic.apiCall, false)
+  assert.equal(diagnostic.forceRefresh, true)
+  assert.equal(diagnostic.placeCount, 3)
+  assert.equal(pipelineState.passOutputs.pass_1b_world_locations.__global__.payload, payload)
+
+  writeLocalCompletedStructuredPass({
+    pipelineState,
+    passId: 'pass_0_character_index',
+    cacheKey: 'character_cache_key',
+    payload: { characters: strongBundle.accepted.map((entry) => ({ name: entry.label })) },
+    route: 'local_character_index_floor',
+    reason: 'local_index_sufficient',
+    forceRefresh: true,
+    tokenBudget: 1536,
+  })
+  const characterDiagnostic = pipelineState.passDiagnostics.pass_0_character_index.__global__
+  assert.equal(characterDiagnostic.status, 'local_completed')
+  assert.equal(characterDiagnostic.apiSkipped, true)
+  assert.equal(characterDiagnostic.localFloorUsed, true)
+  assert.equal(characterDiagnostic.apiCall, false)
+  assert.equal(characterDiagnostic.reason, 'local_index_sufficient')
 })
 
 test('step3 progress UI is pass-boundary based and exposes stuck diagnostics', () => {
