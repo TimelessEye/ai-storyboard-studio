@@ -12843,8 +12843,153 @@ test('custom reference role helper preserves style fidelity beyond palette while
 
   const policy = buildCharacterSheetReferencePolicyBlock()
   assert.match(policy, /character_sheet_reference inputs for the specific named character only/i)
+  assert.match(policy, /Expression\/emotion visible in a character sheet image is a reference delta only/i)
   assert.match(policy, /Custom style reference images govern style_reference only/i)
   assert.match(policy, /Do NOT transfer a person identity from a custom style reference/i)
+})
+
+test('Step5 reference packaging prefers neutral sheet over non-neutral expression split', () => {
+  const character = {
+    id: 'char_lyra',
+    name: 'Lyra',
+    combinedSheet: {
+      splits: {
+        happy: 'data:image/png;base64,HAPPY_SHEET',
+        neutral: 'data:image/png;base64,NEUTRAL_SHEET',
+      },
+    },
+  }
+  const scene = createScene({
+    id: 'scene_neutral_reference',
+    text: 'Lyra waits quietly.',
+    characters: ['Lyra'],
+    render_state: {
+      characters: {
+        char_lyra: {
+          name: 'Lyra',
+          present: true,
+          visibilityRole: 'focus',
+          identityAnchor: 'Approved identity.',
+          resolvedAppearanceState: 'Approved styling.',
+        },
+      },
+    },
+  })
+  const renderPackage = buildSceneRenderPackage(scene, createProject({
+    style: 'default',
+    characters: [character],
+    scenes: [scene],
+  }))
+
+  assert.deepEqual(renderPackage.refImagePlan.images, ['data:image/png;base64,NEUTRAL_SHEET'])
+  assert.equal(renderPackage.refImagePlan.diagnostics.characterSheetReferences[0].sourceRole, 'neutral')
+  assert.equal(renderPackage.refImagePlan.diagnostics.characterSheetReferences[0].fallbackUsed, false)
+  assert.deepEqual(renderPackage.refImagePlan.diagnostics.warnings, [])
+})
+
+test('Step5 character reference fallback for missing neutral split is explicit and diagnosed', () => {
+  const character = {
+    id: 'char_lyra',
+    name: 'Lyra',
+    combinedSheet: {
+      splits: {
+        happy: 'data:image/png;base64,HAPPY_SHEET',
+        sad: 'data:image/png;base64,SAD_SHEET',
+      },
+    },
+  }
+  const scene = createScene({
+    id: 'scene_expression_fallback',
+    text: 'Lyra waits quietly.',
+    characters: ['Lyra'],
+    render_state: {
+      characters: {
+        char_lyra: {
+          name: 'Lyra',
+          present: true,
+          visibilityRole: 'focus',
+          identityAnchor: 'Approved identity.',
+          resolvedAppearanceState: 'Approved styling.',
+        },
+      },
+    },
+  })
+  const renderPackage = buildSceneRenderPackage(scene, createProject({
+    style: 'default',
+    characters: [character],
+    scenes: [scene],
+  }))
+  const referenceDiagnostic = renderPackage.refImagePlan.diagnostics.characterSheetReferences[0]
+  const warning = renderPackage.refImagePlan.diagnostics.warnings[0]
+
+  assert.deepEqual(renderPackage.refImagePlan.images, ['data:image/png;base64,HAPPY_SHEET'])
+  assert.equal(referenceDiagnostic.sourceKey, 'happy')
+  assert.equal(referenceDiagnostic.sourceRole, 'non_neutral_fallback')
+  assert.equal(referenceDiagnostic.fallbackUsed, true)
+  assert.equal(warning.code, 'character_sheet_reference.neutral_missing_fallback')
+  assert.equal(warning.characterId, 'char_lyra')
+})
+
+test('emotion selection stays render/display metadata and does not mutate character authority', () => {
+  const character = {
+    id: 'char_lyra',
+    name: 'Lyra',
+    characterSheetBiometricProjection: {
+      selectedSource: 'manual_override',
+      lifecycle: 'approved',
+      selectedValue: 'Angular face and wide-set eyes.',
+      approvedPrompt: 'Angular face and wide-set eyes.',
+    },
+    characterSheetVariantProjection: {
+      selectedSource: 'manual_override',
+      lifecycle: 'approved',
+      selectedValue: 'Short black hair and charcoal jacket.',
+      approvedPrompt: 'Short black hair and charcoal jacket.',
+    },
+    characterSheetAuthorityV2: {
+      approvedPrompt: {
+        biometric: 'Angular face and wide-set eyes.',
+        styling: 'Short black hair and charcoal jacket.',
+      },
+      legacyFields: {
+        biometric_description_en: 'Angular face and wide-set eyes.',
+        base_styling_core_en: 'Short black hair and charcoal jacket.',
+      },
+    },
+    biometric_description_en: 'Angular face and wide-set eyes.',
+    base_styling_core_en: 'Short black hair and charcoal jacket.',
+    variants: [],
+    activeVariantId: '',
+    combinedSheet: {
+      splits: {
+        neutral: 'data:image/png;base64,NEUTRAL_SHEET',
+      },
+    },
+  }
+  const beforeAuthority = JSON.stringify({
+    characterSheetBiometricProjection: character.characterSheetBiometricProjection,
+    characterSheetVariantProjection: character.characterSheetVariantProjection,
+    characterSheetAuthorityV2: character.characterSheetAuthorityV2,
+    biometric_description_en: character.biometric_description_en,
+    base_styling_core_en: character.base_styling_core_en,
+    variants: character.variants,
+    activeVariantId: character.activeVariantId,
+    combinedSheet: character.combinedSheet,
+  })
+
+  const updated = withCharacterEmotionAuthorIntent(character, ['neutral', 'happy', 'sad'], 'test_expression_delta')
+
+  assert.deepEqual(getActiveEmotionSelection(updated), ['neutral', 'happy', 'sad'])
+  assert.equal(JSON.stringify({
+    characterSheetBiometricProjection: updated.characterSheetBiometricProjection,
+    characterSheetVariantProjection: updated.characterSheetVariantProjection,
+    characterSheetAuthorityV2: updated.characterSheetAuthorityV2,
+    biometric_description_en: updated.biometric_description_en,
+    base_styling_core_en: updated.base_styling_core_en,
+    variants: updated.variants,
+    activeVariantId: updated.activeVariantId,
+    combinedSheet: updated.combinedSheet,
+  }), beforeAuthority)
 })
 
 test('custom style Step5 packaging separates style reference from approved character identity sheets', () => {

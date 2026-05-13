@@ -10,7 +10,7 @@ import {
   getResolvedCharacterPromptDescription as getResolvedCharacterStateDescription,
   getCharacterReferenceCandidates,
   isSceneLocalOnlyPropState,
-  pickNeutralCharacterReference,
+  pickNeutralCharacterReferenceWithDiagnostics,
   resolveSanitizedVisualPromptSeed,
 } from './renderState.js'
 import {
@@ -44,6 +44,7 @@ export function buildCharacterSheetReferencePolicyBlock() {
   return `[REFERENCE IMAGE POLICY]
 - Attached character sheet images are character_sheet_reference inputs for the specific named character only.
 - Character sheet images govern biometric identity only: facial structure, skin tone, age impression, and core identity anchor.
+- Expression/emotion visible in a character sheet image is a reference delta only; scene emotion, gaze, and acting must follow the current scene prompt/render state.
 - Current outfit, hair styling/state, accessories, body condition, wetness, dirt, fatigue, and any other mutable appearance MUST come from each character's resolved appearance state, not from the attached sheet image.
 - If a sheet image conflicts with the resolved appearance state for any mutable styling detail, ignore the sheet and follow the resolved appearance state.
 - Custom style reference images govern style_reference only: linework, rendering method, shape language, stylization, palette relationships, texture, lighting finish, and background treatment.
@@ -797,9 +798,33 @@ function collectReferenceImages(scene, projectData) {
   const customStyleRefs = projectData.style === 'custom'
     ? (projectData.customImagePreviews || []).slice(0, 1)
     : []
-  const resolvedCharImages = getCharacterReferenceCandidates(scene, projectData)
-    .map((character) => pickNeutralCharacterReference(character))
-    .filter(Boolean)
+  const characterReferenceSelections = getCharacterReferenceCandidates(scene, projectData)
+    .map((character) => pickNeutralCharacterReferenceWithDiagnostics(character))
+  const resolvedCharacterSelections = characterReferenceSelections
+    .filter((selection) => selection.imageUrl)
+  const resolvedCharImages = resolvedCharacterSelections.map((selection) => selection.imageUrl)
+  const characterSheetReferenceDiagnostics = characterReferenceSelections.map((selection) => ({
+    characterId: selection.characterId,
+    characterName: selection.characterName,
+    sourceKey: selection.sourceKey,
+    sourceRole: selection.sourceRole,
+    fallbackUsed: selection.fallbackUsed,
+    warningCode: selection.warningCode,
+    availableKeys: selection.availableKeys,
+  }))
+  const referenceWarnings = characterSheetReferenceDiagnostics
+    .filter((entry) => entry.warningCode)
+    .map((entry) => ({
+      code: entry.warningCode,
+      characterId: entry.characterId,
+      characterName: entry.characterName,
+      sourceKey: entry.sourceKey,
+      message: 'No neutral/default/base-like character sheet split was available; Step5 used the first available expression split as an identity fallback.',
+    }))
+  const diagnostics = {
+    characterSheetReferences: characterSheetReferenceDiagnostics,
+    warnings: referenceWarnings,
+  }
 
   if (customStyleRefs.length > 0 && resolvedCharImages.length > 0) {
     return {
@@ -807,8 +832,9 @@ function collectReferenceImages(scene, projectData) {
       type: 'custom style + neutral identity sheets',
       referenceBindings: [
         ...customStyleRefs.map((_, index) => ({ index, role: 'style_reference' })),
-        ...resolvedCharImages.map((_, index) => ({ index: customStyleRefs.length + index, role: 'character_sheet_reference' })),
+        ...resolvedCharacterSelections.map((_, index) => ({ index: customStyleRefs.length + index, role: 'character_sheet_reference' })),
       ],
+      diagnostics,
     }
   }
   if (customStyleRefs.length > 0) {
@@ -816,16 +842,18 @@ function collectReferenceImages(scene, projectData) {
       images: customStyleRefs,
       type: 'custom style only',
       referenceBindings: customStyleRefs.map((_, index) => ({ index, role: 'style_reference' })),
+      diagnostics,
     }
   }
   if (resolvedCharImages.length > 0) {
     return {
       images: resolvedCharImages,
       type: 'neutral identity sheets',
-      referenceBindings: resolvedCharImages.map((_, index) => ({ index, role: 'character_sheet_reference' })),
+      referenceBindings: resolvedCharacterSelections.map((_, index) => ({ index, role: 'character_sheet_reference' })),
+      diagnostics,
     }
   }
-  return { images: [], type: 'none', referenceBindings: [] }
+  return { images: [], type: 'none', referenceBindings: [], diagnostics }
 }
 
 export function buildSceneRenderPackage(scene, projectData, context = {}, mode = 'full') {

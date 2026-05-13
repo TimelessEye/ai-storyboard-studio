@@ -2176,16 +2176,54 @@ export function getCharacterReferenceCandidates(scene, projectData) {
 }
 
 export function pickNeutralCharacterReference(character) {
-  const splits = character?.combinedSheet?.splits
-  if (!splits || typeof splits !== 'object') return null
-  if (splits.neutral) return splits.neutral
+  return pickNeutralCharacterReferenceWithDiagnostics(character).imageUrl
+}
 
-  const neutralLikeEntry = Object.entries(splits).find(([key, value]) => (
+export function pickNeutralCharacterReferenceWithDiagnostics(character) {
+  const splits = character?.combinedSheet?.splits
+  const base = {
+    characterId: normalizeText(character?.id),
+    characterName: normalizeText(character?.name),
+    imageUrl: null,
+    sourceKey: '',
+    sourceRole: 'missing',
+    fallbackUsed: false,
+    warningCode: '',
+    availableKeys: [],
+  }
+  if (!splits || typeof splits !== 'object') return base
+
+  const entries = Object.entries(splits)
+    .filter(([, value]) => Boolean(value))
+  const availableKeys = entries.map(([key]) => key)
+  if (splits.neutral) {
+    return { ...base, imageUrl: splits.neutral, sourceKey: 'neutral', sourceRole: 'neutral', availableKeys }
+  }
+
+  const neutralLikeEntry = entries.find(([key, value]) => (
     value && /neutral|default|base|plain/i.test(key)
   ))
-  if (neutralLikeEntry) return neutralLikeEntry[1]
+  if (neutralLikeEntry) {
+    return {
+      ...base,
+      imageUrl: neutralLikeEntry[1],
+      sourceKey: neutralLikeEntry[0],
+      sourceRole: 'neutral_like',
+      availableKeys,
+    }
+  }
 
-  return Object.values(splits).find(Boolean) || null
+  const firstEntry = entries[0]
+  if (!firstEntry) return { ...base, availableKeys }
+  return {
+    ...base,
+    imageUrl: firstEntry[1],
+    sourceKey: firstEntry[0],
+    sourceRole: 'non_neutral_fallback',
+    fallbackUsed: true,
+    warningCode: 'character_sheet_reference.neutral_missing_fallback',
+    availableKeys,
+  }
 }
 
 export function getPropVisualContentEntries(scene, projectData) {
