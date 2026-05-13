@@ -44,6 +44,7 @@
 - Step3 live/API/token closeout: separately reproduce and classify the live script-input-to-analysis max-token failure; do not mix it with deterministic authority/boundary closeout results.
 - Step3 project export reliability: re-test the File System Access save path and browser-download fallback after live runs; saved project JSON must never be 0 bytes and the UI should surface a clear failure if the browser blocks export.
 - Step3 local save bridge: design a first-class local persistence path for desktop/dev use (native shell, local backend endpoint, or packaged app bridge) instead of relying on browser-only download behavior that can be blocked by the in-app browser.
+- Step3 world semantic helper cleanup: `Step3Analysis.jsx` still contains dead-looking duplicate world semantic helper code after final world materialization moved through `worldSemanticPayload.js`. Audit call sites first, then remove or consolidate only if no live/debug path depends on it.
 
 ## Later
 - Dependency index based recompute graph

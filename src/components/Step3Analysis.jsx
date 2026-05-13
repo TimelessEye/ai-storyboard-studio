@@ -4147,15 +4147,80 @@ function ReviewStatusBadge({ children, tone = 'neutral' }) {
   )
 }
 
+const STEP3_REVIEW_UI_LABELS = {
+  lifecycle: {
+    approved: '\uACF5\uC2DD \uC2B9\uC778',
+    needs_review: '\uAC80\uD1A0 \uD544\uC694',
+    draft: '\uCD08\uC548',
+    retired: '\uC0AC\uC6A9 \uC911\uC9C0',
+  },
+  selectedSource: {
+    manual_override: '\uC0AC\uC6A9\uC790\uAC00 \uD655\uC815',
+    author_intent: '\uC0AC\uC6A9\uC790 \uC785\uB825 \uADFC\uAC70',
+    detected_state: '\uC6D0\uBB38 \uADFC\uAC70 \uD6C4\uBCF4',
+    trusted_prior: '\uC774\uC804 \uC2B9\uC778\uAC12',
+    projected: '\uD30C\uC0DD \uAC80\uD1A0\uAC12',
+    legacy_derived: '\uC774\uC804 \uD615\uC2DD \uD30C\uC0DD\uAC12',
+  },
+  candidateStatus: {
+    draft: '\uCD08\uC548',
+    review_only: '\uAC80\uD1A0\uC6A9',
+    promoted: '\uC0AC\uC6A9\uC790\uAC00 \uBC18\uC601\uD568',
+    retired: '\uC0AC\uC6A9 \uC911\uC9C0',
+  },
+  authorityLevel: {
+    non_canonical: '\uBE44\uACF5\uC2DD',
+    promoted_snapshot: '\uBC18\uC601 \uC774\uB825',
+  },
+  blocker: {
+    review_required: '\uAC80\uD1A0 \uD544\uC694',
+    low_info: '\uC815\uBCF4 \uBD80\uC871',
+    placeholder_only: '\uD45C\uC2DC\uC6A9 \uD14D\uC2A4\uD2B8 \uBD80\uC871',
+    weak_hint: '\uC57D\uD55C \uD6C4\uBCF4',
+    missing_palette_or_invariant_axis: '\uD314\uB808\uD2B8/\uACE0\uC815 \uB514\uC790\uC778 \uCD95 \uBD80\uC871',
+    missing_garment_or_silhouette_axis: '\uC758\uC0C1/\uC2E4\uB8E8\uC5E3 \uCD95 \uBD80\uC871',
+    missing_hair_axis: '\uBA38\uB9AC \uCD95 \uBD80\uC871',
+    boundary_review_required: '\uC678\uD615 \uACBD\uACC4 \uAC80\uD1A0 \uD544\uC694',
+    source_script_changed: '\uC6D0\uBB38 \uBCC0\uACBD\uC73C\uB85C \uC7AC\uAC80\uD1A0 \uD544\uC694',
+  },
+  uiBadge: {
+    'AI draft': 'AI \uCD08\uC548',
+    'AI draft - review only': 'AI \uCD08\uC548 \u00B7 \uAC80\uD1A0\uC6A9',
+  },
+}
+
+function normalizeUiCode(value = '') {
+  return String(value || '').trim()
+}
+
+function getReviewUiLabel(group = '', value = '', fallback = '-') {
+  const raw = normalizeUiCode(value)
+  if (!raw) return fallback
+  return STEP3_REVIEW_UI_LABELS[group]?.[raw] || fallback
+}
+
+function getReviewUiBadgeLabel(value = '') {
+  const raw = normalizeUiCode(value || 'AI draft')
+  return STEP3_REVIEW_UI_LABELS.uiBadge[raw] || raw.replace(/draft/gi, '\uCD08\uC548')
+}
+
+function getReviewBlockerLabels(blockers = []) {
+  const normalized = (Array.isArray(blockers) ? blockers : []).map(normalizeUiCode).filter(Boolean)
+  return normalized.map((blocker, index) => (
+    STEP3_REVIEW_UI_LABELS.blocker[blocker] || `\uAC80\uD1A0 \uC0AC\uC720 ${index + 1}`
+  ))
+}
+
 function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
   const entry = draft && typeof draft === 'object' ? draft : {}
   const blockers = Array.isArray(entry.approvalBlockers) ? entry.approvalBlockers.filter(Boolean) : []
+  const blockerLabels = getReviewBlockerLabels(blockers)
   return (
     <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-2">
       <div className="flex flex-wrap items-center gap-1 text-[10px] text-amber-200/90">
-        <span className="font-medium">{slotLabel} AI draft</span>
-        <ReviewStatusBadge tone="draft">AI draft review-only</ReviewStatusBadge>
-        <span className="px-1.5 py-0.5 rounded bg-gray-800/70 border border-gray-700">not official authority</span>
+        <span className="font-medium">{`${slotLabel} 검토용 AI 초안`}</span>
+        <ReviewStatusBadge tone="draft">AI 초안 · 검토용</ReviewStatusBadge>
+        <span className="px-1.5 py-0.5 rounded bg-gray-800/70 border border-gray-700">공식 설정 아님</span>
       </div>
       {entry.hasUsefulPrimaryCandidate ? (
         <>
@@ -4163,23 +4228,33 @@ function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
             {entry.reviewSummary || '(no review summary)'}
           </p>
           <div className="mt-1 text-[10px] text-amber-200/70 flex flex-wrap gap-x-2 gap-y-1">
-            <span>badge: {entry.uiBadge || 'AI draft'}</span>
-            <span>source_pass: {entry.sourcePass || 'n/a'}</span>
-            <span>status: {entry.candidateStatus || 'review_only'}</span>
-            <span>authority_level: {entry.authorityLevel || 'non_canonical'}</span>
+            <span>{getReviewUiBadgeLabel(entry.uiBadge)}</span>
+            <span>상태: {getReviewUiLabel('candidateStatus', entry.candidateStatus || 'review_only')}</span>
+            <span>권한: {getReviewUiLabel('authorityLevel', entry.authorityLevel || 'non_canonical')}</span>
           </div>
-          {blockers.length > 0 && (
+          {blockerLabels.length > 0 && (
             <div className="mt-1 text-[10px] text-amber-300/80">
-              blockers: {blockers.join(', ')}
+              검토 사유: {blockerLabels.join(', ')}
             </div>
           )}
+          <details className="mt-1.5">
+            <summary className="cursor-pointer list-none text-[10px] text-amber-200/60 hover:text-amber-100">
+              기술 세부 정보
+            </summary>
+            <div className="mt-1 rounded bg-black/20 border border-amber-500/10 p-2 text-[10px] text-amber-100/60 space-y-0.5">
+              <div>source_pass: {entry.sourcePass || 'n/a'}</div>
+              <div>candidate_status: {entry.candidateStatus || 'review_only'}</div>
+              <div>authority_level: {entry.authorityLevel || 'non_canonical'}</div>
+              {blockers.length > 0 && <div>approval_blockers: {blockers.join(', ')}</div>}
+            </div>
+          </details>
         </>
       ) : (
         <div className="mt-1 text-xs text-amber-200/70 leading-relaxed">
-          <div>No useful creative draft candidate for this slot.</div>
+          <div>이 항목에 바로 쓸 수 있는 AI 초안이 아직 없습니다.</div>
           {Number.isFinite(entry.candidateCount) && entry.candidateCount > 0 && (
             <div className="text-[10px] text-amber-300/70 mt-0.5">
-              retained for diagnostics: {entry.candidateCount} candidate(s)
+              진단용으로 보존된 후보: {entry.candidateCount}개
             </div>
           )}
         </div>
@@ -4220,6 +4295,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     biometric: reviewDisplayModel.approvedBiometric ? 'approved' : (reviewDisplayModel.biometricDecision?.lifecycle || 'needs_review'),
     styling: reviewDisplayModel.approvedStyling ? 'approved' : (reviewDisplayModel.stylingDecision?.lifecycle || 'needs_review'),
   }
+  const hasApprovedAuthorityDisplay = approvedAuthorityStatus.biometric === 'approved' || approvedAuthorityStatus.styling === 'approved'
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
@@ -4300,15 +4376,19 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   </button>
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  <ReviewStatusBadge tone="approved">final character</ReviewStatusBadge>
-                  {reviewDisplayModel.requiresReview && <ReviewStatusBadge tone="review">review needed</ReviewStatusBadge>}
-                  {reviewDisplayModel.hasSourceBackedReview && <ReviewStatusBadge tone="source">source-backed review</ReviewStatusBadge>}
+                  {hasApprovedAuthorityDisplay ? (
+                    <ReviewStatusBadge tone="approved">공식 승인 포함</ReviewStatusBadge>
+                  ) : (
+                    <ReviewStatusBadge tone="neutral">대표 검토 표시</ReviewStatusBadge>
+                  )}
+                  {reviewDisplayModel.requiresReview && <ReviewStatusBadge tone="review">검토 필요</ReviewStatusBadge>}
+                  {reviewDisplayModel.hasSourceBackedReview && <ReviewStatusBadge tone="source">원문 근거 후보</ReviewStatusBadge>}
                 </div>
               </div>
             )}
             {/* 생체 특성 (Biometric) */}
             <div className="mt-1.5">
-              <span className="text-[10px] text-gray-600 uppercase tracking-wide">Biometric</span>
+              <span className="text-[10px] text-gray-600 uppercase tracking-wide">외형 정체성</span>
               {editingBiometric ? (
                 <textarea autoFocus value={bioVal}
                   onChange={e => setBioVal(e.target.value)}
@@ -4329,7 +4409,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             </div>
             {/* 스타일링 (Styling) */}
             <div className="mt-1">
-              <span className="text-[10px] text-gray-600 uppercase tracking-wide">Styling</span>
+              <span className="text-[10px] text-gray-600 uppercase tracking-wide">기본 스타일</span>
               {editingStyling ? (
                 <textarea autoFocus value={stylingVal}
                   onChange={e => setStylingVal(e.target.value)}
@@ -4350,50 +4430,50 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             </div>
             {reviewDisplayModel.productionAuthorityEmpty && (
               <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-[11px] text-amber-200/80 leading-relaxed">
-                Review display only. Production authority is empty until this character is edited or approved through the existing manual override path.
+                현재 표시된 문구는 검토용입니다. 사용자가 수정하거나 기존 수동 오버라이드 경로로 저장하기 전까지 제작용 공식 설정으로 사용되지 않습니다.
               </div>
             )}
             <details className="mt-3 rounded-lg border border-gray-800 bg-black/20">
               <summary className="cursor-pointer list-none px-3 py-2 flex items-center justify-between gap-3 text-xs text-gray-400 hover:text-gray-200">
                 <span>세부 진단 보기</span>
                 <span className="flex flex-wrap justify-end gap-1">
-                  {reviewDisplayModel.hasUsefulDraft && <ReviewStatusBadge tone="draft">AI draft review-only</ReviewStatusBadge>}
-                  <ReviewStatusBadge tone="diagnostic">diagnostics-only</ReviewStatusBadge>
+                  {reviewDisplayModel.hasUsefulDraft && <ReviewStatusBadge tone="draft">AI 초안 · 검토용</ReviewStatusBadge>}
+                  <ReviewStatusBadge tone="diagnostic">진단 정보</ReviewStatusBadge>
                 </span>
               </summary>
               <div className="px-3 pb-3 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-gray-400">
                   <div className="rounded-md bg-gray-900/70 border border-gray-800 p-2">
-                    <div className="text-gray-300 font-medium mb-1">Biometric authority</div>
-                    <div>status: {approvedAuthorityStatus.biometric}</div>
-                    <div>source: {reviewDisplayModel.biometricDecision?.selectedSource || '-'}</div>
+                    <div className="text-gray-300 font-medium mb-1">외형 정체성 승인 상태</div>
+                    <div>상태: {getReviewUiLabel('lifecycle', approvedAuthorityStatus.biometric)}</div>
+                    <div>출처: {getReviewUiLabel('selectedSource', reviewDisplayModel.biometricDecision?.selectedSource, '근거 없음')}</div>
                   </div>
                   <div className="rounded-md bg-gray-900/70 border border-gray-800 p-2">
-                    <div className="text-gray-300 font-medium mb-1">Styling authority</div>
-                    <div>status: {approvedAuthorityStatus.styling}</div>
-                    <div>source: {reviewDisplayModel.stylingDecision?.selectedSource || '-'}</div>
+                    <div className="text-gray-300 font-medium mb-1">기본 스타일 승인 상태</div>
+                    <div>상태: {getReviewUiLabel('lifecycle', approvedAuthorityStatus.styling)}</div>
+                    <div>출처: {getReviewUiLabel('selectedSource', reviewDisplayModel.stylingDecision?.selectedSource, '근거 없음')}</div>
                   </div>
                 </div>
                 {(authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric || authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling) && (
                   <div className="rounded-md bg-sky-500/5 border border-sky-500/20 p-2 text-[11px] text-sky-100/80 space-y-1">
-                    <div className="font-medium text-sky-200">Source-backed detected/recovery display</div>
+                    <div className="font-medium text-sky-200">원문 근거/복구 후보 표시</div>
                     {(authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric) && (
-                      <div>Biometric: {authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric}</div>
+                      <div>외형 정체성: {authorityDiagnostics?.reviewDisplay?.biometric || authorityDiagnostics?.candidateDisplay?.biometric}</div>
                     )}
                     {(authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling) && (
-                      <div>Styling: {authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling}</div>
+                      <div>기본 스타일: {authorityDiagnostics?.reviewDisplay?.styling || authorityDiagnostics?.candidateDisplay?.styling}</div>
                     )}
                   </div>
                 )}
                 {reviewDisplayModel.unresolvedRequiredFields.length > 0 && (
                   <div className="rounded-md bg-amber-500/5 border border-amber-500/20 p-2 text-[11px] text-amber-100/80">
-                    blockers/reasons: {reviewDisplayModel.unresolvedRequiredFields.join(', ')}
+                    검토 사유/부족 항목: {reviewDisplayModel.unresolvedRequiredFields.join(', ')}
                   </div>
                 )}
                 {(biometricCreativeDraft?.hasCreativeDraft || stylingCreativeDraft?.hasCreativeDraft) && (
                   <div className="space-y-2">
-                    {biometricCreativeDraft?.hasCreativeDraft && <CreativeDraftReadOnlyPanel slotLabel="Biometric" draft={biometricCreativeDraft} />}
-                    {stylingCreativeDraft?.hasCreativeDraft && <CreativeDraftReadOnlyPanel slotLabel="Styling" draft={stylingCreativeDraft} />}
+                    {biometricCreativeDraft?.hasCreativeDraft && <CreativeDraftReadOnlyPanel slotLabel="외형 정체성" draft={biometricCreativeDraft} />}
+                    {stylingCreativeDraft?.hasCreativeDraft && <CreativeDraftReadOnlyPanel slotLabel="기본 스타일" draft={stylingCreativeDraft} />}
                   </div>
                 )}
               </div>
