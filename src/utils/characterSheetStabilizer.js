@@ -358,14 +358,22 @@ function collectDetectedRemovableLayerNotes(character = {}) {
 
 function dedupeRemovableLayerNotesByFamily(values = []) {
   const kept = []
-  const seen = new Set()
+  const seen = new Map()
   asArray(values).forEach((value) => {
     const note = cleanSentenceArtifacts(value)
     if (!note) return
     const family = removableLayerFamilyKey(note)
     const key = family || normalizeText(note).toLowerCase()
-    if (!key || seen.has(key)) return
-    seen.add(key)
+    if (!key) return
+    const existingIndex = seen.get(key)
+    if (Number.isInteger(existingIndex)) {
+      const existing = kept[existingIndex] || ''
+      if (isGenericRemovableLayerDescription(existing) && !isGenericRemovableLayerDescription(note)) {
+        kept[existingIndex] = note
+      }
+      return
+    }
+    seen.set(key, kept.length)
     kept.push(note)
   })
   return kept
@@ -5774,6 +5782,16 @@ function isGenericOuterwearDescription(value = '') {
   return normalized === family || normalized === `${family}.`
 }
 
+function isGenericRemovableLayerDescription(value = '') {
+  const normalized = cleanArticlePrefix(value).toLowerCase()
+  if (!normalized) return false
+  if (isGenericOuterwearDescription(normalized)) return true
+  const family = removableLayerFamilyKey(normalized)
+  if (!family || !family.startsWith('armor_')) return false
+  return /^(?:thick|heavy|sturdy|protective|large|simple)?\s*(?:armor|armour)$/i.test(normalized)
+    || /^(?:두꺼운\s*)?갑옷$/iu.test(normalized)
+}
+
 function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
   const combined = [
     ...removePropLikeLayers(asArray(evidence.removableLayerCandidates)),
@@ -5790,8 +5808,8 @@ function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
       const familyEntry = Array.from(byKey.entries()).find(([, layer]) => removableLayerCandidateFamilyKey(layer) === familyKey)
       if (familyEntry) {
         const [existingKey, existingLayer] = familyEntry
-        const currentIsGeneric = isGenericOuterwearDescription(description || candidate?.layer_id || '')
-        const existingIsGeneric = isGenericOuterwearDescription(existingLayer.description_en || existingLayer.layer_id || '')
+        const currentIsGeneric = isGenericRemovableLayerDescription(description || candidate?.layer_id || '')
+        const existingIsGeneric = isGenericRemovableLayerDescription(existingLayer.description_en || existingLayer.layer_id || '')
         const shouldReplace = existingIsGeneric && !currentIsGeneric
         byKey.set(existingKey, {
           ...existingLayer,

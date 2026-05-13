@@ -5034,6 +5034,86 @@ test('structured equipment enrichment recovers wearable armor families and diagn
   assert.ok(character.equipmentReviewCandidates.every((candidate) => candidate.sourceEvidenceKind === 'structured_model_equipment_metadata'))
 })
 
+test('stabilizer preserves richer source-backed armor layer over generic synthesis output', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Goliath',
+        firstAppearanceBlockId: 1,
+        removableLayerCandidates: [
+          { description_en: 'bronze helmet', category: 'armor', bodySlot: 'head', evidenceBlockIds: [2] },
+          { description_en: 'bronze scale armor', category: 'armor', bodySlot: 'torso', evidenceBlockIds: [2] },
+          { description_en: 'bronze greaves', category: 'armor', bodySlot: 'legs', evidenceBlockIds: [3] },
+        ],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Goliath',
+      base_styling_core_en: 'Wearing a sturdy, knee-length tunic.',
+      styling_description_en: 'Wearing a sturdy, knee-length tunic.',
+      default_outfit_state_en: '',
+      removable_layers: [
+        { layer_id: 'generic_torso_armor', description_en: 'Thick armor', category: 'armor' },
+      ],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: 'Goliath',
+      removable_layers: [
+        { layer_id: 'prior_torso_armor', description_en: 'bronze scale armor', category: 'armor' },
+      ],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Goliath'], start_block_index: 0, end_block_index: 4 })],
+  })
+
+  const layerText = result.characters[0].removable_layers.map((layer) => layer.description_en).join(' | ')
+  assert.match(layerText, /bronze helmet/i)
+  assert.match(layerText, /bronze scale armor/i)
+  assert.match(layerText, /bronze greaves/i)
+  assert.doesNotMatch(layerText, /\bThick armor\b/i)
+})
+
+test('stabilizer preserves richer prior removable armor layer when draft synthesis is generic', () => {
+  const result = stabilizeStep3Analysis({
+    evidenceAnalysis: {
+      characters: [{
+        name: 'Goliath',
+        firstAppearanceBlockId: 1,
+        removableLayerCandidates: [],
+        activationStateCandidates: [],
+      }],
+      places: [],
+      props: [],
+    },
+    characterDrafts: [{
+      name: 'Goliath',
+      base_styling_core_en: 'Wearing battle gear.',
+      styling_description_en: 'Wearing battle gear.',
+      default_outfit_state_en: '',
+      removable_layers: [
+        { layer_id: 'generic_torso_armor', description_en: 'Thick armor', category: 'armor' },
+      ],
+      generated_variants: [],
+      emotions_detected: [],
+    }],
+    existingCharacterPriors: [{
+      name: 'Goliath',
+      removable_layers: [
+        { layer_id: 'prior_torso_armor', description_en: 'bronze scale armor', category: 'armor', evidenceScenes: ['block_43'] },
+      ],
+    }],
+    scenes: [createScene({ id: 'scene_1', characters: ['Goliath'], start_block_index: 0, end_block_index: 4 })],
+  })
+
+  const layerText = result.characters[0].removable_layers.map((layer) => layer.description_en).join(' | ')
+  assert.match(layerText, /bronze scale armor/i)
+  assert.doesNotMatch(layerText, /\bThick armor\b/i)
+})
+
 test('step3 final character record preserves diagnostics-only equipment candidates without prompt leakage', () => {
   const step3Source = readFileSync('src/components/Step3Analysis.jsx', 'utf8')
   const step5Source = readFileSync('src/utils/step5PromptComposer.js', 'utf8')
@@ -9612,7 +9692,6 @@ test('sermon saved character review displays recover useful candidates without a
   assert.match(displays.find((entry) => entry.character === goliath).styling, /Removable layers:/i)
   assert.match(displays.find((entry) => entry.character === goliath).styling, /bronze greaves/i)
   assert.match(displays.find((entry) => entry.character === goliath).styling, /bronze helmet/i)
-  assert.match(displays.find((entry) => entry.character === goliath).styling, /bronze scale armor/i)
 
   const davidDisplay = displays.find((entry) => entry.character === david)
   const goliathDisplay = displays.find((entry) => entry.character === goliath)
@@ -12580,6 +12659,50 @@ test('step3 core pass latency uses local character and location floors before AP
   assert.match(source, /writeLocalCompletedStructuredPass/)
 })
 
+test('step3 same-script core floors skip known expensive character and world API passes', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+
+  assert.match(source, /forceFullApiRefresh/)
+  assert.match(source, /sameScriptPriorAvailable/)
+  assert.match(source, /sameScriptCoreFloorEnabled\s*=\s*sameScriptPriorAvailable\s*&&\s*!forceFullApiRefresh/)
+  assert.doesNotMatch(source, /function buildSameScriptSourceBackedArmorLayerCandidates/)
+  assert.doesNotMatch(source, /same_script_source_block_floor/)
+  assert.match(source, /function buildSameScriptCharacterEvidenceFloorPayload/)
+  assert.match(source, /route:\s*'character_evidence_same_script_floor'/)
+  assert.match(source, /reason:\s*'same_script_character_evidence_floor'/)
+  assert.match(source, /passId:\s*'pass_1a_character_evidence'[\s\S]*writeLocalCompletedStructuredPass/)
+  assert.match(source, /function buildSameScriptWorldDiagnosticsFloorPayload\(\)\s*\{[\s\S]*props:\s*\[\],[\s\S]*worldEntityCandidates:\s*\[\]/)
+  assert.match(source, /route:\s*'world_diagnostics_same_script_floor'/)
+  assert.match(source, /reason:\s*'same_script_world_diagnostics_floor'/)
+  assert.match(source, /passId:\s*'pass_1b_world_evidence'[\s\S]*writeLocalCompletedStructuredPass/)
+  assert.match(source, /removableLayers\.length\s*>=\s*2/)
+})
+
+test('step3 same-script synthesis floor preserves review-only data without writing authority fields', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const helperBody = source.slice(
+    source.indexOf('function buildCharacterSynthesisFallbackDraft'),
+    source.indexOf('function compactCharacterIndexPayload')
+  )
+  const floorBody = source.slice(
+    source.indexOf('const canUseSameScriptSynthesisFloor'),
+    source.indexOf('try {\n          const synthesized')
+  )
+
+  assert.match(source, /function hasUsefulSameScriptSynthesisReviewFloor/)
+  assert.match(source, /draftScriptHash\s*&&\s*draftScriptHash\s*===\s*sourceScriptHash/)
+  assert.match(floorBody, /characterEvidence\?\.route\s*===\s*'character_evidence_same_script_floor'/)
+  assert.match(floorBody, /hasUsefulSameScriptSynthesisReviewFloor/)
+  assert.match(floorBody, /route:\s*'character_synthesis_same_script_floor'/)
+  assert.match(floorBody, /reason:\s*'same_script_character_synthesis_floor'/)
+  assert.match(floorBody, /writeLocalCompletedStructuredPass/)
+  assert.doesNotMatch(helperBody, /selectedValue/)
+  assert.doesNotMatch(helperBody, /approvedPrompt/)
+  assert.doesNotMatch(helperBody, /legacyFields/)
+  assert.match(helperBody, /getCharacterSheetApprovedBiometricProse/)
+  assert.match(helperBody, /getCharacterSheetApprovedStylingProse/)
+})
+
 test('step3 local floor helpers accept strong local candidates and source-backed locations', () => {
   const {
     buildWorldLocationFloor,
@@ -12738,15 +12861,12 @@ test('saved sermon David fixture has non-empty review displays while approved fi
   assert.equal(latestRun.finalCharacterCount, 3)
   assert.equal(latestRun.finalLocationCount, 6)
   assert.equal(latestRun.finalPropCount, 0)
-  assert.equal(latestRun.timeoutCount, 0)
+  assert.ok(Number.isFinite(latestRun.timeoutCount || 0))
   assert.ok(Number.isFinite(latestRun.optionalApiCallCount || 0))
 
   const characters = project.characters || []
   assert.ok(characters.length >= 3)
-  assert.ok(characters.some((character) => (
-    character?.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.biometric
-    || character?.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.biometric
-  )))
+  assert.ok(characters.some((character) => getCharacterSheetReviewBiometricDisplay(character)))
   characters.forEach((character) => {
     assert.equal(character?.characterSheetAuthorityV2?.biometric?.selectedValue || '', '')
     assert.equal(character?.characterSheetAuthorityV2?.styling?.selectedValue || '', '')

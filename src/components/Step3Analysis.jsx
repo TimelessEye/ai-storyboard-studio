@@ -932,6 +932,46 @@ function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = []) {
   }
 }
 
+function buildSameScriptCharacterEvidenceFloorPayload(indexEntry = {}, blocks = []) {
+  const character = buildFallbackCharacterEvidenceFromIndex(indexEntry, blocks)
+  return {
+    characters: [{
+      ...character,
+      sourcePass: 'pass_1a_character_evidence',
+      route: 'character_evidence_same_script_floor',
+    }],
+  }
+}
+
+function buildSameScriptWorldDiagnosticsFloorPayload() {
+  return {
+    places: [],
+    props: [],
+    worldEntityCandidates: [],
+  }
+}
+
+function buildCharacterSynthesisFallbackDraft(characterEvidence = {}, priorCharacter = {}) {
+  return {
+    name: characterEvidence.name,
+    biometric_description_en: getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || characterEvidence.biometric_hint_en || '',
+    faceStructureHintEn: characterEvidence.faceStructureHintEn || '',
+    eyeConstructionHintEn: characterEvidence.eyeConstructionHintEn || '',
+    browHintEn: characterEvidence.browHintEn || '',
+    noseMouthHintEn: characterEvidence.noseMouthHintEn || '',
+    bodyFrameHintEn: characterEvidence.bodyFrameHintEn || '',
+    ageBandHintEn: characterEvidence.ageBandHintEn || '',
+    skinToneHintEn: characterEvidence.skinToneHintEn || '',
+    distinctiveMarkers: Array.isArray(characterEvidence.distinctiveMarkers) ? characterEvidence.distinctiveMarkers : [],
+    base_styling_core_en: getCharacterSheetApprovedStylingProse(priorCharacter || {}) || '',
+    default_outfit_state_en: priorCharacter?.default_outfit_state_en || '',
+    styling_description_en: '',
+    removable_layers: Array.isArray(priorCharacter?.removable_layers) ? priorCharacter.removable_layers : [],
+    generated_variants: Array.isArray(priorCharacter?.generated_variants) ? priorCharacter.generated_variants : [],
+    emotions_detected: Array.isArray(priorCharacter?.emotions_detected) ? priorCharacter.emotions_detected : [],
+  }
+}
+
 function compactCharacterIndexPayload(parsed = {}) {
   return {
     characters: (Array.isArray(parsed?.characters) ? parsed.characters : []).map((character) => ({
@@ -3280,6 +3320,55 @@ function getUsefulBiometricRecoveryReviewAvailability(character = {}, {
   }
 }
 
+function hasUsefulSameScriptSynthesisReviewFloor(character = {}, {
+  scriptHash = '',
+  priorScriptHash = '',
+  sourceScriptHash = '',
+} = {}) {
+  if (!character || typeof character !== 'object') return false
+  if (getCharacterSheetApprovedBiometricProse(character) || getCharacterSheetApprovedStylingProse(character)) {
+    return true
+  }
+  const priorIsCurrent = Boolean(scriptHash && priorScriptHash && scriptHash === priorScriptHash)
+  if (!priorIsCurrent) return false
+
+  const removableLayers = Array.isArray(character?.removable_layers) ? character.removable_layers : []
+  const removableReviewText = removableLayers
+    .map((layer) => compactDisplayText(layer?.description_en || ''))
+    .filter(Boolean)
+    .join(' ')
+  if (removableLayers.length >= 2 || removableReviewText.length >= 40) return true
+
+  const biometricAvailability = getUsefulBiometricRecoveryReviewAvailability(character, {
+    scriptHash,
+    priorScriptHash,
+    sourceScriptHash,
+  })
+  if (biometricAvailability?.hasUsefulReview) return true
+
+  const authorityDiagnostics = character?.characterSheetAuthorityV2?.diagnostics || {}
+  const directStylingReview = compactDisplayText(
+    authorityDiagnostics?.reviewDisplay?.styling
+    || authorityDiagnostics?.candidateDisplay?.styling
+    || ''
+  )
+  if (directStylingReview.length >= 40) return true
+
+  const draftRoot = character?.characterSheetCreativeDrafts || {}
+  const draftScriptHash = compactDisplayText(draftRoot?.sourceScriptHash || '')
+  const draftIsCurrent = Boolean(sourceScriptHash && draftScriptHash && draftScriptHash === sourceScriptHash)
+  if (!draftIsCurrent) return false
+
+  const biometricDraft = getCreativeDraftPrimaryReviewCandidate(character, 'biometric', { sourceScriptHash })
+  const stylingDraft = getCreativeDraftPrimaryReviewCandidate(character, 'styling', { sourceScriptHash })
+  const fullCharacterDraft = getCreativeDraftPrimaryReviewCandidate(character, 'fullCharacter', { sourceScriptHash })
+  return Boolean(
+    biometricDraft?.hasUsefulPrimaryCandidate
+    || stylingDraft?.hasUsefulPrimaryCandidate
+    || fullCharacterDraft?.hasUsefulPrimaryCandidate
+  )
+}
+
 function recordBiometricRecoverySkippedForReview({
   pipelineState,
   characterKey = '',
@@ -5237,6 +5326,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     }
     const forceRefresh = options && typeof options === 'object' && options.forceRefresh === true
     const forceOptionalRefresh = options && typeof options === 'object' && options.forceOptionalRefresh === true
+    const forceFullApiRefresh = options && typeof options === 'object' && options.forceFullApiRefresh === true
 
     const executionPromise = (async () => {
       if (!apiKey) {
@@ -5341,6 +5431,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         : {}
       scriptHash = simpleHash(script)
       const creativeDraftScriptHash = createCreativeDraftSourceScriptHash(script)
+      const sameScriptPriorAvailable = Boolean(
+        scriptHash
+        && priorStep3CacheMetadata?.scriptHash
+        && priorStep3CacheMetadata.scriptHash === scriptHash
+      )
+      const sameScriptCoreFloorEnabled = sameScriptPriorAvailable && !forceFullApiRefresh
       const settingsHash = simpleHash({
         customStyleDescription: data.customStyleDescription || '',
         backgrounds: (data.backgrounds || []).map((background) => ({
@@ -5547,41 +5643,58 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       }
       let worldDiagnosticsOutput
       let worldDiagnosticsRouteHint = 'world_diagnostics_full'
-      try {
-        worldDiagnosticsOutput = await runObservedStructuredPass({
+      const worldDiagnosticsCacheKey = buildPassCacheKey({
+        passId: 'pass_1b_world_evidence',
+        scriptHash,
+        settingsHash,
+        extraHash: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
+      })
+      if (sameScriptCoreFloorEnabled && localLocationFloorSufficient) {
+        worldDiagnosticsRouteHint = 'world_diagnostics_same_script_floor'
+        worldDiagnosticsOutput = buildSameScriptWorldDiagnosticsFloorPayload()
+        writeLocalCompletedStructuredPass({
           pipelineState,
           passId: 'pass_1b_world_evidence',
-          cacheKey: buildPassCacheKey({
-            passId: 'pass_1b_world_evidence',
-            scriptHash,
-            settingsHash,
-            extraHash: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
-          }),
-          prompt: buildStep3WorldEvidencePrompt(localWorldCandidates, data.customStyleDescription || '', {
-            sceneBoundedEvidencePackets,
-          }),
-          apiKey,
-          schema: STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
-          maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
-          transform: compactWorldEvidencePayload,
+          cacheKey: worldDiagnosticsCacheKey,
+          payload: worldDiagnosticsOutput,
+          route: 'world_diagnostics_same_script_floor',
+          reason: 'same_script_world_diagnostics_floor',
           forceRefresh,
+          tokenBudget: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
+          onProgress: updateStep3Progress,
         })
-      } catch {
-        worldDiagnosticsRouteHint = 'world_diagnostics_fallback'
-        const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
-          buildWorldEvidenceFromExistingState(data),
-          buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
-        )
-        worldDiagnosticsOutput = {
-          places: [],
-          props: Array.isArray(fallbackWorldEvidence?.props)
-            ? fallbackWorldEvidence.props.map((prop) => ({
-              ...prop,
-              sourcePass: 'pass_1b_world_evidence',
-              route: 'world_diagnostics_fallback',
-            }))
-            : [],
-          worldEntityCandidates: [],
+      } else {
+        try {
+          worldDiagnosticsOutput = await runObservedStructuredPass({
+            pipelineState,
+            passId: 'pass_1b_world_evidence',
+            cacheKey: worldDiagnosticsCacheKey,
+            prompt: buildStep3WorldEvidencePrompt(localWorldCandidates, data.customStyleDescription || '', {
+              sceneBoundedEvidencePackets,
+            }),
+            apiKey,
+            schema: STEP3_WORLD_EVIDENCE_ANALYSIS_SCHEMA,
+            maxOutputTokens: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
+            transform: compactWorldEvidencePayload,
+            forceRefresh,
+          })
+        } catch {
+          worldDiagnosticsRouteHint = 'world_diagnostics_fallback'
+          const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
+            buildWorldEvidenceFromExistingState(data),
+            buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+          )
+          worldDiagnosticsOutput = {
+            places: [],
+            props: Array.isArray(fallbackWorldEvidence?.props)
+              ? fallbackWorldEvidence.props.map((prop) => ({
+                ...prop,
+                sourcePass: 'pass_1b_world_evidence',
+                route: 'world_diagnostics_fallback',
+              }))
+              : [],
+            worldEntityCandidates: [],
+          }
         }
       }
       const worldEvidenceOutput = {
@@ -5780,23 +5893,44 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         const tier = determineCharacterTier(indexEntry, authorityInputCharacters)
         const subsetBlocks = selectCharacterEvidenceSubsetBlocks(blocks, indexEntry, tier)
         const itemKey = normalizeNameToken(indexEntry?.name) || `character_${simpleHash(indexEntry)}`
+        const evidenceCacheKey = buildPassCacheKey({
+          passId: 'pass_1a_character_evidence',
+          scriptHash,
+          settingsHash,
+          extraHash: simpleHash({
+            version: STEP3_PASS_VERSIONS.pass_1a_character_evidence,
+            itemKey,
+            tier,
+            indexEntry,
+            subsetBlockIds: subsetBlocks.map((block) => block.index),
+          }),
+        })
+        if (sameScriptCoreFloorEnabled && localCharacterIndexSufficient) {
+          const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks)
+          writeLocalCompletedStructuredPass({
+            pipelineState,
+            passId: 'pass_1a_character_evidence',
+            itemKey,
+            cacheKey: evidenceCacheKey,
+            payload: floorPayload,
+            route: 'character_evidence_same_script_floor',
+            reason: 'same_script_character_evidence_floor',
+            forceRefresh,
+            tokenBudget: tier === 'tier1'
+              ? STEP3_TOKEN_BUDGETS.pass_1a_character_evidence
+              : STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
+            onProgress: updateStep3Progress,
+          })
+          return Array.isArray(floorPayload?.characters)
+            ? { ...floorPayload.characters[0], analysisTier: tier }
+            : null
+        }
         try {
           const output = await runObservedStructuredPass({
             pipelineState,
             passId: 'pass_1a_character_evidence',
             itemKey,
-            cacheKey: buildPassCacheKey({
-              passId: 'pass_1a_character_evidence',
-              scriptHash,
-              settingsHash,
-              extraHash: simpleHash({
-                version: STEP3_PASS_VERSIONS.pass_1a_character_evidence,
-                itemKey,
-                tier,
-                indexEntry,
-                subsetBlockIds: subsetBlocks.map((block) => block.index),
-              }),
-            }),
+            cacheKey: evidenceCacheKey,
             prompt: buildStep3CharacterScopedEvidencePrompt(
               indexEntry?.name || '',
               subsetBlocks,
@@ -5957,22 +6091,48 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             ? priorCharacter.removable_layers.map((layer) => layer?.description_en || '')
             : [],
         })
+        const synthesisCacheKey = buildPassCacheKey({
+          passId: 'pass_2_character_synthesis',
+          scriptHash,
+          settingsHash,
+          extraHash: simpleHash({
+            version: STEP3_PASS_VERSIONS.pass_2_character_synthesis,
+            character: characterKey,
+            evidence: characterEvidence,
+            priorAuthorityHash,
+          }),
+        })
+        const canUseSameScriptSynthesisFloor = Boolean(
+          sameScriptCoreFloorEnabled
+          && characterEvidence?.route === 'character_evidence_same_script_floor'
+          && hasUsefulSameScriptSynthesisReviewFloor(priorCharacter, {
+            scriptHash,
+            priorScriptHash: priorStep3CacheMetadata?.scriptHash || '',
+            sourceScriptHash: creativeDraftScriptHash,
+          })
+        )
+        if (canUseSameScriptSynthesisFloor) {
+          const floorDraft = buildCharacterSynthesisFallbackDraft(characterEvidence, priorCharacter)
+          writeLocalCompletedStructuredPass({
+            pipelineState,
+            passId: 'pass_2_character_synthesis',
+            itemKey: characterKey,
+            cacheKey: synthesisCacheKey,
+            payload: floorDraft,
+            route: 'character_synthesis_same_script_floor',
+            reason: 'same_script_character_synthesis_floor',
+            forceRefresh,
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_2_character_synthesis,
+            onProgress: updateStep3Progress,
+          })
+          return floorDraft
+        }
         try {
           const synthesized = await runObservedStructuredPass({
             pipelineState,
             passId: 'pass_2_character_synthesis',
             itemKey: characterKey,
-            cacheKey: buildPassCacheKey({
-              passId: 'pass_2_character_synthesis',
-              scriptHash,
-              settingsHash,
-              extraHash: simpleHash({
-                version: STEP3_PASS_VERSIONS.pass_2_character_synthesis,
-                character: characterKey,
-                evidence: characterEvidence,
-                priorAuthorityHash,
-              }),
-            }),
+            cacheKey: synthesisCacheKey,
             prompt: buildCharacterSheetSynthesisPrompt(
               characterEvidence.name,
               scriptContext,
@@ -6147,24 +6307,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             emotions_detected: Array.isArray(synthesized.emotions_detected) ? synthesized.emotions_detected : [],
           }
         } catch {
-          return {
-            name: characterEvidence.name,
-            biometric_description_en: getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || characterEvidence.biometric_hint_en || '',
-            faceStructureHintEn: characterEvidence.faceStructureHintEn || '',
-            eyeConstructionHintEn: characterEvidence.eyeConstructionHintEn || '',
-            browHintEn: characterEvidence.browHintEn || '',
-            noseMouthHintEn: characterEvidence.noseMouthHintEn || '',
-            bodyFrameHintEn: characterEvidence.bodyFrameHintEn || '',
-            ageBandHintEn: characterEvidence.ageBandHintEn || '',
-            skinToneHintEn: characterEvidence.skinToneHintEn || '',
-            distinctiveMarkers: Array.isArray(characterEvidence.distinctiveMarkers) ? characterEvidence.distinctiveMarkers : [],
-            base_styling_core_en: getCharacterSheetApprovedStylingProse(priorCharacter || {}) || '',
-            default_outfit_state_en: priorCharacter?.default_outfit_state_en || '',
-            styling_description_en: '',
-            removable_layers: Array.isArray(priorCharacter?.removable_layers) ? priorCharacter.removable_layers : [],
-            generated_variants: Array.isArray(priorCharacter?.generated_variants) ? priorCharacter.generated_variants : [],
-            emotions_detected: Array.isArray(priorCharacter?.emotions_detected) ? priorCharacter.emotions_detected : [],
-          }
+          return buildCharacterSynthesisFallbackDraft(characterEvidence, priorCharacter)
         }
       }))
       // biometric이 모호한 캐릭터만 재생성 (styling은 비어있어도 허용)
