@@ -5792,6 +5792,26 @@ function isGenericRemovableLayerDescription(value = '') {
     || /^(?:두꺼운\s*)?갑옷$/iu.test(normalized)
 }
 
+function removableLayerStructuredMetadata(candidate = {}) {
+  return {
+    bodySlot: normalizeText(candidate?.bodySlot || candidate?.body_slot || candidate?.slot || candidate?.equipmentSlot || candidate?.armorSlot || ''),
+    sourceEvidenceKind: normalizeText(candidate?.sourceEvidenceKind || ''),
+    structuredCategory: normalizeText(candidate?.structuredCategory || candidate?.category || candidate?.type || ''),
+    structuredRole: normalizeText(candidate?.structuredRole || candidate?.role || candidate?.propRole || candidate?.equipmentRole || ''),
+  }
+}
+
+function mergeRemovableLayerStructuredMetadata(existingLayer = {}, candidate = {}, preferCandidate = false) {
+  const existingMeta = removableLayerStructuredMetadata(existingLayer)
+  const candidateMeta = removableLayerStructuredMetadata(candidate)
+  return {
+    bodySlot: preferCandidate ? (candidateMeta.bodySlot || existingMeta.bodySlot) : (existingMeta.bodySlot || candidateMeta.bodySlot),
+    sourceEvidenceKind: preferCandidate ? (candidateMeta.sourceEvidenceKind || existingMeta.sourceEvidenceKind) : (existingMeta.sourceEvidenceKind || candidateMeta.sourceEvidenceKind),
+    structuredCategory: preferCandidate ? (candidateMeta.structuredCategory || existingMeta.structuredCategory) : (existingMeta.structuredCategory || candidateMeta.structuredCategory),
+    structuredRole: preferCandidate ? (candidateMeta.structuredRole || existingMeta.structuredRole) : (existingMeta.structuredRole || candidateMeta.structuredRole),
+  }
+}
+
 function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
   const combined = [
     ...removePropLikeLayers(asArray(evidence.removableLayerCandidates)),
@@ -5816,6 +5836,7 @@ function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
           layer_id: shouldReplace ? (normalizeText(candidate?.layer_id) || existingLayer.layer_id) : existingLayer.layer_id,
           description_en: shouldReplace ? description : existingLayer.description_en,
           category: normalizeText(candidate?.category) || existingLayer.category || 'outerwear',
+          ...mergeRemovableLayerStructuredMetadata(existingLayer, candidate, shouldReplace),
           evidenceScenes: uniq([
             ...asArray(existingLayer.evidenceScenes),
             ...asArray(candidate?.evidenceScenes),
@@ -5829,6 +5850,7 @@ function mergeRemovableLayers(evidence = {}, draft = {}, prior = {}) {
       layer_id: normalizeText(candidate?.layer_id) || key,
       description_en: description,
       category: normalizeText(candidate?.category) || 'outerwear',
+      ...removableLayerStructuredMetadata(candidate),
       evidenceScenes: uniq([
         ...asArray(candidate?.evidenceScenes),
         ...asArray(candidate?.evidenceBlockIds).map((blockId) => `block_${blockId}`),

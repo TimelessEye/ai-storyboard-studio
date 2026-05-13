@@ -674,6 +674,13 @@ function compactCharacterEvidencePayload(parsed = {}, scenes = []) {
         evidenceBlockIds: compactBlockIds(candidate?.evidenceBlockIds),
         sceneIds: compactCandidateSceneIds(candidate, sceneIndexByBlock),
       })),
+      equipmentReviewCandidates: asArray(character?.equipmentReviewCandidates).slice(0, 8).map((candidate) => ({
+        ...candidate,
+        evidenceBlockIds: compactBlockIds(candidate?.evidenceBlockIds),
+        transitionBlockIds: compactBlockIds(candidate?.transitionBlockIds),
+        carryBlockIds: compactBlockIds(candidate?.carryBlockIds),
+        sceneIds: compactCandidateSceneIds(candidate, sceneIndexByBlock),
+      })),
       activationStateCandidates: asArray(character?.activationStateCandidates).slice(0, 4).map((candidate) => ({
         ...candidate,
         transitionBlockIds: compactBlockIds(candidate?.transitionBlockIds),
@@ -877,7 +884,72 @@ function buildWorldLocationsLocalFloorPayload(locationFloor = {}) {
   }
 }
 
-function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = []) {
+function parsePriorEvidenceScenes(evidenceScenes = []) {
+  return compactBlockIds((Array.isArray(evidenceScenes) ? evidenceScenes : [])
+    .map((sceneId) => {
+      const match = /^block_(\d+)$/i.exec(typeof sceneId === 'string' ? sceneId.trim() : '')
+      return match ? Number(match[1]) : null
+    }), 8)
+}
+
+function buildPriorRemovableLayerEvidenceCandidates(priorCharacter = {}) {
+  return (Array.isArray(priorCharacter?.removable_layers) ? priorCharacter.removable_layers : [])
+    .map((layer) => {
+      const description = typeof layer?.description_en === 'string' ? layer.description_en.trim() : ''
+      if (!description) return null
+      return {
+        ...layer,
+        description_en: description,
+        category: typeof layer?.category === 'string' && layer.category.trim()
+          ? layer.category.trim()
+          : 'outerwear',
+        ownerStatus: layer?.ownerStatus || 'owned',
+        evidenceBlockIds: compactBlockIds([
+          ...(Array.isArray(layer?.evidenceBlockIds) ? layer.evidenceBlockIds : []),
+          ...parsePriorEvidenceScenes(layer?.evidenceScenes),
+        ], 8),
+        sourceEvidenceKind: layer?.sourceEvidenceKind || 'same_script_prior_removable_layer',
+      }
+    })
+    .filter(Boolean)
+}
+
+function buildPriorEquipmentReviewEvidenceCandidates(priorCharacter = {}) {
+  return (Array.isArray(priorCharacter?.equipmentReviewCandidates) ? priorCharacter.equipmentReviewCandidates : [])
+    .map((candidate) => {
+      const label = typeof candidate?.label === 'string'
+        ? candidate.label.trim()
+        : (typeof candidate?.description_en === 'string' ? candidate.description_en.trim() : '')
+      if (!label) return null
+      return {
+        ...candidate,
+        label,
+        category: candidate?.category || 'equipment_weapon_review',
+        reviewStatus: candidate?.reviewStatus || 'diagnostic_only',
+        reason: candidate?.reason || 'same_script_prior_equipment_review_preserved',
+        sourceEvidenceKind: candidate?.sourceEvidenceKind || 'same_script_prior_structured_equipment_metadata',
+        evidenceBlockIds: compactBlockIds([
+          ...(Array.isArray(candidate?.evidenceBlockIds) ? candidate.evidenceBlockIds : []),
+          ...parsePriorEvidenceScenes(candidate?.evidenceScenes),
+        ], 8),
+        transitionBlockIds: compactBlockIds(candidate?.transitionBlockIds, 8),
+        carryBlockIds: compactBlockIds(candidate?.carryBlockIds, 8),
+      }
+    })
+    .filter(Boolean)
+}
+
+function mergePriorEvidenceCandidates(current = [], prior = []) {
+  const byKey = new Map()
+  ;[...current, ...prior].forEach((candidate, index) => {
+    const key = normalizeNameToken(candidate?.description_en || candidate?.label || candidate?.layer_id || `candidate_${index}`)
+    if (!key || byKey.has(key)) return
+    byKey.set(key, candidate)
+  })
+  return Array.from(byKey.values())
+}
+
+function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = [], priorCharacter = {}) {
   const explicitWardrobeIds = compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4)
   const explicitWardrobeText = explicitWardrobeIds
     .map((blockId) => (typeof blocks?.[blockId] === 'string' ? blocks[blockId].trim() : ''))
@@ -919,7 +991,7 @@ function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = []) {
     stableFootwearEvidenceBlockIds: [],
     firstAppearanceBlockId: Number.isInteger(indexEntry?.firstAppearanceBlockId) ? indexEntry.firstAppearanceBlockId : -1,
     recurringDefaultCandidates: [],
-    removableLayerCandidates: fallbackRemovableDescription
+    removableLayerCandidates: mergePriorEvidenceCandidates(fallbackRemovableDescription
       ? [{
         layer_id: `${normalizeNameToken(indexEntry?.name) || 'character'}_explicit_layer_1`,
         description_en: fallbackRemovableDescription,
@@ -927,13 +999,14 @@ function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = []) {
         evidenceBlockIds: explicitWardrobeIds,
         sceneIds: compactSceneIds(indexEntry?.sceneIds, 4),
       }]
-      : [],
+      : [], buildPriorRemovableLayerEvidenceCandidates(priorCharacter)),
+    equipmentReviewCandidates: buildPriorEquipmentReviewEvidenceCandidates(priorCharacter),
     activationStateCandidates: [],
   }
 }
 
-function buildSameScriptCharacterEvidenceFloorPayload(indexEntry = {}, blocks = []) {
-  const character = buildFallbackCharacterEvidenceFromIndex(indexEntry, blocks)
+function buildSameScriptCharacterEvidenceFloorPayload(indexEntry = {}, blocks = [], priorCharacter = {}) {
+  const character = buildFallbackCharacterEvidenceFromIndex(indexEntry, blocks, priorCharacter)
   return {
     characters: [{
       ...character,
@@ -2870,6 +2943,11 @@ function collectEvidenceBlockIds(characterEvidence) {
     ...(Array.isArray(characterEvidence?.stableFootwearEvidenceBlockIds) ? characterEvidence.stableFootwearEvidenceBlockIds : []),
     ...((Array.isArray(characterEvidence?.recurringDefaultCandidates) ? characterEvidence.recurringDefaultCandidates : []).flatMap((candidate) => candidate?.evidenceBlockIds || [])),
     ...((Array.isArray(characterEvidence?.removableLayerCandidates) ? characterEvidence.removableLayerCandidates : []).flatMap((candidate) => candidate?.evidenceBlockIds || [])),
+    ...((Array.isArray(characterEvidence?.equipmentReviewCandidates) ? characterEvidence.equipmentReviewCandidates : []).flatMap((candidate) => [
+      ...(candidate?.evidenceBlockIds || []),
+      ...(candidate?.transitionBlockIds || []),
+      ...(candidate?.carryBlockIds || []),
+    ])),
     ...((Array.isArray(characterEvidence?.activationStateCandidates) ? characterEvidence.activationStateCandidates : []).flatMap((candidate) => [
       ...(candidate?.transitionBlockIds || []),
       ...(candidate?.carryBlockIds || []),
@@ -5906,7 +5984,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           }),
         })
         if (sameScriptCoreFloorEnabled && localCharacterIndexSufficient) {
-          const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks)
+          const priorCharacter = resolveCharacterPrior(indexEntry, authorityInputCharacters, analysisScenes)
+          const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks, priorCharacter)
           writeLocalCompletedStructuredPass({
             pipelineState,
             passId: 'pass_1a_character_evidence',
@@ -5994,7 +6073,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             } catch {}
           }
           return {
-            ...buildFallbackCharacterEvidenceFromIndex(indexEntry, blocks),
+            ...buildFallbackCharacterEvidenceFromIndex(
+              indexEntry,
+              blocks,
+              resolveCharacterPrior(indexEntry, authorityInputCharacters, analysisScenes)
+            ),
             analysisTier: tier,
           }
         }

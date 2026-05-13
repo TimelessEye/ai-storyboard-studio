@@ -5075,6 +5075,8 @@ test('stabilizer preserves richer source-backed armor layer over generic synthes
   assert.match(layerText, /bronze scale armor/i)
   assert.match(layerText, /bronze greaves/i)
   assert.doesNotMatch(layerText, /\bThick armor\b/i)
+  const torsoLayer = result.characters[0].removable_layers.find((layer) => /bronze scale armor/i.test(layer.description_en))
+  assert.equal(torsoLayer?.bodySlot, 'torso')
 })
 
 test('stabilizer preserves richer prior removable armor layer when draft synthesis is generic', () => {
@@ -12657,6 +12659,9 @@ test('step3 core pass latency uses local character and location floors before AP
   assert.match(source, /sourceBackedLocationFloor/)
   assert.match(source, /localWorldFallbackForMerge\.places = \[\]/)
   assert.match(source, /writeLocalCompletedStructuredPass/)
+  assert.match(source, /equipmentReviewCandidates:\s*asArray\(character\?\.equipmentReviewCandidates\)/)
+  assert.match(source, /transitionBlockIds:\s*compactBlockIds\(candidate\?\.transitionBlockIds\)/)
+  assert.match(source, /carryBlockIds:\s*compactBlockIds\(candidate\?\.carryBlockIds\)/)
 })
 
 test('step3 same-script core floors skip known expensive character and world API passes', () => {
@@ -12668,6 +12673,12 @@ test('step3 same-script core floors skip known expensive character and world API
   assert.doesNotMatch(source, /function buildSameScriptSourceBackedArmorLayerCandidates/)
   assert.doesNotMatch(source, /same_script_source_block_floor/)
   assert.match(source, /function buildSameScriptCharacterEvidenceFloorPayload/)
+  assert.match(source, /function buildPriorRemovableLayerEvidenceCandidates/)
+  assert.match(source, /function buildPriorEquipmentReviewEvidenceCandidates/)
+  assert.match(source, /buildSameScriptCharacterEvidenceFloorPayload\(indexEntry,\s*blocks,\s*priorCharacter\)/)
+  assert.match(source, /equipmentReviewCandidates:\s*buildPriorEquipmentReviewEvidenceCandidates\(priorCharacter\)/)
+  assert.match(source, /sourceEvidenceKind:\s*layer\?\.sourceEvidenceKind\s*\|\|\s*'same_script_prior_removable_layer'/)
+  assert.match(source, /sourceEvidenceKind:\s*candidate\?\.sourceEvidenceKind\s*\|\|\s*'same_script_prior_structured_equipment_metadata'/)
   assert.match(source, /route:\s*'character_evidence_same_script_floor'/)
   assert.match(source, /reason:\s*'same_script_character_evidence_floor'/)
   assert.match(source, /passId:\s*'pass_1a_character_evidence'[\s\S]*writeLocalCompletedStructuredPass/)
