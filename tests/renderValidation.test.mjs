@@ -9235,6 +9235,85 @@ test('review biometric display dedupes repeated age-axis phrases without approvi
   assert.equal(materialized.approvedPrompt.biometric, '')
 })
 
+test('review display prose polish repairs broken joins and repeated fragments without authority promotion', () => {
+  const biometricDraft = normalizeCreativeDraftCandidate({
+    slot: 'biometric',
+    candidateId: 'bio_fragment_draft',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    value: {
+      detailText: 'oval face, wide-set eyes, thin brows, a small nose and mouth, and compact frame',
+    },
+    views: {
+      reviewSummary: 'oval face, wide-set eyes, thin brows, a small nose and mouth, and compact frame',
+    },
+  })
+  const stylingDraft = normalizeCreativeDraftCandidate({
+    slot: 'styling',
+    candidateId: 'sty_fragment_draft',
+    candidateStatus: 'review_only',
+    authorityLevel: 'non_canonical',
+    value: {
+      detailText: 'dark hair, linen robe silhouette, muted earth palette',
+      stylingSlots: {
+        hairAxis: 'dark hair',
+        garmentSilhouette: 'linen robe silhouette',
+        paletteFamily: 'muted earth palette',
+      },
+    },
+    views: {
+      reviewSummary: 'dark hair, linen robe silhouette, muted earth palette',
+    },
+  })
+  const character = {
+    name: 'Fragment Review Lead',
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        candidateDisplay: {
+          biometric: 'large forward-facing eyes with clear iris definition, brows, and tiny nose and small neutral mouth, brows. young adult',
+          styling: 'A heavy cloak creates a very large. tall silhouette. often used as an outer layer. often worn over a tunic',
+        },
+      },
+    },
+    characterSheetCreativeDrafts: {
+      biometric: {
+        primaryReviewCandidateId: 'bio_fragment_draft',
+        candidates: [biometricDraft],
+      },
+      styling: {
+        primaryReviewCandidateId: 'sty_fragment_draft',
+        candidates: [stylingDraft],
+      },
+    },
+  }
+  const biometricDisplay = getCharacterSheetReviewBiometricDisplay(character)
+  const stylingDisplay = getCharacterSheetReviewStylingDisplay(character)
+  const materialized = materializeCharacterSheetAuthority(character)
+  const prompt = buildSheetPrompt(character, ['neutral'], 'webtoon')
+
+  assert.match(biometricDisplay, /\bbrows?\b/i)
+  assert.doesNotMatch(biometricDisplay, /\bbrows?\b[^.]*\bbrows?\b/i)
+  assert.match(stylingDisplay, /very large tall silhouette/i)
+  assert.doesNotMatch(stylingDisplay, /very large\.\s*tall silhouette/i)
+  assert.ok((stylingDisplay.match(/\boften\b/gi) || []).length <= 1)
+  assert.match(getCharacterSheetReviewBiometricDisplay({
+    characterSheetAuthorityV2: {
+      diagnostics: {
+        candidateDisplay: {
+          biometric: 'oval face, wide-set eyes, thin brows, a small nose and mouth, and compact frame',
+        },
+      },
+    },
+  }), /thin brows/i)
+  assert.equal(materialized.biometricDecision.selectedValue, '')
+  assert.equal(materialized.stylingDecision.selectedValue, '')
+  assert.equal(materialized.approvedPrompt.biometric, '')
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.biometric_description_en, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+  assert.doesNotMatch(prompt, /linen robe silhouette|muted earth palette|very large tall silhouette|wide-set eyes/i)
+})
+
 test('buildSheetPrompt uses approved-only authority and never pulls review candidates into production prompt', () => {
   const prompt = buildSheetPrompt({
     name: 'Lead One',
@@ -9313,6 +9392,21 @@ test('sermon saved character review displays recover useful candidates without a
   assert.ok(displays.find((entry) => entry.character === saul).styling)
   assert.ok(displays.find((entry) => entry.character === goliath).styling)
   assert.match(displays.find((entry) => entry.character === goliath).styling, /Removable layers:.*Bronze greaves.*bronze helmet.*bronze scale armor/i)
+
+  const davidDisplay = displays.find((entry) => entry.character === david)
+  const goliathDisplay = displays.find((entry) => entry.character === goliath)
+  const saulDisplay = displays.find((entry) => entry.character === saul)
+  assert.ok(davidDisplay.biometric)
+  assert.ok(davidDisplay.styling)
+  assert.ok(goliathDisplay.biometric)
+  assert.ok(goliathDisplay.styling)
+  assert.ok(saulDisplay.biometric)
+  assert.ok(saulDisplay.styling)
+  assert.doesNotMatch(goliathDisplay.styling, /very large\.\s*tall silhouette/i)
+  assert.match(goliathDisplay.styling, /very large tall silhouette/i)
+  assert.doesNotMatch(davidDisplay.biometric, /\bbrows?\b[^.]*\bbrows?\b/i)
+  assert.doesNotMatch(davidDisplay.biometric, /\bbrows?\s*\.\s*young adult/i)
+  assert.ok((davidDisplay.styling.match(/\boften\b/gi) || []).length <= 1)
 
   const allReviewDisplay = displays.map((entry) => `${entry.biometric}\n${entry.styling}`).join('\n')
   assert.doesNotMatch(allReviewDisplay, /Her facial|His facial|AI draft:|smaller compact impression,\s*smaller compact impression|often paired/i)

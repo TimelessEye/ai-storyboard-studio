@@ -620,7 +620,7 @@ function pickReviewOrCandidateDisplay(materialized = {}, axis = 'biometric') {
 }
 
 function normalizeReviewOnlyDisplayArtifacts(value = '') {
-  let text = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(value))
+  let text = cleanSentenceArtifacts(polishReviewOnlyDisplayProse(normalizeRepeatedStylingPhrases(value)))
   if (!text) return ''
   text = text
     .replace(/^AI draft\s*:\s*/i, '')
@@ -645,7 +645,7 @@ function normalizeReviewOnlyDisplayArtifacts(value = '') {
     .replace(/\b(young[- ]adult impression),\s*young adult,\s*The character's young adult and\s*/gi, '$1; The character is ')
     .replace(/\b(young adult),\s*The character's young adult and\s*/gi, '$1; The character is ')
     .replace(/\b([a-z][\w'-]*)\s+\1\b/gi, '$1')
-  text = cleanSentenceArtifacts(normalizeRepeatedStylingPhrases(text))
+  text = cleanSentenceArtifacts(polishReviewOnlyDisplayProse(normalizeRepeatedStylingPhrases(text)))
   if (/^(?:smooth|uncluttered|clean|simple|plain)$/i.test(text)) return ''
   if (/^(?:a|an|the)\s+(?:simple|plain|basic|generic)$/i.test(text)) return ''
   return text
@@ -1586,6 +1586,69 @@ function normalizeRepeatedStylingPhrases(value = '') {
       .trim()
   }
   return text
+}
+
+function normalizeBrokenReviewSentenceJoins(value = '') {
+  return normalizeText(value)
+    .replace(
+      /\b((?:very|quite|rather|extremely|especially|notably)\s+)?(large|small|tall|short|wide|narrow|broad|compact|long|slender|heavy|light|smooth|clean)\.\s+(?=(?:large|small|tall|short|wide|narrow|broad|compact|long|slender|heavy|light|smooth|clean)\s+(?:silhouette|frame|build|stature|figure|proportions|presence)\b)/gi,
+      '$1$2 '
+    )
+}
+
+function normalizeRepeatedConnectorAdverbs(value = '') {
+  const seen = new Set()
+  return normalizeText(value).replace(/\b(often|frequently|usually|commonly|generally|typically)\b\s*/gi, (match, adverb) => {
+    const key = normalizeText(adverb).toLowerCase()
+    if (!key || !seen.has(key)) {
+      seen.add(key)
+      return match
+    }
+    return ''
+  })
+}
+
+function normalizeRepeatedBareDisplayTokens(value = '') {
+  let text = normalizeText(value)
+  const tokenFamilies = [
+    'brows?',
+    'eyebrows?',
+    'eyes?',
+    'nose',
+    'mouth',
+    'lips?',
+  ]
+  tokenFamilies.forEach((family) => {
+    const familyRe = new RegExp(`\\b${family}\\b`, 'gi')
+    let seen = false
+    text = text.replace(familyRe, (match, offset, fullText) => {
+      const before = fullText.slice(Math.max(0, offset - 36), offset)
+      const after = fullText.slice(offset + match.length, offset + match.length + 36)
+      const bareFragment = /(?:^|[,\s.;!?])(?:and\s+)?$/i.test(before) && /^(?:\s*(?:[,.;!?]|and\b|$))/i.test(after)
+      if (!bareFragment) {
+        seen = true
+        return match
+      }
+      if (seen) return ''
+      seen = true
+      return match
+    })
+  })
+  return text
+    .replace(/,\s*(?:and\s+)?(?=,|[.;!?]|$)/g, '')
+    .replace(/,\s*,+/g, ', ')
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*([.;!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+function polishReviewOnlyDisplayProse(value = '') {
+  return normalizeRepeatedConnectorAdverbs(
+    normalizeRepeatedBareDisplayTokens(
+      normalizeBrokenReviewSentenceJoins(value)
+    )
+  )
 }
 
 function stripStylingSecondaryLabelBoundaries(value = '') {
