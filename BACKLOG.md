@@ -1,4 +1,4 @@
-# BACKLOG
+﻿# BACKLOG
 
 ## High Priority
 - Re-check Step5 prompt authority boundary
@@ -7,6 +7,7 @@
 - Re-evaluate render-centric architecture direction
 
 ## Step3 v2 Phase 1 Closeout Follow-up
+- Step3 custom-reference character differentiation: when using custom style/reference images, define how reference-image identity should influence character sheets. Main characters and close family may inherit reference-person anchors, while unrelated/supporting characters should receive distinct source-backed or creative-draft visual identities to avoid same-face/same-body drift. Keep this separate from authority approval and Step5 leakage; requires a design pass before implementation.
 - Step3 review UI: design a single representative character-card description so approved authority, reviewDisplay/candidateDisplay, and Creative Drafts do not appear as confusing duplicate descriptions; sparse characters should not look empty when review-only drafts exist.
 - Step3 review display priority: keep character-card read/edit display ordered as approved authority display, source-backed detected/recovery review display, structured diagnostics display, Creative Draft review-only display, then role/story context only; role labels may support context but must not become biometric or base-styling authority without script-backed visual evidence.
 - Step3 pass_2 grounded biometric contract: define when `pass_2_character_synthesis` biometric output can become accepted slot-derived authority (`sourcePass`, `sourceKind`, `acceptedSlotDerived`, `sourceBackedAxes`) instead of remaining review-only.
@@ -90,3 +91,5 @@
 - Bicycle persistence only inside the intended boundary/beat
 - Indoor/no-cardigan variant activation once real `activationEvidence` is authored
 - Gaze direction in running/reunion shots once `focus_target_id` is authored
+
+
