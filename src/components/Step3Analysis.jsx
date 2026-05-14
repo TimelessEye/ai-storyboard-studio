@@ -4601,7 +4601,7 @@ function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
           <div className="mt-1 text-[10px] text-amber-200/70 flex flex-wrap gap-x-2 gap-y-1">
             <span>{getReviewUiBadgeLabel(entry.uiBadge)}</span>
             <span>상태: {getReviewUiLabel('candidateStatus', entry.candidateStatus || 'review_only')}</span>
-            <span>권한: {getReviewUiLabel('authorityLevel', entry.authorityLevel || 'non_canonical')}</span>
+            <span>공식성: {getReviewUiLabel('authorityLevel', entry.authorityLevel || 'non_canonical')}</span>
           </div>
           {blockerLabels.length > 0 && (
             <div className="mt-1 text-[10px] text-amber-300/80">
@@ -4667,6 +4667,15 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     styling: reviewDisplayModel.approvedStyling ? 'approved' : (reviewDisplayModel.stylingDecision?.lifecycle || 'needs_review'),
   }
   const hasApprovedAuthorityDisplay = approvedAuthorityStatus.biometric === 'approved' || approvedAuthorityStatus.styling === 'approved'
+  const displayAuthorityStatus = {
+    biometric: reviewDisplayModel.approvedBiometric ? 'approved' : (displayBiometric ? 'review' : 'unknown'),
+    styling: reviewDisplayModel.approvedStyling ? 'approved' : (displayStyling ? 'review' : 'unknown'),
+  }
+  const renderDisplayAuthorityBadge = (status) => {
+    if (status === 'approved') return <ReviewStatusBadge tone="approved">공식 승인</ReviewStatusBadge>
+    if (status === 'review') return <ReviewStatusBadge tone="review">검토 표시</ReviewStatusBadge>
+    return <ReviewStatusBadge tone="neutral">공식 근거 없음</ReviewStatusBadge>
+  }
 
   const handleNameSave = () => {
     if (nameVal.trim()) onUpdate({ ...character, name: nameVal.trim() })
@@ -4759,15 +4768,23 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             )}
             {/* 생체 특성 (Biometric) */}
             <div className="mt-1.5">
-              <span className="text-[10px] text-gray-600 uppercase tracking-wide">외형 정체성</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-gray-600 uppercase tracking-wide">외형 정체성</span>
+                {renderDisplayAuthorityBadge(displayAuthorityStatus.biometric)}
+              </div>
               {editingBiometric ? (
-                <textarea autoFocus value={bioVal}
-                  onChange={e => setBioVal(e.target.value)}
-                  onBlur={handleBiometricSave}
-                  onKeyDown={e => { if (e.key==='Escape') setEditingBiometric(false) }}
-                  rows={2}
-                  className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
-                />
+                <>
+                  <textarea autoFocus value={bioVal}
+                    onChange={e => setBioVal(e.target.value)}
+                    onBlur={handleBiometricSave}
+                    onKeyDown={e => { if (e.key==='Escape') setEditingBiometric(false) }}
+                    rows={2}
+                    className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
+                  />
+                  <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
+                    저장하면 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다.
+                  </p>
+                </>
               ) : (
                 <div className="flex items-start gap-1.5 group">
                   <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || biometricUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
@@ -4780,15 +4797,23 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
             </div>
             {/* 스타일링 (Styling) */}
             <div className="mt-1">
-              <span className="text-[10px] text-gray-600 uppercase tracking-wide">기본 스타일</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-gray-600 uppercase tracking-wide">기본 스타일</span>
+                {renderDisplayAuthorityBadge(displayAuthorityStatus.styling)}
+              </div>
               {editingStyling ? (
-                <textarea autoFocus value={stylingVal}
-                  onChange={e => setStylingVal(e.target.value)}
-                  onBlur={handleStylingSave}
-                  onKeyDown={e => { if (e.key==='Escape') setEditingStyling(false) }}
-                  rows={2}
-                  className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
-                />
+                <>
+                  <textarea autoFocus value={stylingVal}
+                    onChange={e => setStylingVal(e.target.value)}
+                    onBlur={handleStylingSave}
+                    onKeyDown={e => { if (e.key==='Escape') setEditingStyling(false) }}
+                    rows={2}
+                    className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
+                  />
+                  <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
+                    저장하면 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다.
+                  </p>
+                </>
               ) : (
                 <div className="flex items-start gap-1.5 group">
                   <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || stylingUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
