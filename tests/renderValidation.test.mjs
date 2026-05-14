@@ -13918,7 +13918,7 @@ test('step3 analysis source passes the in-scope script into world review diagnos
   assert.match(source, /buildWorldReviewCandidatesFromSourceEvidence\(\{\s*script,\s*blocks,\s*scenes:\s*analysisScenes,\s*sceneBoundedEvidencePackets,/)
 })
 
-test('source-backed location packet floor extracts scene anchors without final prop expansion', () => {
+test('source-backed location packet diagnostics extract scene anchors without final prop expansion', () => {
   const packets = [{
     sceneId: 'scene_greenhouse_roof',
     blockIds: [0, 1, 2],
@@ -13944,8 +13944,37 @@ test('source-backed location packet floor extracts scene anchors without final p
     'stairwell landing',
   ])
   assert.deepEqual(locations.map((location) => location.sourceBlockIds[0]), [0, 3, 5])
-  assert.ok(locations.every((location) => location.route === 'world_locations_source_packet_floor'))
+  assert.ok(locations.every((location) => location.route === 'world_location_review_source_packet_diagnostics'))
   assert.ok(!locations.some((location) => /belt|chair|table|coat|object|note/i.test(location.name)))
+})
+
+test('free-text packet location candidates do not make the local location floor sufficient', () => {
+  const {
+    buildWorldLocationFloor,
+    hasSufficientSourceBackedLocationFloor,
+  } = buildStep3LocalFloorHarness()
+  const blocks = [
+    'Aria and Bo meet at the line before sunrise.',
+    'Inside the marked path, Aria waits.',
+    'Later on the upper edge, Bo leaves.',
+  ]
+  const sceneBoundedEvidencePackets = [
+    { sceneId: 'scene_a', blockIds: [0], text: '[0] Aria and Bo meet at the line before sunrise.' },
+    { sceneId: 'scene_b', blockIds: [1], text: '[1] Inside the marked path, Aria waits.' },
+    { sceneId: 'scene_c', blockIds: [2], text: '[2] Later on the upper edge, Bo leaves.' },
+  ]
+
+  const floor = buildWorldLocationFloor({
+    data: { locations: [] },
+    localWorldCandidates: { places: [], props: [] },
+    blocks,
+    sceneBoundedEvidencePackets,
+    scriptHash: 'new-script',
+    priorScriptHash: '',
+  })
+
+  assert.deepEqual(floor.places, [])
+  assert.equal(hasSufficientSourceBackedLocationFloor(floor), false)
 })
 
 test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {
@@ -14030,8 +14059,11 @@ test('step3 core pass latency uses local character and location floors before AP
   assert.match(source, /hasSufficientSourceBackedLocationFloor/)
   assert.match(source, /source_backed_local_floor_sufficient/)
   assert.match(source, /route:\s*'world_locations_local_floor'/)
-  assert.match(source, /buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)/)
-  assert.match(source, /sourcePacketCount:/)
+  assert.match(source, /const deterministicLocationReviewCandidates = buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)/)
+  assert.match(source, /locationReviewCandidates:/)
+  assert.match(source, /free_text_scene_location_candidate_requires_api_or_existing_source_floor/)
+  assert.doesNotMatch(source, /places:\s*buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)/)
+  assert.doesNotMatch(source, /sourcePacketCount:/)
   assert.match(source, /priorScriptHash:\s*priorStep3CacheMetadata\.scriptHash/)
   assert.match(source, /sourceBackedLocationFloor/)
   assert.match(source, /localWorldFallbackForMerge\.places = \[\]/)

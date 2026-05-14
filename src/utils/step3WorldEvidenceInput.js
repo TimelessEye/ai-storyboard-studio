@@ -772,7 +772,7 @@ export function buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvide
             sceneIds,
             sourceBlockIds: [entry.blockId],
             sourcePass: 'deterministic_scene_packet_world_locations',
-            route: 'world_locations_source_packet_floor',
+            route: 'world_location_review_source_packet_diagnostics',
             candidateRole: 'location_anchor',
             evidenceSummary: capText(text, 180),
           })

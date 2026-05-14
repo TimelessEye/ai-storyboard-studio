@@ -862,35 +862,24 @@ function buildWorldLocationFloor({
   priorScriptHash = '',
 } = {}) {
   const localEvidence = buildWorldEvidenceFromLocalCandidates(localWorldCandidates)
-  const sourcePacketEvidence = {
-    places: buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvidencePackets),
-    props: [],
-    worldEntityCandidates: [],
-  }
   const existingEvidence = priorScriptHash && priorScriptHash === scriptHash
     ? buildWorldEvidenceFromExistingState(data)
     : { places: [], props: [] }
   const merged = repairWorldEvidenceSourceTraceFromPackets(
-    mergeWorldEvidenceOutputs(
-      mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
-      sourcePacketEvidence,
-    ),
+    mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
     sceneBoundedEvidencePackets,
   )
   return {
     places: sourceBackedWorldPlaces(merged.places, blocks),
     props: [],
     worldEntityCandidates: [],
-    sourcePacketCount: Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets.length : 0,
   }
 }
 
 function hasSufficientSourceBackedLocationFloor(locationFloor = {}) {
   const places = Array.isArray(locationFloor?.places) ? locationFloor.places : []
   const uniqueSourceBlocks = new Set(places.flatMap((place) => place?.sourceBlockIds || []))
-  const packetCount = Number.isFinite(locationFloor?.sourcePacketCount) ? locationFloor.sourcePacketCount : 0
-  const requiredCount = packetCount > 0 ? Math.min(3, packetCount) : 3
-  return places.length >= requiredCount && uniqueSourceBlocks.size >= requiredCount
+  return places.length >= 3 && uniqueSourceBlocks.size >= 3
 }
 
 function buildWorldLocationsLocalFloorPayload(locationFloor = {}) {
@@ -6082,6 +6071,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         scenes: analysisScenes,
         sceneBoundedEvidencePackets,
       })
+      const deterministicLocationReviewCandidates = buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvidencePackets)
       const priorStep3CacheMetadata = pipelineState.cacheMetadata && typeof pipelineState.cacheMetadata === 'object'
         ? pipelineState.cacheMetadata
         : {}
@@ -6123,6 +6113,20 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           sceneBoundedEvidencePackets,
           pass1bPromptInputSummary: worldEvidencePromptInputSummary,
           worldReviewCandidates: deterministicWorldReviewCandidates,
+          locationReviewCandidates: deterministicLocationReviewCandidates.map((location, index) => ({
+            id: `location_review_${String(index + 1).padStart(3, '0')}`,
+            label: location?.name || '',
+            candidateRole: 'scene_location_anchor',
+            reviewStatus: 'diagnostic_only',
+            authorityLevel: 'review_only',
+            productionConsumption: 'disabled',
+            reason: 'free_text_scene_location_candidate_requires_api_or_existing_source_floor',
+            sourceBlockIds: Array.isArray(location?.sourceBlockIds) ? location.sourceBlockIds : [],
+            sceneIds: Array.isArray(location?.sceneIds) ? location.sceneIds : [],
+            sourcePass: location?.sourcePass || 'deterministic_scene_packet_world_locations',
+            route: 'world_location_review_source_packet_diagnostics',
+            evidenceSummary: location?.evidenceSummary || '',
+          })).filter((candidate) => candidate.label && candidate.sourceBlockIds.length > 0),
         },
         storyActorReviewCandidates: buildDeferredStoryActorDiagnostics(localCharacterCandidateBundle),
       }
