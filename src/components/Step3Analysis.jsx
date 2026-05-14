@@ -4375,6 +4375,8 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
   ])
   const uncategorizedWorldReviewCandidates = groupedWorldReviewCandidates.filter((candidate) => !categorizedHandoffCandidates.has(candidate))
   const uncategorizedWorldEntityCandidates = groupedWorldEntityCandidates.filter((candidate) => !categorizedHandoffCandidates.has(candidate))
+  const reviewCandidateCount = handoffDisplayCandidates.length + storyActors.length
+  const equipmentCandidateCount = portableEquipmentDiagnostics.length + wornEquipmentDiagnostics.length
   const hasDiagnostics = locationVisualDrafts.length > 0
     || worldReviewCandidates.length > 0
     || worldEntityCandidates.length > 0
@@ -4400,6 +4402,9 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-gray-200">{candidate?.label || candidate?.name || candidate?.locationName || candidate?.ownerName || '후보'}</span>
         {candidate?.ownerName && <span className="text-[11px] text-gray-500">대상 인물: {candidate.ownerName}</span>}
+        {prefix === 'location_visual_draft' && (
+          <ReviewStatusBadge tone="draft">원문 근거 기반 시각화 후보</ReviewStatusBadge>
+        )}
         <ReviewStatusBadge tone={candidate?.authorityLevel === 'review_only' ? 'draft' : 'diagnostic'}>
           {candidate?.authorityLevel === 'review_only' ? '검토용' : getWorldReviewStatusLabel(candidate?.reviewStatus)}
         </ReviewStatusBadge>
@@ -4414,8 +4419,19 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
         )}
       </div>
       {candidate?.draftText && (
-        <div className="mt-1 text-[11px] text-gray-400 leading-relaxed">
-          {candidate.draftText}
+        <div className="mt-2 rounded-md border border-gray-800 bg-gray-950/40 p-2">
+          <div className="text-[10px] font-medium text-violet-300">검토용 초안 원문</div>
+          <div className="mt-1 text-[11px] text-gray-400 leading-relaxed line-clamp-2">
+            {candidate.draftText}
+          </div>
+          <details className="mt-1">
+            <summary className="cursor-pointer list-none text-[11px] text-gray-500 hover:text-gray-300">
+              전체 원문 보기
+            </summary>
+            <div className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-gray-400">
+              {candidate.draftText}
+            </div>
+          </details>
         </div>
       )}
       {(candidate?.reason || candidate?.evidenceSummary || candidate?.sampleText) && (
@@ -4432,13 +4448,18 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
   const renderCandidateSection = (title, helperText, candidates, prefix) => {
     if (candidates.length === 0) return null
     return (
-      <div>
-        <div className="text-xs text-gray-400 mb-2">{title}</div>
-        {helperText && <div className="text-[11px] text-gray-600 mb-2">{helperText}</div>}
-        <div className="grid grid-cols-1 gap-2">
+      <details className="rounded-lg border border-gray-800 bg-black/20">
+        <summary className="cursor-pointer list-none px-3 py-2 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-gray-300">{title}</div>
+            {helperText && <div className="mt-0.5 text-[11px] text-gray-600 line-clamp-1">{helperText}</div>}
+          </div>
+          <ReviewStatusBadge tone="neutral">{candidates.length}개</ReviewStatusBadge>
+        </summary>
+        <div className="px-3 pb-3 grid grid-cols-1 gap-2">
           {candidates.map((candidate, index) => renderCandidate(candidate, index, prefix))}
         </div>
-      </div>
+      </details>
     )
   }
 
@@ -4452,7 +4473,7 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           </div>
         </div>
         <span className="text-xs text-gray-500">
-          최종 소품 {finalPropCount}개 · 검토 후보 {handoffSummary.totalReviewableCount}개 · 원문 근거 {worldReviewCandidates.length + worldEntityCandidates.length + equipmentReviewCandidates.length}개
+          최종 소품 {finalPropCount}개 · 검토 후보 {reviewCandidateCount}개 · 장소 시각 초안 {locationVisualDrafts.length}개 · 동물/생물 후보 {animalCreatureDiagnostics.length}개 · 장비/무기 후보 {equipmentCandidateCount}개
         </span>
       </summary>
       <div className="px-4 pb-4 space-y-3">
@@ -4461,32 +4482,19 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           <ReviewStatusBadge tone="diagnostic">진단/검토용</ReviewStatusBadge>
           <ReviewStatusBadge tone="draft">후속 검토용 시각 확장 경로</ReviewStatusBadge>
         </div>
-        {handoffSummary.totalReviewableCount > 0 && (
-          <div className="rounded-lg border border-gray-800 bg-black/20 p-3">
-            <div className="flex flex-wrap gap-2">
-              <ReviewStatusBadge tone="draft">검토용 후보 있음</ReviewStatusBadge>
-              {handoffSummary.propCandidateCount > 0 && <ReviewStatusBadge tone="neutral">소품 후보 {handoffSummary.propCandidateCount}개</ReviewStatusBadge>}
-              {handoffSummary.portableEquipmentCount > 0 && <ReviewStatusBadge tone="neutral">장비/무기 후보 {handoffSummary.portableEquipmentCount}개</ReviewStatusBadge>}
-              {handoffSummary.wornEquipmentCount > 0 && <ReviewStatusBadge tone="neutral">착용 장비 후보 {handoffSummary.wornEquipmentCount}개</ReviewStatusBadge>}
-              {handoffSummary.animalCreatureCount > 0 && <ReviewStatusBadge tone="neutral">동물/생물 후보 {handoffSummary.animalCreatureCount}개</ReviewStatusBadge>}
-              {handoffSummary.setStructureCount > 0 && <ReviewStatusBadge tone="neutral">세트/구조 후보 {handoffSummary.setStructureCount}개</ReviewStatusBadge>}
-            </div>
-            <div className="mt-2 text-[11px] text-gray-600">
-              이 후보들은 아직 최종 소품으로 승인되지 않았으며, Step5/render에 자동 사용되지 않습니다.
-            </div>
+        <div className="rounded-lg border border-gray-800 bg-black/20 p-3">
+          <div className="flex flex-wrap gap-2">
+            <ReviewStatusBadge tone="source">최종 소품 {finalPropCount}개</ReviewStatusBadge>
+            <ReviewStatusBadge tone="draft">검토 후보 {reviewCandidateCount}개</ReviewStatusBadge>
+            <ReviewStatusBadge tone="draft">장소 시각 초안 {locationVisualDrafts.length}개</ReviewStatusBadge>
+            <ReviewStatusBadge tone="neutral">동물/생물 후보 {animalCreatureDiagnostics.length}개</ReviewStatusBadge>
+            <ReviewStatusBadge tone="neutral">장비/무기 후보 {equipmentCandidateCount}개</ReviewStatusBadge>
           </div>
-        )}
-        {locationVisualDrafts.length > 0 && (
-          <div>
-            <div className="text-xs text-gray-400 mb-2">검토용 장소 시각 초안</div>
-            <div className="text-[11px] text-gray-600 mb-2">
-              최종 장소 설명과 분리된 review-only 후보입니다. Step5, render, authority 입력으로 자동 연결되지 않습니다.
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              {locationVisualDrafts.map((candidate, index) => renderCandidate(candidate, index, 'location_visual_draft'))}
-            </div>
+          <div className="mt-2 text-[11px] text-gray-600">
+            상세 후보와 원문 추적은 각 접힘 영역에서 확인합니다. 이 자료는 최종 장소, 최종 소품, Step5/render, authority 입력으로 자동 연결되지 않습니다.
           </div>
-        )}
+        </div>
+        {renderCandidateSection('검토용 장소 시각 초안', '최종 장소 설명과 분리한 review-only 후보입니다. 카드에는 1~2줄만 보이고 전체 초안은 접힘 영역에서 확인합니다.', locationVisualDrafts, 'location_visual_draft')}
         {renderCandidateSection('검토용 소품/장비 후보', '상호작용 소품 후보는 아직 최종 props[]로 승인되지 않았습니다.', propCandidateDiagnostics, 'prop_handoff')}
         {renderCandidateSection('휴대 장비/무기 진단', '캐릭터가 들거나 휴대한 장비 후보입니다. 장비/무기는 Step5/render에 자동 연결되지 않습니다.', portableEquipmentDiagnostics, 'portable_equipment')}
         {renderCandidateSection('착용 장비 진단', '착용 장비는 캐릭터 외형/레이어 검토와 분리해서 표시합니다.', wornEquipmentDiagnostics, 'worn_equipment')}
