@@ -4189,12 +4189,14 @@ function getWorldReviewCandidateGroupKey(candidate = {}, index = 0) {
   const category = compactDisplayText(candidate.category || '')
   const candidateRole = compactDisplayText(candidate.candidateRole || candidate.propRole || '')
   const reviewStatus = compactDisplayText(candidate.reviewStatus || '')
+  const ownerName = compactDisplayText(candidate.ownerName || '')
   const labelKey = label ? label.toLowerCase() : `candidate_${index}`
   return [
     labelKey,
     category.toLowerCase(),
     candidateRole.toLowerCase(),
     reviewStatus.toLowerCase(),
+    ownerName.toLowerCase(),
   ].join('|')
 }
 
@@ -4231,6 +4233,49 @@ function groupWorldReviewCandidatesForDisplay(candidates = []) {
     if (!existing.sampleText && candidate.sampleText) existing.sampleText = candidate.sampleText
   })
   return Array.from(groupsByKey.values())
+}
+
+const WORLD_DIAGNOSTIC_HANDOFF_ROLES = {
+  portableEquipment: new Set(['carried_equipment_or_weapon', 'equipment_weapon_review']),
+  wornEquipment: new Set(['wardrobe_or_worn_equipment']),
+  setStructure: new Set(['set_piece_or_structure', 'set_dressing', 'set_structure_blocking_anchor', 'set_dressing_staging_surface']),
+  animalCreature: new Set(['animal_creature', 'animal_creature_review']),
+  propCandidate: new Set(['handled_prop', 'persistent_prop', 'prop_hand_prop']),
+}
+
+function getWorldDiagnosticsRoleToken(candidate = {}) {
+  return compactDisplayText(candidate.candidateRole || candidate.category || candidate.propRole || candidate.role || candidate.equipmentRole || '').toLowerCase()
+}
+
+function getWorldDiagnosticsHandoffLane(candidate = {}) {
+  const role = getWorldDiagnosticsRoleToken(candidate)
+  if (candidate?.sourceLane === 'equipment_review' || WORLD_DIAGNOSTIC_HANDOFF_ROLES.portableEquipment.has(role)) return 'portable_equipment'
+  if (WORLD_DIAGNOSTIC_HANDOFF_ROLES.wornEquipment.has(role)) return 'worn_equipment'
+  if (WORLD_DIAGNOSTIC_HANDOFF_ROLES.setStructure.has(role)) return 'set_structure'
+  if (WORLD_DIAGNOSTIC_HANDOFF_ROLES.animalCreature.has(role)) return 'animal_creature'
+  if (WORLD_DIAGNOSTIC_HANDOFF_ROLES.propCandidate.has(role)) return 'prop_candidate'
+  return 'other'
+}
+
+function buildWorldDiagnosticsHandoffSummary(candidates = []) {
+  const summary = {
+    totalReviewableCount: 0,
+    propCandidateCount: 0,
+    portableEquipmentCount: 0,
+    wornEquipmentCount: 0,
+    setStructureCount: 0,
+    animalCreatureCount: 0,
+  }
+  asArray(candidates).forEach((candidate) => {
+    const lane = getWorldDiagnosticsHandoffLane(candidate)
+    if (lane !== 'other') summary.totalReviewableCount += 1
+    if (lane === 'prop_candidate') summary.propCandidateCount += 1
+    if (lane === 'portable_equipment') summary.portableEquipmentCount += 1
+    if (lane === 'worn_equipment') summary.wornEquipmentCount += 1
+    if (lane === 'set_structure') summary.setStructureCount += 1
+    if (lane === 'animal_creature') summary.animalCreatureCount += 1
+  })
+  return summary
 }
 
 function WorldSourceTraceDetails({ item = {}, label = '근거 추적 세부 정보' }) {
@@ -4296,18 +4341,40 @@ function WorldGroupedSourceTraceDetails({ group = {}, label = '반복 근거 세
   )
 }
 
-function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandidates = [], characters = [] }) {
+function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandidates = [], characters = [], finalPropCount = 0 }) {
   const locationVisualDrafts = asArray(worldEvidenceInput.locationVisualDrafts).slice(0, 12)
   const worldReviewCandidates = asArray(worldEvidenceInput.worldReviewCandidates)
   const groupedWorldReviewCandidates = groupWorldReviewCandidatesForDisplay(worldReviewCandidates).slice(0, 12)
-  const worldEntityCandidates = asArray(worldEvidenceInput.worldEntityCandidates).slice(0, 12)
+  const worldEntityCandidates = asArray(worldEvidenceInput.worldEntityCandidates)
+  const groupedWorldEntityCandidates = groupWorldReviewCandidatesForDisplay(worldEntityCandidates).slice(0, 12)
   const equipmentReviewCandidates = asArray(characters)
     .flatMap((character) => asArray(character?.equipmentReviewCandidates).map((candidate) => ({
       ...candidate,
       ownerName: character?.name || '',
+      sourceLane: 'equipment_review',
     })))
-    .slice(0, 12)
+  const groupedEquipmentReviewCandidates = groupWorldReviewCandidatesForDisplay(equipmentReviewCandidates).slice(0, 12)
   const storyActors = asArray(storyActorReviewCandidates).slice(0, 12)
+  const handoffDisplayCandidates = [
+    ...groupedWorldReviewCandidates,
+    ...groupedWorldEntityCandidates,
+    ...groupedEquipmentReviewCandidates,
+  ]
+  const handoffSummary = buildWorldDiagnosticsHandoffSummary(handoffDisplayCandidates)
+  const propCandidateDiagnostics = handoffDisplayCandidates.filter((candidate) => getWorldDiagnosticsHandoffLane(candidate) === 'prop_candidate')
+  const portableEquipmentDiagnostics = handoffDisplayCandidates.filter((candidate) => getWorldDiagnosticsHandoffLane(candidate) === 'portable_equipment')
+  const wornEquipmentDiagnostics = handoffDisplayCandidates.filter((candidate) => getWorldDiagnosticsHandoffLane(candidate) === 'worn_equipment')
+  const setStructureDiagnostics = handoffDisplayCandidates.filter((candidate) => getWorldDiagnosticsHandoffLane(candidate) === 'set_structure')
+  const animalCreatureDiagnostics = handoffDisplayCandidates.filter((candidate) => getWorldDiagnosticsHandoffLane(candidate) === 'animal_creature')
+  const categorizedHandoffCandidates = new Set([
+    ...propCandidateDiagnostics,
+    ...portableEquipmentDiagnostics,
+    ...wornEquipmentDiagnostics,
+    ...setStructureDiagnostics,
+    ...animalCreatureDiagnostics,
+  ])
+  const uncategorizedWorldReviewCandidates = groupedWorldReviewCandidates.filter((candidate) => !categorizedHandoffCandidates.has(candidate))
+  const uncategorizedWorldEntityCandidates = groupedWorldEntityCandidates.filter((candidate) => !categorizedHandoffCandidates.has(candidate))
   const hasDiagnostics = locationVisualDrafts.length > 0
     || worldReviewCandidates.length > 0
     || worldEntityCandidates.length > 0
@@ -4362,6 +4429,19 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
     </div>
   )
 
+  const renderCandidateSection = (title, helperText, candidates, prefix) => {
+    if (candidates.length === 0) return null
+    return (
+      <div>
+        <div className="text-xs text-gray-400 mb-2">{title}</div>
+        {helperText && <div className="text-[11px] text-gray-600 mb-2">{helperText}</div>}
+        <div className="grid grid-cols-1 gap-2">
+          {candidates.map((candidate, index) => renderCandidate(candidate, index, prefix))}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <details className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/40 overflow-hidden">
       <summary className="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3">
@@ -4372,7 +4452,7 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           </div>
         </div>
         <span className="text-xs text-gray-500">
-          월드 후보 {groupedWorldReviewCandidates.length} · 반복 근거 {worldReviewCandidates.length} · 유형 진단 {worldEntityCandidates.length} · 장비 {equipmentReviewCandidates.length} · 스토리 액터 {storyActors.length}
+          최종 소품 {finalPropCount}개 · 검토 후보 {handoffSummary.totalReviewableCount}개 · 원문 근거 {worldReviewCandidates.length + worldEntityCandidates.length + equipmentReviewCandidates.length}개
         </span>
       </summary>
       <div className="px-4 pb-4 space-y-3">
@@ -4381,6 +4461,21 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
           <ReviewStatusBadge tone="diagnostic">진단/검토용</ReviewStatusBadge>
           <ReviewStatusBadge tone="draft">후속 검토용 시각 확장 경로</ReviewStatusBadge>
         </div>
+        {handoffSummary.totalReviewableCount > 0 && (
+          <div className="rounded-lg border border-gray-800 bg-black/20 p-3">
+            <div className="flex flex-wrap gap-2">
+              <ReviewStatusBadge tone="draft">검토용 후보 있음</ReviewStatusBadge>
+              {handoffSummary.propCandidateCount > 0 && <ReviewStatusBadge tone="neutral">소품 후보 {handoffSummary.propCandidateCount}개</ReviewStatusBadge>}
+              {handoffSummary.portableEquipmentCount > 0 && <ReviewStatusBadge tone="neutral">장비/무기 후보 {handoffSummary.portableEquipmentCount}개</ReviewStatusBadge>}
+              {handoffSummary.wornEquipmentCount > 0 && <ReviewStatusBadge tone="neutral">착용 장비 후보 {handoffSummary.wornEquipmentCount}개</ReviewStatusBadge>}
+              {handoffSummary.animalCreatureCount > 0 && <ReviewStatusBadge tone="neutral">동물/생물 후보 {handoffSummary.animalCreatureCount}개</ReviewStatusBadge>}
+              {handoffSummary.setStructureCount > 0 && <ReviewStatusBadge tone="neutral">세트/구조 후보 {handoffSummary.setStructureCount}개</ReviewStatusBadge>}
+            </div>
+            <div className="mt-2 text-[11px] text-gray-600">
+              이 후보들은 아직 최종 소품으로 승인되지 않았으며, Step5/render에 자동 사용되지 않습니다.
+            </div>
+          </div>
+        )}
         {locationVisualDrafts.length > 0 && (
           <div>
             <div className="text-xs text-gray-400 mb-2">검토용 장소 시각 초안</div>
@@ -4392,35 +4487,13 @@ function WorldDiagnosticsPanel({ worldEvidenceInput = {}, storyActorReviewCandid
             </div>
           </div>
         )}
-        {worldReviewCandidates.length > 0 && (
-          <div>
-            <div className="text-xs text-gray-400 mb-2">월드 검토 후보</div>
-            {groupedWorldReviewCandidates.some((candidate) => Number(candidate?.groupCount || 0) > 1) && (
-              <div className="text-[11px] text-gray-600 mb-2">
-                같은 후보가 여러 원문 근거에서 반복 감지되었습니다. 최종 소품/장소/인물로 자동 승격되지 않습니다.
-              </div>
-            )}
-            <div className="grid grid-cols-1 gap-2">
-              {groupedWorldReviewCandidates.map((candidate, index) => renderCandidate(candidate, index, 'world_review'))}
-            </div>
-          </div>
-        )}
-        {worldEntityCandidates.length > 0 && (
-          <div>
-            <div className="text-xs text-gray-400 mb-2">유형화된 월드 진단</div>
-            <div className="grid grid-cols-1 gap-2">
-              {worldEntityCandidates.map((candidate, index) => renderCandidate(candidate, index, 'world_entity'))}
-            </div>
-          </div>
-        )}
-        {equipmentReviewCandidates.length > 0 && (
-          <div>
-            <div className="text-xs text-gray-400 mb-2">장비 진단</div>
-            <div className="grid grid-cols-1 gap-2">
-              {equipmentReviewCandidates.map((candidate, index) => renderCandidate(candidate, index, 'equipment'))}
-            </div>
-          </div>
-        )}
+        {renderCandidateSection('검토용 소품/장비 후보', '상호작용 소품 후보는 아직 최종 props[]로 승인되지 않았습니다.', propCandidateDiagnostics, 'prop_handoff')}
+        {renderCandidateSection('휴대 장비/무기 진단', '캐릭터가 들거나 휴대한 장비 후보입니다. 장비/무기는 Step5/render에 자동 연결되지 않습니다.', portableEquipmentDiagnostics, 'portable_equipment')}
+        {renderCandidateSection('착용 장비 진단', '착용 장비는 캐릭터 외형/레이어 검토와 분리해서 표시합니다.', wornEquipmentDiagnostics, 'worn_equipment')}
+        {renderCandidateSection('세트드레싱/구조물 진단', '세트 구조와 배경 물체 후보는 별도 prop registry가 열리기 전까지 검토용으로만 유지합니다.', setStructureDiagnostics, 'set_structure')}
+        {renderCandidateSection('동물/생물 검토 후보', groupedWorldReviewCandidates.some((candidate) => Number(candidate?.groupCount || 0) > 1) ? '같은 후보가 여러 원문 근거에서 반복 감지되었습니다. 최종 소품/장소/인물로 자동 승격되지 않습니다.' : '동물/생물 후보는 현재 최종 props[]가 아니라 검토용 진단으로 표시합니다.', animalCreatureDiagnostics, 'animal_creature')}
+        {renderCandidateSection('기타 월드 검토 후보', '', uncategorizedWorldReviewCandidates, 'world_review')}
+        {renderCandidateSection('기타 유형화된 월드 진단', '', uncategorizedWorldEntityCandidates, 'world_entity')}
         {storyActors.length > 0 && (
           <div>
             <div className="text-xs text-gray-400 mb-2">스토리 액터 진단</div>
@@ -8479,6 +8552,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         worldEvidenceInput={worldEvidenceInput}
         storyActorReviewCandidates={storyActorReviewCandidates}
         characters={characters}
+        finalPropCount={props.length}
       />
 
       {props.length > 0 && (
@@ -8513,7 +8587,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       )}
 
       {props.length === 0 && (
-        <div className="mb-10">
+        <div className="mb-10 space-y-2">
+          <div className="rounded-xl border border-gray-800 bg-gray-900/40 p-3">
+            <div className="flex flex-wrap gap-2">
+              <ReviewStatusBadge tone="source">최종 소품 0개</ReviewStatusBadge>
+              <ReviewStatusBadge tone="diagnostic">검토용 후보는 위 진단 패널</ReviewStatusBadge>
+            </div>
+            <p className="mt-2 text-xs text-gray-600">
+              검토용 소품/장비/동물/세트 후보가 있으면 위 월드 진단 패널에 별도로 표시됩니다. 이 후보들은 아직 최종 소품으로 승인되지 않았으며, Step5/render에 자동 사용되지 않습니다.
+            </p>
+          </div>
           <button onClick={addProp}
             className="w-full flex items-center justify-center gap-2 py-3 rounded-xl border border-dashed border-gray-800 text-xs text-gray-700 hover:text-gray-500 hover:border-gray-700 transition-colors">
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4"/></svg>

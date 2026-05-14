@@ -10055,10 +10055,14 @@ test('world diagnostics display helper groups duplicate review candidates withou
     return [value]
   }
   const compactDisplayTextForTest = (value = '') => String(value || '').replace(/\s+/g, ' ').trim()
-  const { groupWorldReviewCandidatesForDisplay } = new Function(
+  const {
+    groupWorldReviewCandidatesForDisplay,
+    buildWorldDiagnosticsHandoffSummary,
+    getWorldDiagnosticsHandoffLane,
+  } = new Function(
     'asArray',
     'compactDisplayText',
-    `${helperSource}; return { groupWorldReviewCandidatesForDisplay };`
+    `${helperSource}; return { groupWorldReviewCandidatesForDisplay, buildWorldDiagnosticsHandoffSummary, getWorldDiagnosticsHandoffLane };`
   )(asArrayForTest, compactDisplayTextForTest)
   const rawWorldReviewCandidates = [{
     label: '\uC591',
@@ -10085,8 +10089,30 @@ test('world diagnostics display helper groups duplicate review candidates withou
     reason: 'different role should remain separate',
     route: 'source_evidence',
   }]
+  const rawEquipmentCandidates = [{
+    label: 'portable review equipment',
+    category: 'equipment_weapon_review',
+    reviewStatus: 'diagnostic_only',
+    ownerName: 'Owner One',
+    sourceLane: 'equipment_review',
+    sourceBlockIds: [20],
+  }]
+  const rawWorldEntityCandidates = [{
+    label: 'set structure candidate',
+    candidateRole: 'set_piece_or_structure',
+    reviewStatus: 'diagnostic_only',
+    sourceBlockIds: [30],
+  }, {
+    label: 'handled object candidate',
+    candidateRole: 'prop_hand_prop',
+    reviewStatus: 'diagnostic_only',
+    sourceBlockIds: [31],
+  }]
 
   const grouped = groupWorldReviewCandidatesForDisplay(rawWorldReviewCandidates)
+  const equipmentGrouped = groupWorldReviewCandidatesForDisplay(rawEquipmentCandidates)
+  const entityGrouped = groupWorldReviewCandidatesForDisplay(rawWorldEntityCandidates)
+  const handoffSummary = buildWorldDiagnosticsHandoffSummary([...grouped, ...equipmentGrouped, ...entityGrouped])
   const animalGroup = grouped.find((candidate) => candidate.category === 'animal_creature_review')
   const propRoleGroup = grouped.find((candidate) => candidate.category === 'prop_hand_prop')
 
@@ -10102,6 +10128,13 @@ test('world diagnostics display helper groups duplicate review candidates withou
   assert.deepEqual(animalGroup.sourceCandidates.map((candidate) => candidate.sourceBlockIds), [[10], [11, 12]])
   assert.equal(propRoleGroup.groupCount, 1)
   assert.deepEqual(propRoleGroup.sourceBlockIds, [13])
+  assert.equal(handoffSummary.totalReviewableCount, 5)
+  assert.equal(handoffSummary.animalCreatureCount, 1)
+  assert.equal(handoffSummary.portableEquipmentCount, 1)
+  assert.equal(handoffSummary.setStructureCount, 1)
+  assert.equal(handoffSummary.propCandidateCount, 2)
+  assert.equal(getWorldDiagnosticsHandoffLane(rawWorldReviewCandidates[0]), 'animal_creature')
+  assert.equal(getWorldDiagnosticsHandoffLane(rawEquipmentCandidates[0]), 'portable_equipment')
 })
 
 test('approved prompt path stays strict while edit/review path can use diagnostics display candidates', () => {
@@ -13829,9 +13862,23 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   assert.doesNotMatch(source, /<ReviewStatusBadge tone="draft">\{candidate\.candidateStatus\}<\/ReviewStatusBadge>/)
   assert.match(source, /function groupWorldReviewCandidatesForDisplay/)
   assert.match(source, /const groupedWorldReviewCandidates = groupWorldReviewCandidatesForDisplay\(worldReviewCandidates\)\.slice\(0, 12\)/)
+  assert.match(source, /const groupedWorldEntityCandidates = groupWorldReviewCandidatesForDisplay\(worldEntityCandidates\)\.slice\(0, 12\)/)
+  assert.match(source, /const groupedEquipmentReviewCandidates = groupWorldReviewCandidatesForDisplay\(equipmentReviewCandidates\)\.slice\(0, 12\)/)
+  assert.match(source, /function buildWorldDiagnosticsHandoffSummary/)
+  assert.match(source, /function getWorldDiagnosticsHandoffLane/)
   assert.match(source, /\uBC18\uBCF5 \uADFC\uAC70 \{candidate\.groupCount\}\uAC1C/)
-  assert.match(source, /\uC6D4\uB4DC \uD6C4\uBCF4 \{groupedWorldReviewCandidates\.length\} · \uBC18\uBCF5 \uADFC\uAC70 \{worldReviewCandidates\.length\}/)
-  assert.match(source, /\uC720\uD615 \uC9C4\uB2E8 \{worldEntityCandidates\.length\}/)
+  assert.match(source, /finalPropCount=\{props\.length\}/)
+  assert.match(source, /\uCD5C\uC885 \uC18C\uD488 \{finalPropCount\}\uAC1C/)
+  assert.match(source, /\uAC80\uD1A0 \uD6C4\uBCF4 \{handoffSummary\.totalReviewableCount\}\uAC1C/)
+  assert.match(source, /\uC6D0\uBB38 \uADFC\uAC70 \{worldReviewCandidates\.length \+ worldEntityCandidates\.length \+ equipmentReviewCandidates\.length\}\uAC1C/)
+  assert.match(source, /\uAC80\uD1A0\uC6A9 \uC18C\uD488\/\uC7A5\uBE44 \uD6C4\uBCF4/)
+  assert.match(source, /\uD734\uB300 \uC7A5\uBE44\/\uBB34\uAE30 \uC9C4\uB2E8/)
+  assert.match(source, /\uCC29\uC6A9 \uC7A5\uBE44 \uC9C4\uB2E8/)
+  assert.match(source, /\uC138\uD2B8\uB4DC\uB808\uC2F1\/\uAD6C\uC870\uBB3C \uC9C4\uB2E8/)
+  assert.match(source, /\uB3D9\uBB3C\/\uC0DD\uBB3C \uAC80\uD1A0 \uD6C4\uBCF4/)
+  assert.match(source, /\uC774 \uD6C4\uBCF4\uB4E4\uC740 \uC544\uC9C1 \uCD5C\uC885 \uC18C\uD488\uC73C\uB85C \uC2B9\uC778\uB418\uC9C0 \uC54A\uC558\uC73C\uBA70, Step5\/render\uC5D0 \uC790\uB3D9 \uC0AC\uC6A9\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4/)
+  assert.match(source, /\uCD5C\uC885 \uC18C\uD488 0\uAC1C/)
+  assert.match(source, /\uAC80\uD1A0\uC6A9 \uD6C4\uBCF4\uB294 \uC704 \uC9C4\uB2E8 \uD328\uB110/)
   assert.doesNotMatch(source, /\uC6D4\uB4DC \{worldReviewCandidates\.length \+ worldEntityCandidates\.length\}/)
   assert.match(source, /\uAC19\uC740 \uD6C4\uBCF4\uAC00 \uC5EC\uB7EC \uC6D0\uBB38 \uADFC\uAC70\uC5D0\uC11C \uBC18\uBCF5 \uAC10\uC9C0\uB418\uC5C8\uC2B5\uB2C8\uB2E4/)
   assert.match(source, /WorldGroupedSourceTraceDetails/)
