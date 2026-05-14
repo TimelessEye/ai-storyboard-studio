@@ -5867,6 +5867,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   const verificationPendingQueueRef = useRef([])
   const runAnalysisInFlightRef = useRef(null)
   const analysisProgressRef = useRef(null)
+  const statusRef = useRef(status)
+
+  useEffect(() => {
+    statusRef.current = status
+  }, [status])
 
   const characters = data.characters || []
   const locations  = data.locations  || []
@@ -5895,7 +5900,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   // 1차 분석 — AI로 인물·장소 추출
   const runAnalysis = useCallback(async (options = {}) => {
     if (runAnalysisInFlightRef.current) {
-      return runAnalysisInFlightRef.current
+      if (statusRef.current === 'analyzing') {
+        return runAnalysisInFlightRef.current
+      }
+      runAnalysisInFlightRef.current = null
     }
     const forceRefresh = options && typeof options === 'object' && options.forceRefresh === true
     const forceOptionalRefresh = options && typeof options === 'object' && options.forceOptionalRefresh === true
@@ -5907,13 +5915,30 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         setStatus('error')
         return
       }
+      const runStartedAt = new Date().toISOString()
+      const runId = `step3_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      const initialProgress = {
+        runId,
+        startedAt: runStartedAt,
+        currentPassLabel: '분석 중: 준비',
+        currentPassId: '',
+        currentCharacterName: '',
+        currentPassStartedAt: runStartedAt,
+        completedPassCount: 0,
+        lastCompletedPass: '',
+        apiCallCount: 0,
+        cacheHitCount: 0,
+        forceRefresh,
+        currentRoute: '',
+      }
+      analysisProgressRef.current = initialProgress
+      setAnalysisProgress(initialProgress)
+      setAnalysisClockNow(Date.now())
       setStatus('analyzing')
       setAnalysisError(null)
       setAnalysisWarning(null)
       const pipelineState = cloneStep3AnalysisState(data.step3AnalysisState)
       pipelineState.passDiagnostics = {}
-      const runStartedAt = new Date().toISOString()
-      const runId = `step3_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const updateStep3Progress = (entry = {}) => {
         const previous = analysisProgressRef.current || {
           runId,
@@ -7931,6 +7956,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
 
   useEffect(() => { if (status === 'idle') runAnalysis() }, []) // eslint-disable-line
 
+  const handleManualReanalysis = useCallback((event) => {
+    event?.preventDefault?.()
+    event?.stopPropagation?.()
+    runAnalysis({ trigger: 'manual_reanalysis', forceRefresh: true })
+  }, [runAnalysis])
+
   const runVerificationHarness = useCallback(async () => {
     if (verificationInFlightRef.current) return
     const sessionId = `verification_session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -8355,8 +8386,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           </div>
         </div>
         <button
-          onClick={() => runAnalysis({ trigger: 'manual_reanalysis', forceRefresh: true })}
-          className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 hover:border-gray-600 transition-colors"
+          type="button"
+          onClick={handleManualReanalysis}
+          className="text-xs min-w-[76px] px-4 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 hover:bg-gray-700 cursor-pointer transition-colors"
         >재분석</button>
       </div>
       {humanDiagnosticsGroups.hasGroups && (

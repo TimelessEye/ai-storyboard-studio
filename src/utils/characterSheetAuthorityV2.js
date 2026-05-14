@@ -2,6 +2,7 @@ import {
   analyzeAppearanceBoundaryText,
   sanitizeAuthorityStylingText,
 } from './appearanceBoundaryPolicy.js'
+import { normalizeStep3GeneratedProse } from './step3ProseCleanup.js'
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
@@ -201,7 +202,7 @@ function cleanBiometricSeamArtifacts(value = '') {
     .replace(/\b(?:a|an|the|and|or|with)\b/gi, '')
     .replace(/[^a-z0-9]+/gi, '')
     .trim()
-  return lexicalCore ? cleaned : ''
+  return lexicalCore ? normalizeStep3GeneratedProse(cleaned) : ''
 }
 
 function sanitizeBiometricCandidate(value = '') {
@@ -240,7 +241,7 @@ function sanitizeBiometricCandidate(value = '') {
     if (AGE_TOKEN_RE.test(entry)) return true
     return false
   })
-  return cleanBiometricSeamArtifacts(joinClauses(cleaned))
+  return normalizeStep3GeneratedProse(cleanBiometricSeamArtifacts(joinClauses(cleaned)))
 }
 
 function sanitizeStylingCandidate(value = '', context = {}) {
@@ -261,7 +262,7 @@ function sanitizeStylingCandidate(value = '', context = {}) {
     })
     return normalizeText(kept.join(', '))
   }).filter(Boolean)
-  return joinClauses(cleaned)
+  return normalizeStep3GeneratedProse(joinClauses(cleaned))
 }
 
 function extractBiometricAxisState(value = '') {
@@ -1104,7 +1105,7 @@ function decideAxisAuthority({
     ),
     conflictWithoutManualOverride ? 'author_intent_detected_state_conflict' : '',
   ].filter(Boolean)))
-  const reviewDisplay = normalizeText(fallbackCandidate.selectedValue)
+  const reviewDisplay = normalizeStep3GeneratedProse(fallbackCandidate.selectedValue)
   return {
     lifecycle,
     selectedSource: fallbackSource,
@@ -1220,12 +1221,12 @@ export function materializeCharacterSheetAuthority(character = {}, context = {})
       aggregate: lifecycleToLegacyDisposition(aggregateLifecycle),
     },
     reviewDisplay: {
-      biometric: biometricDecision.lifecycle === 'approved' ? '' : normalizeText(biometricDecision.reviewDisplay || biometricDecision.canonicalInternalView || ''),
-      styling: stylingDecision.lifecycle === 'approved' ? '' : normalizeText(stylingDecision.reviewDisplay || stylingDecision.canonicalInternalView || ''),
+      biometric: biometricDecision.lifecycle === 'approved' ? '' : normalizeStep3GeneratedProse(biometricDecision.reviewDisplay || biometricDecision.canonicalInternalView || ''),
+      styling: stylingDecision.lifecycle === 'approved' ? '' : normalizeStep3GeneratedProse(stylingDecision.reviewDisplay || stylingDecision.canonicalInternalView || ''),
     },
     candidateDisplay: {
-      biometric: normalizeText(biometricDecision.reviewDisplay || biometricDecision.canonicalInternalView || ''),
-      styling: normalizeText(stylingDecision.reviewDisplay || stylingDecision.canonicalInternalView || ''),
+      biometric: normalizeStep3GeneratedProse(biometricDecision.reviewDisplay || biometricDecision.canonicalInternalView || ''),
+      styling: normalizeStep3GeneratedProse(stylingDecision.reviewDisplay || stylingDecision.canonicalInternalView || ''),
     },
     valueState: {
       biometric: classifyValueState(biometricDecision),

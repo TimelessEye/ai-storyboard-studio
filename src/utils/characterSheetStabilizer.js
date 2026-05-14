@@ -616,7 +616,24 @@ function lifecycleToLegacyDisposition(value = '') {
 }
 
 export function getCharacterSheetDisplayBiometric(character = {}) {
+  const manual = getApprovedManualAuthorityValue(character, 'biometric')
+  if (manual) return manual
   return sanitizeApprovedSheetText(materializeAuthority(character).display?.biometric || '')
+}
+
+function getApprovedManualAuthorityValue(character = {}, axis = 'biometric') {
+  const materialized = materializeAuthority(character)
+  const decision = axis === 'styling'
+    ? materialized?.stylingDecision
+    : materialized?.biometricDecision
+  if (
+    decision?.lifecycle === 'approved'
+    && normalizeAuthoritySourceV2(decision?.selectedSource || '') === 'manual_override'
+    && typeof decision?.selectedValue === 'string'
+  ) {
+    return decision.selectedValue
+  }
+  return ''
 }
 
 function pickReviewOrCandidateDisplay(materialized = {}, axis = 'biometric') {
@@ -749,6 +766,8 @@ function getReviewIdentityContextDisplay(character = {}) {
 
 export function getCharacterSheetReviewBiometricDisplay(character = {}) {
   const materialized = materializeAuthority(character)
+  const approvedManual = getApprovedManualAuthorityValue(character, 'biometric')
+  if (approvedManual) return approvedManual
   const approved = sanitizeApprovedSheetText(materialized?.display?.biometric || '')
   if (approved) return approved
   const materializedDisplay = pickReviewOrCandidateDisplay(materialized, 'biometric')
@@ -1088,15 +1107,21 @@ export function buildCharacterBiometricProjectionState(character = {}) {
 }
 
 export function getCharacterSheetApprovedBiometricProse(character = {}) {
+  const manual = getApprovedManualAuthorityValue(character, 'biometric')
+  if (manual) return manual
   return sanitizeApprovedSheetText(materializeAuthority(character).approvedPrompt?.biometric || '')
 }
 
 export function getCharacterSheetDisplayStyling(character = {}) {
+  const manual = getApprovedManualAuthorityValue(character, 'styling')
+  if (manual) return manual
   return sanitizeApprovedSheetText(materializeAuthority(character).display?.styling || '')
 }
 
 export function getCharacterSheetReviewStylingDisplay(character = {}) {
   const materialized = materializeAuthority(character)
+  const approvedManual = getApprovedManualAuthorityValue(character, 'styling')
+  if (approvedManual) return approvedManual
   const approved = sanitizeApprovedSheetText(materialized?.display?.styling || '')
   if (approved) return approved
   return composeReviewStylingFallbackDisplay(character, materialized)
@@ -1143,6 +1168,8 @@ function chooseAuthoritativeBaseProjection(explicitProjection = {}, principlePro
 }
 
 export function getCharacterSheetApprovedStylingProse(character = {}) {
+  const manual = getApprovedManualAuthorityValue(character, 'styling')
+  if (manual) return manual
   return sanitizeApprovedSheetText(materializeAuthority(character).approvedPrompt?.styling || '')
 }
 

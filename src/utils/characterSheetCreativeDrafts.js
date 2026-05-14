@@ -1,4 +1,5 @@
 import { buildCreativeBoundaryDiagnostics } from './appearanceBoundaryPolicy.js'
+import { normalizeStep3ReviewDisplayProse } from './step3ProseCleanup.js'
 
 const CREATIVE_DRAFTS_SCHEMA_VERSION = 'creative_drafts_v1'
 const CREATIVE_DRAFT_SLOTS = ['biometric', 'styling', 'fullCharacter']
@@ -904,10 +905,10 @@ function resolvePrimaryCandidateReviewSummary(candidate = {}) {
   const detailText = normalizeText(candidate?.value?.detailText || '')
   const structuredSummary = composeStructuredSlotReviewSummary(candidate, candidate?.slot)
   if (shouldPreferStructuredSlotsForDisplay(candidate, candidate?.slot)) {
-    return structuredSummary
+    return normalizeStep3ReviewDisplayProse(structuredSummary)
   }
-  if (shouldPreferDetailTextForDisplay(summary, detailText)) return detailText
-  return summary || detailText
+  if (shouldPreferDetailTextForDisplay(summary, detailText)) return normalizeStep3ReviewDisplayProse(detailText)
+  return normalizeStep3ReviewDisplayProse(summary || detailText)
 }
 
 function addNonFactualLabels(candidate = {}) {

@@ -5353,6 +5353,109 @@ test('styling projection display dedupes repeated color tokens across merged axe
   assert.match(displayText, /black dress/i)
 })
 
+test('v2 generated authority prose cleanup dedupes seams without changing approval source', () => {
+  const character = {
+    id: 'char_prose_cleanup',
+    name: 'Mina',
+    characterSheetPrincipleState: { detailTier: 'A' },
+    base_styling_core_en: [
+      'Long long black hair.',
+      'Long black hair.',
+      'Black black dress with a soft A-line silhouette, black dress with a soft A-line silhouette.',
+      'navy palette and and',
+    ].join(' '),
+    stylingAuthorityCandidateMeta: {
+      sourceBacked: true,
+      fallbackKind: 'none',
+      sourcePass: 'pass_2_character_synthesis',
+      sourceKind: 'grounded_synthesis',
+      acceptedSlotDerived: true,
+      projectionDerived: false,
+      creativeDerived: false,
+      sourceBackedAxes: {
+        hairAxis: true,
+        garmentOrSilhouetteAxis: true,
+        paletteOrInvariantAxis: true,
+      },
+    },
+  }
+
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+  assert.equal(materialized.stylingDecision.selectedSource, 'detected_state')
+  assert.equal(materialized.stylingDecision.lifecycle, 'approved')
+  assert.doesNotMatch(materialized.approvedPrompt.styling, /\b(long|black|and)\s+\1\b/i)
+  assert.doesNotMatch(materialized.approvedPrompt.styling, /black dress[^.]*black dress/i)
+  assert.match(materialized.approvedPrompt.styling, /black hair/i)
+  assert.match(materialized.approvedPrompt.styling, /A-line silhouette/i)
+  assert.match(materialized.approvedPrompt.styling, /navy palette/i)
+})
+
+test('manual authority prose is preserved when displayed or reopened for editing', () => {
+  const manualStyling = 'Black black armor with with bronze trim.'
+  const character = {
+    id: 'char_manual_prose',
+    name: 'Goliath',
+    manualOverrides: { styling: manualStyling },
+    manualOverridesMeta: { styling: { source: 'user_edit' } },
+    characterSheetVariantProjection: {
+      selectedSource: 'manual_override',
+      selectedValue: manualStyling,
+      userFacingDetailView: manualStyling,
+    },
+  }
+
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+  assert.equal(materialized.stylingDecision.selectedSource, 'manual_override')
+  assert.equal(materialized.approvedPrompt.styling, manualStyling)
+  assert.equal(getCharacterSheetDisplayStyling(character), manualStyling)
+  assert.equal(getCharacterSheetReviewStylingDisplay(character), manualStyling)
+  assert.equal(getCharacterSheetEditStylingInitialValue(character), manualStyling)
+  assert.equal(getCharacterSheetApprovedStylingProse(character), manualStyling)
+})
+
+test('creative draft read helper cleans review-only prose without promoting it', () => {
+  const character = {
+    id: 'char_creative_prose',
+    name: 'Mina',
+    characterSheetCreativeDrafts: {
+      schemaVersion: 'creative_drafts_v1',
+      characterId: 'char_creative_prose',
+      characterName: 'Mina',
+      styling: {
+        primaryReviewCandidateId: 'styling_repeat',
+        candidates: [{
+          candidateId: 'styling_repeat',
+          slot: 'styling',
+          candidateStatus: 'review_only',
+          authorityLevel: 'non_canonical',
+          sourceKind: 'creative_generation',
+          sourcePass: CREATIVE_STYLING_LANE_PASS_ID,
+          approvalBlockers: ['review_required'],
+          value: {
+            detailText: 'Soft soft hair, fitted dress silhouette, navy palette.',
+            stylingSlots: {},
+          },
+          views: {
+            reviewSummary: 'Soft soft hair. Soft hair. fitted fitted dress silhouette and and navy palette.',
+          },
+        }],
+      },
+      biometric: { candidates: [], primaryReviewCandidateId: '' },
+      fullCharacter: { candidates: [], primaryReviewCandidateId: '' },
+      diagnostics: { blockedFromAuthority: true },
+    },
+  }
+
+  const draft = getCreativeDraftPrimaryReviewCandidate(character, 'styling', { detailTier: 'A' })
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+  assert.equal(draft.hasUsefulPrimaryCandidate, true)
+  assert.doesNotMatch(draft.reviewSummary, /\b(soft|fitted|and)\s+\1\b/i)
+  assert.doesNotMatch(draft.reviewSummary, /Soft hair[^.]*Soft hair/i)
+  assert.match(draft.reviewSummary, /dress silhouette/i)
+  assert.equal(materialized.approvedPrompt.styling, '')
+  assert.equal(materialized.legacyFields.base_styling_core_en, '')
+})
+
 test('stabilizer replaces directorial base phrasing with stable hair and silhouette anchors', () => {
   const result = stabilizeStep3Analysis({
     evidenceAnalysis: {
@@ -8771,6 +8874,23 @@ test('step3 analysis source records structured actual app-path run diagnostics',
   assert.match(source, /precisionSanityGate:/)
 })
 
+test('step3 manual reanalysis clears stale in-flight refs outside analyzing state', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  assert.match(source, /const statusRef = useRef\(status\)/)
+  assert.match(source, /statusRef\.current = status/)
+  assert.match(source, /if \(runAnalysisInFlightRef\.current\) \{\s*if \(statusRef\.current === 'analyzing'\) \{\s*return runAnalysisInFlightRef\.current\s*\}\s*runAnalysisInFlightRef\.current = null/s)
+  assert.match(source, /const handleManualReanalysis = useCallback/)
+  assert.match(source, /event\?\.preventDefault\?\.\(\)/)
+  assert.match(source, /event\?\.stopPropagation\?\.\(\)/)
+  assert.match(source, /onClick=\{handleManualReanalysis\}/)
+  assert.match(source, /type="button"[\s\S]*?onClick=\{handleManualReanalysis\}/)
+  assert.match(source, /const initialProgress = \{/)
+  assert.match(source, /startedAt: runStartedAt/)
+  assert.match(source, /completedPassCount: 0/)
+  assert.match(source, /analysisProgressRef\.current = initialProgress/)
+  assert.match(source, /setAnalysisProgress\(initialProgress\)/)
+})
+
 test('step3 analysis source excludes proposal-only max tokens from the close gate record', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /const blockingDiagnostics = diagnostics\.filter\(\(entry\) => entry\.passId !== 'pass_3_recurring_main_proposal'\)/)
@@ -10002,9 +10122,13 @@ test('sermon saved character review displays recover useful candidates without a
   assert.equal(davidDisplay.stylingDraft.displayProvenance, 'derived_from_structured_draft_slots')
   assert.equal(goliathDisplay.stylingDraft.displayProvenance, 'derived_from_structured_draft_slots')
   assert.equal(saulDisplay.stylingDraft.displayProvenance, 'derived_from_structured_draft_slots')
-  assert.match(davidDisplay.styling, /Hair:|Garment silhouette:|Palette:/i)
-  assert.match(goliathDisplay.styling, /Hair:|Garment silhouette:|Palette:/i)
-  assert.match(saulDisplay.styling, /Hair:|Garment silhouette:|Palette:/i)
+  for (const entry of [davidDisplay, goliathDisplay, saulDisplay]) {
+    if (hasUserProvenancedManualOverride(entry.character, 'styling')) {
+      assert.equal(entry.styling, getCharacterSheetApprovedStylingProse(entry.character))
+    } else {
+      assert.match(entry.styling, /Hair:|Garment silhouette:|Palette:/i)
+    }
+  }
   assert.doesNotMatch(davidDisplay.styling, /^Humble shepherd attire, practical and earthy\.?$/i)
   assert.doesNotMatch(goliathDisplay.styling, /^Rugged warrior, practical gear, tribal elements\.?$/i)
   assert.doesNotMatch(saulDisplay.styling, /^Austere, practical, grounded royalty\.?$/i)
