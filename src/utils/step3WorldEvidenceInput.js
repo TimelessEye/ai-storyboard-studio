@@ -714,6 +714,75 @@ function splitWorldCandidatePhrases(value = '', knownCharacterNames = []) {
   return compactArray(parts.map((part) => cleanWorldCandidatePhrase(part, knownCharacterNames)).filter(Boolean), 4)
 }
 
+const WORLD_SCENE_LOCATION_PATTERNS = [
+  /\b(?:meets?|waits?|stands?|walks?|arrives?|enters?|gathers?|sits?)\s+(?:at|in|inside|on)\s+(?:a|an|the)?\s*([^.;,]+?)(?=\s+(?:before|after|while|as|with|and|then|where|when)\b|[.;,]|$)/giu,
+  /^(?:later\s+)?(?:at|in|inside|on)\s+(?:a|an|the)?\s*([^.;,]+?)(?=\s*,|[.;]|$)/giu,
+  /\b(?:later|meanwhile|then)\s+(?:at|in|inside|on)\s+(?:a|an|the)?\s*([^.;,]+?)(?=\s*,|[.;]|$)/giu,
+]
+
+const WORLD_SCENE_LOCATION_REJECT_RE = /\b(?:both|hands?|his|her|their|its|before sunrise|under|over|to|from)\b$/i
+const WORLD_SCENE_LOCATION_VERB_RE = /\b(?:wears?|wearing|carries?|opens?|studies?|keeps?|clips?|wrapped|takes?|puts?|hangs?|leaves?|stays?)\b/i
+
+function cleanSceneLocationAnchorPhrase(value = '', knownCharacterNames = []) {
+  let phrase = compactText(value)
+    .replace(/[()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  phrase = phrase.replace(WORLD_CANDIDATE_LEADING_DETERMINER_RE, '').trim()
+  phrase = phrase
+    .replace(/\b(?:before|after|while|as|with|and|then|where|when)\b.*$/i, '')
+    .replace(/[.:;,\s]+$/g, '')
+    .trim()
+  ;(Array.isArray(knownCharacterNames) ? knownCharacterNames : []).forEach((name) => {
+    const normalizedName = compactText(name)
+    if (!normalizedName) return
+    const possessive = new RegExp(`^${normalizedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['’]s\\s+`, 'i')
+    phrase = phrase.replace(possessive, '').trim()
+  })
+  if (!phrase || (phrase.length < 3 && !/[\uAC00-\uD7A3]/u.test(phrase))) return ''
+  const knownCharacters = new Set((Array.isArray(knownCharacterNames) ? knownCharacterNames : []).map(normalizeToken).filter(Boolean))
+  if (knownCharacters.has(normalizeToken(phrase))) return ''
+  if (WORLD_SCENE_LOCATION_REJECT_RE.test(phrase)) return ''
+  if (WORLD_SCENE_LOCATION_VERB_RE.test(phrase)) return ''
+  const words = phrase.split(/\s+/).filter(Boolean)
+  if (words.length === 0 || words.length > 5) return ''
+  if (/^[\d\s]+$/.test(phrase)) return ''
+  return phrase
+}
+
+export function buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvidencePackets = [], {
+  limit = 8,
+} = {}) {
+  const byKey = new Map()
+  ;(Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : []).forEach((packet) => {
+    const sceneIds = compactSceneIds(packet?.sceneId ? [packet.sceneId] : [], 6)
+    const knownCharacterNames = compactArray(packet?.knownCharacterNames || [], 8)
+    getPacketTextEntries(packet).forEach((entry) => {
+      const text = entry.text || ''
+      if (!text || !Number.isInteger(entry.blockId)) return
+      WORLD_SCENE_LOCATION_PATTERNS.forEach((pattern) => {
+        pattern.lastIndex = 0
+        for (const match of text.matchAll(pattern)) {
+          const name = cleanSceneLocationAnchorPhrase(match?.[1] || '', knownCharacterNames)
+          const key = normalizeToken(name)
+          if (!name || !key || byKey.has(key)) continue
+          byKey.set(key, {
+            name,
+            description_en: 'source-backed location anchor',
+            sceneIds,
+            sourceBlockIds: [entry.blockId],
+            sourcePass: 'deterministic_scene_packet_world_locations',
+            route: 'world_locations_source_packet_floor',
+            candidateRole: 'location_anchor',
+            evidenceSummary: capText(text, 180),
+          })
+        }
+      })
+    })
+  })
+  return Array.from(byKey.values()).slice(0, Math.max(1, Math.min(Number(limit) || 8, 12)))
+}
+
 function addWorldSourceCandidate(byKey, candidate = {}) {
   const label = compactText(candidate?.label || '')
   const candidateRole = compactWorldRole(candidate?.candidateRole || candidate?.category || '')

@@ -24,6 +24,7 @@ import {
   compactWorldEvidenceMinimalRetryPayload,
   buildWorldReviewCandidatesFromPackets,
   buildWorldReviewCandidatesFromSourceEvidence,
+  buildSourceBackedLocationCandidatesFromPackets,
   materializeFinalLocationRecords,
   repairWorldEvidenceSourceTraceFromPackets,
   summarizeWorldEvidencePromptInput,
@@ -279,6 +280,7 @@ function buildStep3LocalFloorHarness() {
     `const STEP3_MAX_CHARACTER_ANALYSIS_TARGETS = 6`,
     `const STEP3_GLOBAL_PASS_ITEM = '__global__'`,
     `const STEP3_STRUCTURED_PASS_TIMEOUT_MS = 90000`,
+    `function buildSourceBackedLocationCandidatesFromPackets() { return [] }`,
     `function normalizeNameToken(value = '') { return typeof value === 'string' ? value.trim().toLowerCase() : '' }`,
     `function compactBlockIds(values = [], limit = 8) {
       return [...new Set((Array.isArray(values) ? values : [])
@@ -7552,8 +7554,8 @@ test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full w
   assert.match(prompt, /minimal retry JSON schema/i)
   assert.match(prompt, /places-only salvage/i)
   assert.match(prompt, /at most 6 places/i)
-  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_locations, 'v3')
-  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v11')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_locations, 'v4')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v12')
   assert.match(prompt, /sourceBlockIds/i)
   assert.doesNotMatch(prompt, /"props"/i)
   assert.doesNotMatch(prompt, /propRole/i)
@@ -13916,6 +13918,36 @@ test('step3 analysis source passes the in-scope script into world review diagnos
   assert.match(source, /buildWorldReviewCandidatesFromSourceEvidence\(\{\s*script,\s*blocks,\s*scenes:\s*analysisScenes,\s*sceneBoundedEvidencePackets,/)
 })
 
+test('source-backed location packet floor extracts scene anchors without final prop expansion', () => {
+  const packets = [{
+    sceneId: 'scene_greenhouse_roof',
+    blockIds: [0, 1, 2],
+    text: '[0] Aria and Bo meet at a rooftop greenhouse before sunrise. [1] Aria carries a cracked object. [2] Bo keeps a folded note clipped to his belt.',
+    knownCharacterNames: ['Aria', 'Bo'],
+  }, {
+    sceneId: 'scene_aisle',
+    blockIds: [3, 4],
+    text: '[3] Inside the greenhouse aisle, Aria hangs a jacket on a metal chair. [4] Bo opens the note on a small potting table.',
+    knownCharacterNames: ['Aria', 'Bo'],
+  }, {
+    sceneId: 'scene_landing',
+    blockIds: [5, 6],
+    text: '[5] Later on the stairwell landing, Aria waits. [6] Bo puts on a gray work coat.',
+    knownCharacterNames: ['Aria', 'Bo'],
+  }]
+
+  const locations = buildSourceBackedLocationCandidatesFromPackets(packets)
+
+  assert.deepEqual(locations.map((location) => location.name), [
+    'rooftop greenhouse',
+    'greenhouse aisle',
+    'stairwell landing',
+  ])
+  assert.deepEqual(locations.map((location) => location.sourceBlockIds[0]), [0, 3, 5])
+  assert.ok(locations.every((location) => location.route === 'world_locations_source_packet_floor'))
+  assert.ok(!locations.some((location) => /belt|chair|table|coat|object|note/i.test(location.name)))
+})
+
 test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /isMaxTokensFailure\s*=\s*\(error\)\s*=>\s*\/MAX_TOKENS\/i\.test/)
@@ -13970,6 +14002,22 @@ test('step3 cached pass diagnostics record timeout, timing, cache hits, and API 
   assert.match(source, /apiSkipped/)
 })
 
+test('step3 fallback-safe core passes use fast timeout ceilings instead of chained 90s waits', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const timeoutBody = source.slice(
+    source.indexOf('function getStep3PassTimeoutMs'),
+    source.indexOf('function writeLocalCompletedStructuredPass')
+  )
+
+  assert.match(source, /const STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS\s*=\s*15\s*\*\s*1000/)
+  assert.match(source, /const STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS\s*=\s*10\s*\*\s*1000/)
+  assert.match(timeoutBody, /passId === 'pass_1b_world_locations'/)
+  assert.match(timeoutBody, /passId === 'pass_1b_world_evidence'/)
+  assert.match(timeoutBody, /return STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS/)
+  assert.match(timeoutBody, /passId === 'pass_2_character_synthesis'/)
+  assert.match(timeoutBody, /return STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS/)
+})
+
 test('step3 core pass latency uses local character and location floors before API', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
 
@@ -13982,6 +14030,8 @@ test('step3 core pass latency uses local character and location floors before AP
   assert.match(source, /hasSufficientSourceBackedLocationFloor/)
   assert.match(source, /source_backed_local_floor_sufficient/)
   assert.match(source, /route:\s*'world_locations_local_floor'/)
+  assert.match(source, /buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)/)
+  assert.match(source, /sourcePacketCount:/)
   assert.match(source, /priorScriptHash:\s*priorStep3CacheMetadata\.scriptHash/)
   assert.match(source, /sourceBackedLocationFloor/)
   assert.match(source, /localWorldFallbackForMerge\.places = \[\]/)
@@ -14010,6 +14060,9 @@ test('step3 same-script core floors skip known expensive character and world API
   assert.match(source, /reason:\s*'same_script_character_evidence_floor'/)
   assert.match(source, /passId:\s*'pass_1a_character_evidence'[\s\S]*writeLocalCompletedStructuredPass/)
   assert.match(source, /function buildSameScriptWorldDiagnosticsFloorPayload\(\)\s*\{[\s\S]*props:\s*\[\],[\s\S]*worldEntityCandidates:\s*\[\]/)
+  assert.match(source, /buildWorldDiagnosticsFloorPayloadFromReviewCandidates/)
+  assert.match(source, /world_diagnostics_source_review_floor/)
+  assert.match(source, /source_backed_review_diagnostics_floor_sufficient/)
   assert.match(source, /route:\s*'world_diagnostics_same_script_floor'/)
   assert.match(source, /reason:\s*'same_script_world_diagnostics_floor'/)
   assert.match(source, /passId:\s*'pass_1b_world_evidence'[\s\S]*writeLocalCompletedStructuredPass/)

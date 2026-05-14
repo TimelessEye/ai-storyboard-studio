@@ -98,6 +98,7 @@ import {
   compactWorldEvidencePayload,
   compactWorldEvidenceMinimalRetryPayload,
   buildLocationVisualDraftsFromLocationAnchors,
+  buildSourceBackedLocationCandidatesFromPackets,
   buildWorldReviewCandidatesFromSourceEvidence,
   materializeFinalLocationRecords,
   repairWorldEvidenceSourceTraceFromPackets,
@@ -221,6 +222,8 @@ const STEP3_VERIFICATION_RUN_TIMEOUT_MS = 8 * 60 * 1000
 const STEP3_VERIFICATION_RUN_COUNT = 3
 const STEP3_MAX_CHARACTER_ANALYSIS_TARGETS = 6
 const STEP3_STRUCTURED_PASS_TIMEOUT_MS = 90 * 1000
+const STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS = 15 * 1000
+const STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS = 10 * 1000
 const STEP3_OPTIONAL_PASS_TIMEOUT_MS = 45 * 1000
 const STEP3_SOFT_STUCK_WARNING_MS = 60 * 1000
 const STEP3_LONG_STUCK_WARNING_MS = 180 * 1000
@@ -859,24 +862,35 @@ function buildWorldLocationFloor({
   priorScriptHash = '',
 } = {}) {
   const localEvidence = buildWorldEvidenceFromLocalCandidates(localWorldCandidates)
+  const sourcePacketEvidence = {
+    places: buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvidencePackets),
+    props: [],
+    worldEntityCandidates: [],
+  }
   const existingEvidence = priorScriptHash && priorScriptHash === scriptHash
     ? buildWorldEvidenceFromExistingState(data)
     : { places: [], props: [] }
   const merged = repairWorldEvidenceSourceTraceFromPackets(
-    mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
+    mergeWorldEvidenceOutputs(
+      mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
+      sourcePacketEvidence,
+    ),
     sceneBoundedEvidencePackets,
   )
   return {
     places: sourceBackedWorldPlaces(merged.places, blocks),
     props: [],
     worldEntityCandidates: [],
+    sourcePacketCount: Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets.length : 0,
   }
 }
 
 function hasSufficientSourceBackedLocationFloor(locationFloor = {}) {
   const places = Array.isArray(locationFloor?.places) ? locationFloor.places : []
   const uniqueSourceBlocks = new Set(places.flatMap((place) => place?.sourceBlockIds || []))
-  return places.length >= 3 && uniqueSourceBlocks.size >= 3
+  const packetCount = Number.isFinite(locationFloor?.sourcePacketCount) ? locationFloor.sourcePacketCount : 0
+  const requiredCount = packetCount > 0 ? Math.min(3, packetCount) : 3
+  return places.length >= requiredCount && uniqueSourceBlocks.size >= requiredCount
 }
 
 function buildWorldLocationsLocalFloorPayload(locationFloor = {}) {
@@ -1029,6 +1043,32 @@ function buildSameScriptWorldDiagnosticsFloorPayload() {
     places: [],
     props: [],
     worldEntityCandidates: [],
+  }
+}
+
+function buildWorldDiagnosticsFloorPayloadFromReviewCandidates(worldReviewCandidates = []) {
+  return {
+    places: [],
+    props: [],
+    worldEntityCandidates: (Array.isArray(worldReviewCandidates) ? worldReviewCandidates : [])
+      .map((candidate, index) => ({
+        id: candidate?.id || `world_review_floor_${String(index + 1).padStart(3, '0')}`,
+        label: candidate?.label || '',
+        normalizedLabel: normalizeNameToken(candidate?.label || ''),
+        candidateRole: candidate?.candidateRole || candidate?.category || 'relation_state',
+        reviewStatus: candidate?.reviewStatus || 'diagnostic_only',
+        reason: candidate?.reason || 'source_backed_review_candidate_preserved_on_fast_floor',
+        evidenceSummary: candidate?.evidenceSummary || candidate?.sampleText || '',
+        sourceBlockIds: compactBlockIds(candidate?.sourceBlockIds, 8),
+        sceneIds: compactSceneIds(candidate?.sceneIds || (candidate?.sceneId ? [candidate.sceneId] : []), 6),
+        referencedCharacterIds: capArray(candidate?.referencedCharacterIds, 6),
+        relationType: candidate?.relationType || '',
+        confidence: Number.isFinite(candidate?.confidence) ? candidate.confidence : 0.65,
+        sourcePass: candidate?.sourcePass || 'deterministic_scene_packet_world_review',
+        route: candidate?.route || 'world_review_source_evidence',
+      }))
+      .filter((candidate) => candidate.label && candidate.sourceBlockIds.length > 0)
+      .slice(0, 24),
   }
 }
 
@@ -2075,6 +2115,12 @@ function isStep3OptionalPass(passId = '', route = '') {
 
 function getStep3PassTimeoutMs(passId = '', route = '', override = null) {
   if (Number.isFinite(override) && override > 0) return override
+  if (passId === 'pass_1b_world_locations' || passId === 'pass_1b_world_evidence') {
+    return STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS
+  }
+  if (passId === 'pass_2_character_synthesis') {
+    return STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS
+  }
   return isStep3OptionalPass(passId, route)
     ? STEP3_OPTIONAL_PASS_TIMEOUT_MS
     : STEP3_STRUCTURED_PASS_TIMEOUT_MS
@@ -6030,6 +6076,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         localWorldCandidates,
         sceneBoundedEvidencePackets,
       })
+      const deterministicWorldReviewCandidates = buildWorldReviewCandidatesFromSourceEvidence({
+        script,
+        blocks,
+        scenes: analysisScenes,
+        sceneBoundedEvidencePackets,
+      })
       const priorStep3CacheMetadata = pipelineState.cacheMetadata && typeof pipelineState.cacheMetadata === 'object'
         ? pipelineState.cacheMetadata
         : {}
@@ -6070,12 +6122,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           localWorldCandidates,
           sceneBoundedEvidencePackets,
           pass1bPromptInputSummary: worldEvidencePromptInputSummary,
-          worldReviewCandidates: buildWorldReviewCandidatesFromSourceEvidence({
-              script,
-              blocks,
-              scenes: analysisScenes,
-              sceneBoundedEvidencePackets,
-            }),
+          worldReviewCandidates: deterministicWorldReviewCandidates,
         },
         storyActorReviewCandidates: buildDeferredStoryActorDiagnostics(localCharacterCandidateBundle),
       }
@@ -6258,7 +6305,23 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         settingsHash,
         extraHash: STEP3_PASS_VERSIONS.pass_1b_world_evidence,
       })
-      if (sameScriptCoreFloorEnabled && localLocationFloorSufficient) {
+      const worldDiagnosticsReviewFloor = buildWorldDiagnosticsFloorPayloadFromReviewCandidates(deterministicWorldReviewCandidates)
+      const worldDiagnosticsReviewFloorSufficient = worldDiagnosticsReviewFloor.worldEntityCandidates.length > 0
+      if (worldDiagnosticsReviewFloorSufficient) {
+        worldDiagnosticsRouteHint = 'world_diagnostics_source_review_floor'
+        worldDiagnosticsOutput = worldDiagnosticsReviewFloor
+        writeLocalCompletedStructuredPass({
+          pipelineState,
+          passId: 'pass_1b_world_evidence',
+          cacheKey: worldDiagnosticsCacheKey,
+          payload: worldDiagnosticsOutput,
+          route: 'world_diagnostics_source_review_floor',
+          reason: 'source_backed_review_diagnostics_floor_sufficient',
+          forceRefresh,
+          tokenBudget: STEP3_TOKEN_BUDGETS.pass_1b_world_evidence,
+          onProgress: updateStep3Progress,
+        })
+      } else if (sameScriptCoreFloorEnabled && localLocationFloorSufficient) {
         worldDiagnosticsRouteHint = 'world_diagnostics_same_script_floor'
         worldDiagnosticsOutput = buildSameScriptWorldDiagnosticsFloorPayload()
         writeLocalCompletedStructuredPass({
@@ -6293,6 +6356,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             buildWorldEvidenceFromExistingState(data),
             buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
           )
+          const reviewFallback = buildWorldDiagnosticsFloorPayloadFromReviewCandidates(deterministicWorldReviewCandidates)
           worldDiagnosticsOutput = {
             places: [],
             props: Array.isArray(fallbackWorldEvidence?.props)
@@ -6302,7 +6366,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
                 route: 'world_diagnostics_fallback',
               }))
               : [],
-            worldEntityCandidates: [],
+            worldEntityCandidates: Array.isArray(reviewFallback?.worldEntityCandidates)
+              ? reviewFallback.worldEntityCandidates.map((candidate) => ({
+                ...candidate,
+                route: candidate.route || 'world_diagnostics_fallback',
+              }))
+              : [],
           }
         }
       }
