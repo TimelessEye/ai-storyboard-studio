@@ -237,6 +237,9 @@ const STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT = 4
 const STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_CHARACTER_LIMIT = 3
 const STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_SCENE_LIMIT = 4
 const STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_BLOCK_LIMIT = 36
+const STEP3_SHORT_SCRIPT_CORE_ECONOMY_CHARACTER_LIMIT = 3
+const STEP3_SHORT_SCRIPT_CORE_ECONOMY_SCENE_LIMIT = 4
+const STEP3_SHORT_SCRIPT_CORE_ECONOMY_BLOCK_LIMIT = 36
 const STEP3_OPTIONAL_PASS_IDS = new Set([
   'pass_2r_biometric_recovery',
   'pass_3_recurring_main_proposal',
@@ -2187,6 +2190,8 @@ function writeLocalCompletedStructuredPass({
 }
 
 function getStep3PassLabel(passId = '', route = '') {
+  if (route === 'character_evidence_short_sparse_floor') return '분석 중: 인물 증거 간소화'
+  if (route === 'character_synthesis_short_sparse_floor') return '분석 중: 인물 시트 간소화'
   if (route === 'character_evidence_minimal_retry') return '분석 중: 인물 증거 재시도'
   if (route === 'world_evidence_minimal_places_retry') return '분석 중: 장소 추출 재시도'
   if (/contrastive_biometric_recovery/i.test(route)) return '분석 중: 인물 구분 단서 보강'
@@ -3375,6 +3380,78 @@ function isShortScriptOptionalEconomyEligible({
   if (sceneCount > STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_SCENE_LIMIT) return false
   if (blockCount > STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_BLOCK_LIMIT) return false
   return true
+}
+
+function isShortScriptCoreEconomyEligible({
+  characterCount = 0,
+  sceneCount = 0,
+  blockCount = 0,
+  forceFullApiRefresh = false,
+} = {}) {
+  if (forceFullApiRefresh) return false
+  if (characterCount <= 0 || characterCount > STEP3_SHORT_SCRIPT_CORE_ECONOMY_CHARACTER_LIMIT) return false
+  if (sceneCount > STEP3_SHORT_SCRIPT_CORE_ECONOMY_SCENE_LIMIT) return false
+  if (blockCount > STEP3_SHORT_SCRIPT_CORE_ECONOMY_BLOCK_LIMIT) return false
+  return true
+}
+
+function hasApprovedCharacterAuthorityAnchor(character = {}) {
+  if (!character || typeof character !== 'object') return false
+  return Boolean(
+    (getCharacterSheetApprovedBiometricProse(character) || '').trim()
+    || (getCharacterSheetApprovedStylingProse(character) || '').trim()
+  )
+}
+
+function countCharacterEvidenceAppearanceAnchors(characterEvidence = {}) {
+  const sourceBlockArrays = [
+    characterEvidence?.ownedIdentityBlockIds,
+    characterEvidence?.faceStructureEvidenceBlockIds,
+    characterEvidence?.eyeConstructionEvidenceBlockIds,
+    characterEvidence?.browEvidenceBlockIds,
+    characterEvidence?.noseMouthEvidenceBlockIds,
+    characterEvidence?.facialFeatureEvidenceBlockIds,
+    characterEvidence?.bodyFrameEvidenceBlockIds,
+    characterEvidence?.ageBandEvidenceBlockIds,
+    characterEvidence?.skinToneEvidenceBlockIds,
+    characterEvidence?.distinctiveMarkerEvidenceBlockIds,
+    characterEvidence?.stableHairEvidenceBlockIds,
+    characterEvidence?.stableSilhouetteEvidenceBlockIds,
+    characterEvidence?.stableFootwearEvidenceBlockIds,
+  ]
+  const structuredCandidateBlockCount = [
+    ...(Array.isArray(characterEvidence?.recurringDefaultCandidates) ? characterEvidence.recurringDefaultCandidates : []),
+    ...(Array.isArray(characterEvidence?.removableLayerCandidates) ? characterEvidence.removableLayerCandidates : []),
+  ].reduce((sum, candidate) => sum + compactBlockIds(candidate?.evidenceBlockIds, 8).length, 0)
+  const activationBlockCount = (Array.isArray(characterEvidence?.activationStateCandidates) ? characterEvidence.activationStateCandidates : [])
+    .reduce((sum, candidate) => (
+      sum
+      + compactBlockIds(candidate?.transitionBlockIds, 8).length
+      + compactBlockIds(candidate?.carryBlockIds, 8).length
+    ), 0)
+  return sourceBlockArrays.reduce((sum, value) => sum + compactBlockIds(value, 8).length, 0)
+    + structuredCandidateBlockCount
+    + activationBlockCount
+}
+
+function shouldUseShortSparseCharacterEvidenceFloor({
+  shortScriptCoreEconomy = false,
+  indexEntry = {},
+  priorCharacter = null,
+} = {}) {
+  if (!shortScriptCoreEconomy) return false
+  if (!indexEntry?.name && !indexEntry?.label) return false
+  if (hasApprovedCharacterAuthorityAnchor(priorCharacter)) return false
+  return compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4).length === 0
+}
+
+function shouldUseShortSparseCharacterSynthesisFloor({
+  shortScriptCoreEconomy = false,
+  characterEvidence = {},
+} = {}) {
+  if (!shortScriptCoreEconomy) return false
+  if (characterEvidence?.route === 'character_evidence_short_sparse_floor') return true
+  return countCharacterEvidenceAppearanceAnchors(characterEvidence) === 0
 }
 
 function shouldSkipShortSparseBiometricRecovery({
@@ -6052,7 +6129,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     const forceRefresh = options && typeof options === 'object' && options.forceRefresh === true
     const manualReanalysis = options && typeof options === 'object' && options.trigger === 'manual_reanalysis'
     const forceOptionalRefresh = options && typeof options === 'object' && options.forceOptionalRefresh === true
-    const forceFullApiRefresh = manualReanalysis || (options && typeof options === 'object' && options.forceFullApiRefresh === true)
+    const explicitForceFullApiRefresh = options && typeof options === 'object' && options.forceFullApiRefresh === true
+    const forceFullApiRefresh = manualReanalysis || explicitForceFullApiRefresh
 
     const executionPromise = (async () => {
       if (!apiKey) {
@@ -6660,6 +6738,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       const analysisCharacterIndexEntries = characterIndexEntries
         .sort((left, right) => scoreStep3AnalysisCandidate(right, existingAliasMap) - scoreStep3AnalysisCandidate(left, existingAliasMap))
         .slice(0, STEP3_MAX_CHARACTER_ANALYSIS_TARGETS)
+      const shortScriptCoreEconomy = isShortScriptCoreEconomyEligible({
+        characterCount: analysisCharacterIndexEntries.length,
+        sceneCount: analysisScenes.length,
+        blockCount: blocks.length,
+        forceFullApiRefresh: explicitForceFullApiRefresh,
+      })
       updateStep3Progress({
         type: 'phase',
         currentPassLabel: '분석 중: 인물 증거 수집',
@@ -6674,6 +6758,13 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             .slice(STEP3_MAX_CHARACTER_ANALYSIS_TARGETS)
             .map((entry) => entry?.name || entry?.label)
             .filter(Boolean),
+        },
+        shortScriptCoreEconomy: {
+          enabled: shortScriptCoreEconomy,
+          characterCount: analysisCharacterIndexEntries.length,
+          sceneCount: analysisScenes.length,
+          blockCount: blocks.length,
+          explicitForceFullApiRefresh,
         },
       }
       const analysisTargetKeys = new Set(
@@ -6701,8 +6792,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             subsetBlockIds: subsetBlocks.map((block) => block.index),
           }),
         })
+        const priorCharacter = resolveCharacterPrior(indexEntry, authorityInputCharacters, analysisScenes)
         if (sameScriptCoreFloorEnabled && localCharacterIndexSufficient) {
-          const priorCharacter = resolveCharacterPrior(indexEntry, authorityInputCharacters, analysisScenes)
           const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks, priorCharacter)
           writeLocalCompletedStructuredPass({
             pipelineState,
@@ -6720,6 +6811,37 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           })
           return Array.isArray(floorPayload?.characters)
             ? { ...floorPayload.characters[0], analysisTier: tier }
+            : null
+        }
+        if (shouldUseShortSparseCharacterEvidenceFloor({
+          shortScriptCoreEconomy,
+          indexEntry,
+          priorCharacter,
+        })) {
+          const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks, priorCharacter)
+          const floorCharacter = Array.isArray(floorPayload?.characters) ? floorPayload.characters[0] : null
+          const shortSparseFloorPayload = {
+            characters: floorCharacter
+              ? [{
+                ...floorCharacter,
+                route: 'character_evidence_short_sparse_floor',
+              }]
+              : [],
+          }
+          writeLocalCompletedStructuredPass({
+            pipelineState,
+            passId: 'pass_1a_character_evidence',
+            itemKey,
+            cacheKey: evidenceCacheKey,
+            payload: shortSparseFloorPayload,
+            route: 'character_evidence_short_sparse_floor',
+            reason: 'short_sparse_no_source_visual_evidence',
+            forceRefresh,
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
+            onProgress: updateStep3Progress,
+          })
+          return Array.isArray(shortSparseFloorPayload?.characters)
+            ? { ...shortSparseFloorPayload.characters[0], analysisTier: tier }
             : null
         }
         try {
@@ -6938,6 +7060,25 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             payload: floorDraft,
             route: 'character_synthesis_same_script_floor',
             reason: 'same_script_character_synthesis_floor',
+            forceRefresh,
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_2_character_synthesis,
+            onProgress: updateStep3Progress,
+          })
+          return floorDraft
+        }
+        if (shouldUseShortSparseCharacterSynthesisFloor({
+          shortScriptCoreEconomy,
+          characterEvidence,
+        })) {
+          const floorDraft = buildCharacterSynthesisFallbackDraft(characterEvidence, priorCharacter)
+          writeLocalCompletedStructuredPass({
+            pipelineState,
+            passId: 'pass_2_character_synthesis',
+            itemKey: characterKey,
+            cacheKey: synthesisCacheKey,
+            payload: floorDraft,
+            route: 'character_synthesis_short_sparse_floor',
+            reason: 'short_sparse_no_source_backed_synthesis_evidence',
             forceRefresh,
             tokenBudget: STEP3_TOKEN_BUDGETS.pass_2_character_synthesis,
             onProgress: updateStep3Progress,

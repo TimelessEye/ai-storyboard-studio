@@ -368,6 +368,169 @@ function buildStep3LocalFloorHarness() {
   return Function(harness)()
 }
 
+function buildStep3ShortSparseCoreFloorHarness() {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const harness = [
+    `const STEP3_SHORT_SCRIPT_CORE_ECONOMY_CHARACTER_LIMIT = 3`,
+    `const STEP3_SHORT_SCRIPT_CORE_ECONOMY_SCENE_LIMIT = 4`,
+    `const STEP3_SHORT_SCRIPT_CORE_ECONOMY_BLOCK_LIMIT = 36`,
+    `const STEP3_GLOBAL_PASS_ITEM = '__global__'`,
+    `const STEP3_STRUCTURED_PASS_TIMEOUT_MS = 90000`,
+    `const STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS = 15000`,
+    `const STEP3_OPTIONAL_PASS_IDS = new Set()`,
+    `const STEP3_TOKEN_BUDGETS = {
+      pass_1a_character_evidence_compact: 2048,
+      pass_2_character_synthesis: 4096,
+    }`,
+    `function getCharacterSheetApprovedBiometricProse(character = {}) {
+      return String(
+        character?.approvedBiometric
+        || character?.characterSheetAuthorityV2?.approvedPrompt?.biometric
+        || character?.characterSheetAuthorityV2?.biometric?.selectedValue
+        || ''
+      ).trim()
+    }`,
+    `function getCharacterSheetApprovedStylingProse(character = {}) {
+      return String(
+        character?.approvedStyling
+        || character?.characterSheetAuthorityV2?.approvedPrompt?.styling
+        || character?.characterSheetAuthorityV2?.styling?.selectedValue
+        || ''
+      ).trim()
+    }`,
+    `function normalizeNameToken(value = '') { return typeof value === 'string' ? value.trim().toLowerCase() : '' }`,
+    `function compactBlockIds(values = [], limit = 8) {
+      return [...new Set((Array.isArray(values) ? values : [])
+        .map((value) => Number(value))
+        .filter((value) => Number.isInteger(value) && value >= 0))]
+        .sort((left, right) => left - right)
+        .slice(0, limit)
+    }`,
+    `function compactSceneIds(values = [], limit = 6) {
+      return [...new Set((Array.isArray(values) ? values : [])
+        .map((value) => String(value || '').trim())
+        .filter(Boolean))]
+        .slice(0, limit)
+    }`,
+    `function sanitizeAliasCandidates(values = [], limit = 4) {
+      return [...new Set((Array.isArray(values) ? values : [])
+        .map((value) => String(value || '').trim())
+        .filter(Boolean))]
+        .slice(0, limit)
+    }`,
+    `function parsePriorEvidenceScenes(evidenceScenes = []) {
+      return compactBlockIds((Array.isArray(evidenceScenes) ? evidenceScenes : [])
+        .map((sceneId) => {
+          const match = /^block_(\\d+)$/i.exec(typeof sceneId === 'string' ? sceneId.trim() : '')
+          return match ? Number(match[1]) : null
+        }), 8)
+    }`,
+    extractFunctionSource(source, 'buildPriorRemovableLayerEvidenceCandidates'),
+    extractFunctionSource(source, 'buildPriorEquipmentReviewEvidenceCandidates'),
+    extractFunctionSource(source, 'mergePriorEvidenceCandidates'),
+    extractFunctionSource(source, 'buildFallbackCharacterEvidenceFromIndex'),
+    extractFunctionSource(source, 'buildSameScriptCharacterEvidenceFloorPayload'),
+    extractFunctionSource(source, 'buildCharacterSynthesisFallbackDraft'),
+    `function getPassOutputBucket(state, passId) {
+      if (!state.passOutputs) state.passOutputs = {}
+      if (!state.passOutputs[passId]) state.passOutputs[passId] = {}
+      return state.passOutputs[passId]
+    }`,
+    `function getPassDiagnosticBucket(state, passId) {
+      if (!state.passDiagnostics) state.passDiagnostics = {}
+      if (!state.passDiagnostics[passId]) state.passDiagnostics[passId] = {}
+      return state.passDiagnostics[passId]
+    }`,
+    `function writePassResult(state, passId, itemKey, cacheKey, payload, diagnostic = {}) {
+      getPassOutputBucket(state, passId)[itemKey] = { cacheKey, payload, updatedAt: 'test-now' }
+      getPassDiagnosticBucket(state, passId)[itemKey] = { pass_id: passId, itemKey, cacheKey, failureHistory: [], ...diagnostic }
+    }`,
+    `function isStep3OptionalPass() { return false }`,
+    `function getStep3PassTimeoutMs(passId = '') {
+      return passId === 'pass_2_character_synthesis' ? STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS : STEP3_STRUCTURED_PASS_TIMEOUT_MS
+    }`,
+    `function getStep3PassLabel(passId = '', route = '') { return route || passId }`,
+    extractFunctionSource(source, 'writeLocalCompletedStructuredPass'),
+    extractFunctionSource(source, 'isShortScriptCoreEconomyEligible'),
+    extractFunctionSource(source, 'hasApprovedCharacterAuthorityAnchor'),
+    extractFunctionSource(source, 'countCharacterEvidenceAppearanceAnchors'),
+    extractFunctionSource(source, 'shouldUseShortSparseCharacterEvidenceFloor'),
+    extractFunctionSource(source, 'shouldUseShortSparseCharacterSynthesisFloor'),
+    `function runShortSparseCoreFloorScenario({
+      indexEntry = {},
+      priorCharacter = null,
+      characterCount = 2,
+      sceneCount = 2,
+      blockCount = 4,
+      options = {},
+    } = {}) {
+      const explicitForceFullApiRefresh = options && typeof options === 'object' && options.forceFullApiRefresh === true
+      const manualReanalysis = options && typeof options === 'object' && options.trigger === 'manual_reanalysis'
+      const forceFullApiRefresh = manualReanalysis || explicitForceFullApiRefresh
+      const sameScriptCoreFloorEnabled = Boolean(options.sameScriptPriorAvailable) && !forceFullApiRefresh
+      const shortScriptCoreEconomy = isShortScriptCoreEconomyEligible({
+        characterCount,
+        sceneCount,
+        blockCount,
+        forceFullApiRefresh: explicitForceFullApiRefresh,
+      })
+      const pipelineState = {}
+      const blocks = Array.from({ length: blockCount }, (_, index) => 'Block ' + index)
+      let characterEvidence = null
+      if (shouldUseShortSparseCharacterEvidenceFloor({ shortScriptCoreEconomy, indexEntry, priorCharacter })) {
+        const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks, priorCharacter)
+        const floorCharacter = Array.isArray(floorPayload?.characters) ? floorPayload.characters[0] : null
+        const shortSparseFloorPayload = {
+          characters: floorCharacter
+            ? [{ ...floorCharacter, route: 'character_evidence_short_sparse_floor' }]
+            : [],
+        }
+        writeLocalCompletedStructuredPass({
+          pipelineState,
+          passId: 'pass_1a_character_evidence',
+          itemKey: normalizeNameToken(indexEntry?.name || indexEntry?.label || 'character'),
+          cacheKey: 'evidence_cache',
+          payload: shortSparseFloorPayload,
+          route: 'character_evidence_short_sparse_floor',
+          reason: 'short_sparse_no_source_visual_evidence',
+          forceRefresh: Boolean(options.forceRefresh),
+          tokenBudget: STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
+        })
+        characterEvidence = shortSparseFloorPayload.characters[0] || null
+      }
+      if (characterEvidence && shouldUseShortSparseCharacterSynthesisFloor({ shortScriptCoreEconomy, characterEvidence })) {
+        const floorDraft = buildCharacterSynthesisFallbackDraft(characterEvidence, priorCharacter)
+        writeLocalCompletedStructuredPass({
+          pipelineState,
+          passId: 'pass_2_character_synthesis',
+          itemKey: normalizeNameToken(indexEntry?.name || indexEntry?.label || 'character'),
+          cacheKey: 'synthesis_cache',
+          payload: floorDraft,
+          route: 'character_synthesis_short_sparse_floor',
+          reason: 'short_sparse_no_source_backed_synthesis_evidence',
+          forceRefresh: Boolean(options.forceRefresh),
+          tokenBudget: STEP3_TOKEN_BUDGETS.pass_2_character_synthesis,
+        })
+      }
+      return {
+        pipelineState,
+        shortScriptCoreEconomy,
+        sameScriptCoreFloorEnabled,
+        forceFullApiRefresh,
+      }
+    }`,
+    `return {
+      isShortScriptCoreEconomyEligible,
+      hasApprovedCharacterAuthorityAnchor,
+      countCharacterEvidenceAppearanceAnchors,
+      shouldUseShortSparseCharacterEvidenceFloor,
+      shouldUseShortSparseCharacterSynthesisFloor,
+      runShortSparseCoreFloorScenario,
+    }`,
+  ].join('\n')
+  return Function(harness)()
+}
+
 test('variant with missing activation evidence emits a warning', () => {
   const [scene] = recomputeScenes(createProject({
     characters: [{
@@ -9224,7 +9387,8 @@ test('step3 manual reanalysis surfaces analyzing state and bypasses same-script 
   assert.match(source, /statusRef\.current = status/)
   assert.match(source, /if \(runAnalysisInFlightRef\.current\) \{\s*if \(statusRef\.current !== 'analyzing'\) \{\s*setAnalysisClockNow\(Date\.now\(\)\)\s*setStatus\('analyzing'\)\s*\}\s*return runAnalysisInFlightRef\.current\s*\}/s)
   assert.match(source, /const manualReanalysis = options && typeof options === 'object' && options\.trigger === 'manual_reanalysis'/)
-  assert.match(source, /const forceFullApiRefresh = manualReanalysis \|\| \(options && typeof options === 'object' && options\.forceFullApiRefresh === true\)/)
+  assert.match(source, /const explicitForceFullApiRefresh = options && typeof options === 'object' && options\.forceFullApiRefresh === true/)
+  assert.match(source, /const forceFullApiRefresh = manualReanalysis \|\| explicitForceFullApiRefresh/)
   assert.match(source, /const sameScriptCoreFloorEnabled = sameScriptPriorAvailable && !forceFullApiRefresh/)
   assert.match(source, /const handleManualReanalysis = useCallback/)
   assert.match(source, /event\?\.preventDefault\?\.\(\)/)
@@ -14578,6 +14742,131 @@ test('step3 progress UI is pass-boundary based and exposes stuck diagnostics', (
   assert.match(source, /window\.setInterval\(\(\) => setAnalysisClockNow\(Date\.now\(\)\), 5000\)/)
 })
 
+test('step3 short sparse core economy records local evidence and synthesis floors for source-thin characters', () => {
+  const harness = buildStep3ShortSparseCoreFloorHarness()
+  const result = harness.runShortSparseCoreFloorScenario({
+    indexEntry: {
+      name: 'Ari',
+      label: 'Ari',
+      mentionBlockIds: [0, 2],
+      sceneIds: ['scene_1', 'scene_2'],
+      explicitWardrobeBlockIds: [],
+    },
+  })
+
+  assert.equal(result.shortScriptCoreEconomy, true)
+  const evidenceDiagnostic = result.pipelineState.passDiagnostics.pass_1a_character_evidence.ari
+  assert.equal(evidenceDiagnostic.status, 'local_completed')
+  assert.equal(evidenceDiagnostic.route, 'character_evidence_short_sparse_floor')
+  assert.equal(evidenceDiagnostic.reason, 'short_sparse_no_source_visual_evidence')
+  assert.equal(evidenceDiagnostic.apiSkipped, true)
+  assert.equal(evidenceDiagnostic.localFloorUsed, true)
+
+  const synthesisDiagnostic = result.pipelineState.passDiagnostics.pass_2_character_synthesis.ari
+  assert.equal(synthesisDiagnostic.status, 'local_completed')
+  assert.equal(synthesisDiagnostic.route, 'character_synthesis_short_sparse_floor')
+  assert.equal(synthesisDiagnostic.reason, 'short_sparse_no_source_backed_synthesis_evidence')
+  assert.equal(synthesisDiagnostic.apiSkipped, true)
+  assert.equal(synthesisDiagnostic.localFloorUsed, true)
+})
+
+test('step3 short sparse core economy does not use the evidence floor when explicit wardrobe evidence exists', () => {
+  const harness = buildStep3ShortSparseCoreFloorHarness()
+  const indexEntry = {
+    name: 'Ari',
+    label: 'Ari',
+    mentionBlockIds: [0],
+    sceneIds: ['scene_1'],
+    explicitWardrobeBlockIds: [1],
+  }
+
+  assert.equal(harness.shouldUseShortSparseCharacterEvidenceFloor({
+    shortScriptCoreEconomy: true,
+    indexEntry,
+    priorCharacter: null,
+  }), false)
+  assert.equal(harness.shouldUseShortSparseCharacterSynthesisFloor({
+    shortScriptCoreEconomy: true,
+    characterEvidence: {
+      name: 'Ari',
+      removableLayerCandidates: [{ description_en: 'source-backed layer', evidenceBlockIds: [1] }],
+    },
+  }), false)
+
+  const result = harness.runShortSparseCoreFloorScenario({ indexEntry })
+  assert.equal(result.shortScriptCoreEconomy, true)
+  assert.equal(result.pipelineState.passDiagnostics?.pass_1a_character_evidence, undefined)
+  assert.equal(result.pipelineState.passDiagnostics?.pass_2_character_synthesis, undefined)
+})
+
+test('step3 short sparse core economy does not use the evidence floor when approved prior authority exists', () => {
+  const harness = buildStep3ShortSparseCoreFloorHarness()
+  const indexEntry = {
+    name: 'Ari',
+    label: 'Ari',
+    mentionBlockIds: [0],
+    sceneIds: ['scene_1'],
+    explicitWardrobeBlockIds: [],
+  }
+  const priorCharacter = {
+    name: 'Ari',
+    approvedBiometric: 'Approved source-backed biometric authority.',
+  }
+
+  assert.equal(harness.hasApprovedCharacterAuthorityAnchor(priorCharacter), true)
+  assert.equal(harness.shouldUseShortSparseCharacterEvidenceFloor({
+    shortScriptCoreEconomy: true,
+    indexEntry,
+    priorCharacter,
+  }), false)
+
+  const result = harness.runShortSparseCoreFloorScenario({ indexEntry, priorCharacter })
+  assert.equal(result.shortScriptCoreEconomy, true)
+  assert.equal(result.pipelineState.passDiagnostics?.pass_1a_character_evidence, undefined)
+})
+
+test('step3 explicit full API refresh disables short sparse core economy', () => {
+  const harness = buildStep3ShortSparseCoreFloorHarness()
+  const result = harness.runShortSparseCoreFloorScenario({
+    indexEntry: {
+      name: 'Ari',
+      label: 'Ari',
+      mentionBlockIds: [0],
+      sceneIds: ['scene_1'],
+      explicitWardrobeBlockIds: [],
+    },
+    options: { forceFullApiRefresh: true },
+  })
+
+  assert.equal(result.shortScriptCoreEconomy, false)
+  assert.equal(result.pipelineState.passDiagnostics?.pass_1a_character_evidence, undefined)
+  assert.equal(result.pipelineState.passDiagnostics?.pass_2_character_synthesis, undefined)
+})
+
+test('step3 manual reanalysis bypasses same-script floors but still allows current-script short sparse core economy', () => {
+  const harness = buildStep3ShortSparseCoreFloorHarness()
+  const result = harness.runShortSparseCoreFloorScenario({
+    indexEntry: {
+      name: 'Ari',
+      label: 'Ari',
+      mentionBlockIds: [0],
+      sceneIds: ['scene_1'],
+      explicitWardrobeBlockIds: [],
+    },
+    options: {
+      trigger: 'manual_reanalysis',
+      forceRefresh: true,
+      sameScriptPriorAvailable: true,
+    },
+  })
+
+  assert.equal(result.forceFullApiRefresh, true)
+  assert.equal(result.sameScriptCoreFloorEnabled, false)
+  assert.equal(result.shortScriptCoreEconomy, true)
+  assert.equal(result.pipelineState.passDiagnostics.pass_1a_character_evidence.ari.status, 'local_completed')
+  assert.equal(result.pipelineState.passDiagnostics.pass_2_character_synthesis.ari.status, 'local_completed')
+})
+
 test('step3 optional review-only passes have timeout and budget skip diagnostics', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /STEP3_OPTIONAL_PASS_TIMEOUT_MS/)
@@ -14589,6 +14878,9 @@ test('step3 optional review-only passes have timeout and budget skip diagnostics
   assert.match(source, /STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_CHARACTER_LIMIT/)
   assert.match(source, /STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_SCENE_LIMIT/)
   assert.match(source, /STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_BLOCK_LIMIT/)
+  assert.match(source, /STEP3_SHORT_SCRIPT_CORE_ECONOMY_CHARACTER_LIMIT/)
+  assert.match(source, /STEP3_SHORT_SCRIPT_CORE_ECONOMY_SCENE_LIMIT/)
+  assert.match(source, /STEP3_SHORT_SCRIPT_CORE_ECONOMY_BLOCK_LIMIT/)
   assert.match(source, /recordPassSkipped\(/)
   assert.match(source, /apiSkipped:\s*true/)
   assert.match(source, /skipReason:\s*'optional_budget_exceeded'/)
@@ -14602,6 +14894,17 @@ test('step3 optional review-only passes have timeout and budget skip diagnostics
   assert.match(source, /isShortScriptOptionalEconomyEligible/)
   assert.match(source, /shouldSkipShortSparseBiometricRecovery/)
   assert.match(source, /hasUsefulCreativeStylingReviewFloorForOptionalSkip\(creativeContext\)/)
+  assert.match(source, /isShortScriptCoreEconomyEligible/)
+  assert.match(source, /shouldUseShortSparseCharacterEvidenceFloor/)
+  assert.match(source, /shouldUseShortSparseCharacterSynthesisFloor/)
+  assert.match(source, /route:\s*'character_evidence_short_sparse_floor'/)
+  assert.match(source, /route:\s*'character_synthesis_short_sparse_floor'/)
+  assert.match(source, /분석 중: 인물 증거 간소화/)
+  assert.match(source, /분석 중: 인물 시트 간소화/)
+  assert.doesNotMatch(source, /Short sparse character evidence floor/)
+  assert.doesNotMatch(source, /Short sparse character synthesis floor/)
+  assert.match(source, /reason:\s*'short_sparse_no_source_visual_evidence'/)
+  assert.match(source, /reason:\s*'short_sparse_no_source_backed_synthesis_evidence'/)
   assert.match(source, /optionalPassesDeferredForCoreFailure\s*=\s*!forceOptionalRefresh\s*&&\s*shouldDeferStep3OptionalPassesForCoreFailure/)
   assert.match(source, /const creativeLaneRunTargets = optionalPassesDeferredForCoreFailure[\s\S]*\?\s*\[\][\s\S]*creativeLaneCharacters\.slice/)
 })
