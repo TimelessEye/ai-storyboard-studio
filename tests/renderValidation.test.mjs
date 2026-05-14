@@ -13850,6 +13850,7 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   const renderSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\renderState.js', 'utf8')
   const promptSource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\step5PromptComposer.js', 'utf8')
+  const authoritySource = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\utils\\characterSheetAuthorityV2.js', 'utf8')
   const worldPanelSource = source.slice(
     source.indexOf('function WorldDiagnosticsPanel'),
     source.indexOf('const STEP3_REVIEW_UI_LABELS')
@@ -13864,8 +13865,9 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   )
 
   assert.match(source, /검토용 장소 시각 초안/)
-  assert.match(source, /최종 장소 설명과 분리한 review-only 후보/)
+  assert.match(source, /최종 장소 설명이 아니라, 장면화할 때 참고할 검토용 시각 아이디어입니다/)
   assert.match(source, /카드에는 1~2줄만 보이고 전체 초안은 접힘 영역에서 확인합니다/)
+  assert.doesNotMatch(worldPanelSource, /review-only 후보/)
   assert.match(source, /candidate\?\.draftText/)
   assert.match(source, /function getWorldCandidateStatusLabel/)
   assert.match(source, /normalized === 'draft_only'\) return '검토용 초안'/)
@@ -13873,7 +13875,7 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   assert.match(source, /normalized === 'diagnostic_only'\) return '진단\/검토용'/)
   assert.match(source, /getWorldCandidateStatusLabel\(candidate\?\.candidateStatus\)/)
   assert.doesNotMatch(source, /<ReviewStatusBadge tone="draft">\{candidate\.candidateStatus\}<\/ReviewStatusBadge>/)
-  assert.doesNotMatch(renderCandidateVisibleSource, /draft_only|diagnostic_only|candidateRole:/)
+  assert.doesNotMatch(renderCandidateVisibleSource, /draft_only|diagnostic_only|candidateRole:|sourceBlockIds:|sourcePass:|route:/)
   assert.match(traceDetailsSource, /candidateRole:/)
   assert.match(traceDetailsSource, /candidateStatus:/)
   assert.match(source, /function groupWorldReviewCandidatesForDisplay/)
@@ -13892,9 +13894,11 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   assert.match(source, /\uB3D9\uBB3C\/\uC0DD\uBB3C \uD6C4\uBCF4 \{animalCreatureDiagnostics\.length\}\uAC1C/)
   assert.match(source, /\uC7A5\uBE44\/\uBB34\uAE30 \uD6C4\uBCF4 \{equipmentCandidateCount\}\uAC1C/)
   assert.match(source, /\uC0C1\uC138 \uD6C4\uBCF4\uC640 \uC6D0\uBB38 \uCD94\uC801\uC740 \uAC01 \uC811\uD798 \uC601\uC5ED\uC5D0\uC11C \uD655\uC778\uD569\uB2C8\uB2E4/)
-  assert.match(source, /\uAC80\uD1A0\uC6A9 \uCD08\uC548 \uC6D0\uBB38/)
-  assert.match(source, /\uC804\uCCB4 \uC6D0\uBB38 \uBCF4\uAE30/)
-  assert.match(source, /\uC6D0\uBB38 \uADFC\uAC70 \uAE30\uBC18 \uC2DC\uAC01\uD654 \uD6C4\uBCF4/)
+  assert.match(source, /\uC2DC\uAC01\uD654 \uCC38\uACE0 \uCD08\uC548/)
+  assert.match(source, /\uC601\uBB38 \uCD08\uC548/)
+  assert.match(source, /\uC804\uCCB4 \uCD08\uC548 \uBCF4\uAE30/)
+  assert.match(source, /\uAC80\uD1A0\uC6A9 \uC2DC\uAC01 \uC544\uC774\uB514\uC5B4/)
+  assert.doesNotMatch(source, /\uAC80\uD1A0\uC6A9 \uCD08\uC548 \uC6D0\uBB38|\uC804\uCCB4 \uC6D0\uBB38 \uBCF4\uAE30|\uC6D0\uBB38 \uADFC\uAC70 \uAE30\uBC18 \uC2DC\uAC01\uD654 \uD6C4\uBCF4/)
   assert.match(source, /<details className="rounded-lg border border-gray-800 bg-black\/20">/)
   assert.match(source, /<ReviewStatusBadge tone="neutral">\{candidates\.length\}\uAC1C<\/ReviewStatusBadge>/)
   assert.match(source, /\uAC80\uD1A0\uC6A9 \uC18C\uD488\/\uC7A5\uBE44 \uD6C4\uBCF4/)
@@ -13915,6 +13919,7 @@ test('Step3 UI source exposes Korean review-only location visual draft guard', (
   assert.match(source, /WorldSourceTraceDetails/)
   assert.doesNotMatch(renderSource, /locationVisualDrafts/)
   assert.doesNotMatch(promptSource, /locationVisualDrafts/)
+  assert.doesNotMatch(authoritySource, /locationVisualDrafts/)
 })
 
 let failures = 0
