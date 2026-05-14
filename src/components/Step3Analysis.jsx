@@ -4782,7 +4782,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                     className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
                   />
                   <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
-                    저장하면 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다.
+                    포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다.
                   </p>
                 </>
               ) : (
@@ -4811,7 +4811,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                     className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
                   />
                   <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
-                    저장하면 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다.
+                    포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다.
                   </p>
                 </>
               ) : (
