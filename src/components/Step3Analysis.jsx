@@ -99,6 +99,7 @@ import {
   compactWorldEvidenceMinimalRetryPayload,
   buildLocationVisualDraftsFromLocationAnchors,
   buildSourceBackedLocationCandidatesFromPackets,
+  isConservativeSourceBackedLocationAnchor,
   buildWorldReviewCandidatesFromSourceEvidence,
   materializeFinalLocationRecords,
   repairWorldEvidenceSourceTraceFromPackets,
@@ -393,6 +394,7 @@ function recordPassSkipped(state, passId, itemKey, cacheKey, diagnostic = {}) {
     completedAt: nowIso,
     durationMs: 0,
     apiCall: false,
+    apiSkipped: true,
     cacheHit: false,
     ...diagnostic,
   }
@@ -865,8 +867,17 @@ function buildWorldLocationFloor({
   const existingEvidence = priorScriptHash && priorScriptHash === scriptHash
     ? buildWorldEvidenceFromExistingState(data)
     : { places: [], props: [] }
+  const sourcePacketEvidence = {
+    places: buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvidencePackets)
+      .filter(isConservativeSourceBackedLocationAnchor),
+    props: [],
+    worldEntityCandidates: [],
+  }
   const merged = repairWorldEvidenceSourceTraceFromPackets(
-    mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
+    mergeWorldEvidenceOutputs(
+      mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
+      sourcePacketEvidence,
+    ),
     sceneBoundedEvidencePackets,
   )
   return {
@@ -879,7 +890,8 @@ function buildWorldLocationFloor({
 function hasSufficientSourceBackedLocationFloor(locationFloor = {}) {
   const places = Array.isArray(locationFloor?.places) ? locationFloor.places : []
   const uniqueSourceBlocks = new Set(places.flatMap((place) => place?.sourceBlockIds || []))
-  return places.length >= 3 && uniqueSourceBlocks.size >= 3
+  const hasConservativePacketAnchor = places.some(isConservativeSourceBackedLocationAnchor)
+  return (places.length >= 3 && uniqueSourceBlocks.size >= 3) || hasConservativePacketAnchor
 }
 
 function buildWorldLocationsLocalFloorPayload(locationFloor = {}) {
@@ -2379,6 +2391,13 @@ function summarizeStep3PassDiagnostics(pipelineState = {}) {
       responseShapePreview: entry?.responseShapePreview || '',
     }))
   )
+}
+
+function shouldDeferStep3OptionalPassesForCoreFailure(pipelineState = {}) {
+  return summarizeStep3PassDiagnostics(pipelineState).some((entry) => (
+    entry.status === 'failed'
+    && !(entry.passKind === 'optional' || isStep3OptionalPass(entry.passId, entry.route))
+  ))
 }
 
 function hasStep3SuccessfulOutput(payload, kind = 'character') {
@@ -6262,8 +6281,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             } catch {
               locationPassRouteHint = 'world_locations_fallback'
               const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
-                buildWorldEvidenceFromExistingState(data),
-                buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+                mergeWorldEvidenceOutputs(
+                  buildWorldEvidenceFromExistingState(data),
+                  buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+                ),
+                { places: localLocationFloor.places, props: [], worldEntityCandidates: [] },
               )
               locationEvidenceOutput = {
                 places: Array.isArray(fallbackWorldEvidence?.places)
@@ -6280,8 +6302,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           } else {
             locationPassRouteHint = 'world_locations_fallback'
             const fallbackWorldEvidence = mergeWorldEvidenceOutputs(
-              buildWorldEvidenceFromExistingState(data),
-              buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+              mergeWorldEvidenceOutputs(
+                buildWorldEvidenceFromExistingState(data),
+                buildWorldEvidenceFromLocalCandidates(localWorldCandidates),
+              ),
+              { places: localLocationFloor.places, props: [], worldEntityCandidates: [] },
             )
             locationEvidenceOutput = {
               places: Array.isArray(fallbackWorldEvidence?.places)
@@ -7121,7 +7146,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         if (!peer) return
         overlapTargets.set(targetKey, { target, peer, overlap: 0 })
       })
-      const contrastiveTargets = [...overlapTargets.values()]
+      const optionalPassesDeferredForCoreFailure = !forceOptionalRefresh && shouldDeferStep3OptionalPassesForCoreFailure(pipelineState)
+      let contrastiveTargets = [...overlapTargets.values()]
         .filter(({ target, overlap }) => {
           const targetEvidence = evidenceByName.get(normalizeNameToken(target?.name)) || {}
           const targetTier = target?.characterSheetPrincipleState?.detailTier || determineCharacterTier(targetEvidence, authorityInputCharacters)
@@ -7129,6 +7155,34 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           return targetTier === 'A' && (overlap >= 4 || coverage < 6)
         })
         .slice(0, STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT)
+      if (optionalPassesDeferredForCoreFailure) {
+        contrastiveTargets.forEach(({ target }) => {
+          const targetKey = normalizeNameToken(target?.name)
+          if (!targetKey) return
+          recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', `${targetKey}:contrastive:core_failure_deferred`, buildPassCacheKey({
+            passId: 'pass_2r_biometric_recovery',
+            scriptHash,
+            settingsHash,
+            extraHash: simpleHash({
+              version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+              target: targetKey,
+              route: 'contrastive_biometric_recovery',
+              skipped: 'core_failure_optional_deferred',
+            }),
+          }), {
+            route: 'contrastive_biometric_recovery',
+            characterName: target?.name || '',
+            passKind: 'optional',
+            skipReason: 'core_failure_optional_deferred',
+            reason: 'core_failure_optional_deferred',
+            forceRefresh: Boolean(forceOptionalRefresh),
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+            promptChars: 0,
+            timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+          })
+        })
+        contrastiveTargets = []
+      }
       ;[...overlapTargets.values()].slice(STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT).forEach(({ target }) => {
         const targetKey = normalizeNameToken(target?.name)
         if (!targetKey) return
@@ -7293,9 +7347,11 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         ? pipelineState.proposalStateByCharacter
         : {}
       const proposalEligibility = buildRecurringMainProposalEligibility(stabilized.characters || [])
-      const proposalTargets = proposalEligibility
-        .filter((entry) => entry.eligible)
-        .slice(0, Math.min(STEP3_MAX_PROPOSAL_TARGETS, STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT))
+      const proposalTargets = optionalPassesDeferredForCoreFailure
+        ? []
+        : proposalEligibility
+          .filter((entry) => entry.eligible)
+          .slice(0, Math.min(STEP3_MAX_PROPOSAL_TARGETS, STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT))
       const proposalTargetNames = new Set(proposalTargets.map((entry) => normalizeNameToken(entry?.name)))
       const nextProposalState = {}
       await Promise.all(proposalTargets.map(async (entry) => {
@@ -7374,7 +7430,9 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         const previousEntry = previousProposalState[characterKey] || {}
         nextProposalState[characterKey] = {
           eligibility: entry.eligible ? 'eligible' : 'not_eligible',
-          reason: entry.eligible ? 'proposal_cap_exceeded' : entry.reason || 'usable_prior_or_not_sparse',
+          reason: entry.eligible
+            ? (optionalPassesDeferredForCoreFailure ? 'core_failure_optional_deferred' : 'proposal_cap_exceeded')
+            : entry.reason || 'usable_prior_or_not_sparse',
           options: Array.isArray(previousEntry.options) ? previousEntry.options : [],
           selectedOptionId: previousEntry.selectedOptionId || null,
           approvalStatus: previousEntry.approvalStatus || 'unapproved',
@@ -7395,8 +7453,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             route: 'recurring_main_proposal',
             characterName: entry.name || '',
             passKind: 'optional',
-            skipReason: 'optional_budget_exceeded',
-            reason: 'optional_budget_exceeded',
+            skipReason: optionalPassesDeferredForCoreFailure ? 'core_failure_optional_deferred' : 'optional_budget_exceeded',
+            reason: optionalPassesDeferredForCoreFailure ? 'core_failure_optional_deferred' : 'optional_budget_exceeded',
             forceRefresh: Boolean(forceOptionalRefresh),
             tokenBudget: STEP3_TOKEN_BUDGETS.pass_3_recurring_main_proposal,
             promptChars: 0,
@@ -7417,8 +7475,13 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         name: entry?.name || '',
         stylingSignature: entry?.base_styling_core_en || entry?.styling_description_en || '',
       }))
-      const creativeLaneRunTargets = creativeLaneCharacters.slice(0, STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT)
-      creativeLaneCharacters.slice(STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT).forEach((character) => {
+      const creativeLaneRunTargets = optionalPassesDeferredForCoreFailure
+        ? []
+        : creativeLaneCharacters.slice(0, STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT)
+      const creativeLaneSkippedForPolicy = optionalPassesDeferredForCoreFailure
+        ? creativeLaneCharacters
+        : creativeLaneCharacters.slice(STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT)
+      creativeLaneSkippedForPolicy.forEach((character) => {
         const characterName = character?.name || ''
         const characterKey = normalizeNameToken(characterName)
         if (!characterKey) return
@@ -7435,8 +7498,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           route: 'creative_styling_generation_lane',
           characterName,
           passKind: 'optional',
-          skipReason: 'optional_budget_exceeded',
-          reason: 'optional_budget_exceeded',
+          skipReason: optionalPassesDeferredForCoreFailure ? 'core_failure_optional_deferred' : 'optional_budget_exceeded',
+          reason: optionalPassesDeferredForCoreFailure ? 'core_failure_optional_deferred' : 'optional_budget_exceeded',
           forceRefresh: Boolean(forceOptionalRefresh),
           tokenBudget: STEP3_TOKEN_BUDGETS.pass_2c_creative_styling_generation,
           promptChars: 0,

@@ -25,6 +25,7 @@ import {
   buildWorldReviewCandidatesFromPackets,
   buildWorldReviewCandidatesFromSourceEvidence,
   buildSourceBackedLocationCandidatesFromPackets,
+  isConservativeSourceBackedLocationAnchor,
   materializeFinalLocationRecords,
   repairWorldEvidenceSourceTraceFromPackets,
   summarizeWorldEvidencePromptInput,
@@ -280,7 +281,18 @@ function buildStep3LocalFloorHarness() {
     `const STEP3_MAX_CHARACTER_ANALYSIS_TARGETS = 6`,
     `const STEP3_GLOBAL_PASS_ITEM = '__global__'`,
     `const STEP3_STRUCTURED_PASS_TIMEOUT_MS = 90000`,
-    `function buildSourceBackedLocationCandidatesFromPackets() { return [] }`,
+    `function buildSourceBackedLocationCandidatesFromPackets() { return globalThis.__testSourceBackedLocationCandidates || [] }`,
+    `function isConservativeSourceBackedLocationAnchor(location = {}) {
+      const sourceBlockIds = compactBlockIds(location.sourceBlockIds || location.evidenceBlockIds || [], 8)
+      const route = String(location.route || '').trim()
+      const sourcePass = String(location.sourcePass || '').trim()
+      const candidateRole = String(location.candidateRole || 'location_anchor').trim()
+      const sourceText = [location.name || '', location.evidenceSummary || ''].join(' ')
+      return candidateRole === 'location_anchor'
+        && sourceBlockIds.length > 0
+        && (route === 'world_location_review_source_packet_diagnostics' || sourcePass === 'deterministic_scene_packet_world_locations')
+        && /\\b(?:room|hallway|aisle|landing|rooftop|field|valley|street|road|path|forest|river|shore|deck|dock)\\b/i.test(sourceText)
+    }`,
     `function normalizeNameToken(value = '') { return typeof value === 'string' ? value.trim().toLowerCase() : '' }`,
     `function compactBlockIds(values = [], limit = 8) {
       return [...new Set((Array.isArray(values) ? values : [])
@@ -14079,6 +14091,50 @@ test('source-backed location packet diagnostics extract scene anchors without fi
   assert.ok(!locations.some((location) => /belt|chair|table|coat|object|note/i.test(location.name)))
 })
 
+test('source-backed location packet diagnostics support explicit Scene headings and spatial setting prefixes', () => {
+  const packets = [{
+    sceneId: 'step3_scene_1',
+    blockIds: [0, 1, 2],
+    text: '[0] Scene 1 [1] At the back of a quiet rooftop greenhouse, Mara kneels beside a cracked clay planter. [2] Juno waits near the water tank.',
+    knownCharacterNames: ['Mara', 'Juno'],
+  }, {
+    sceneId: 'step3_scene_2',
+    blockIds: [3, 4],
+    text: '[3] Scene 2 [4] Neither of them leaves the greenhouse.',
+    knownCharacterNames: ['Mara', 'Juno'],
+  }]
+
+  const locations = buildSourceBackedLocationCandidatesFromPackets(packets)
+
+  assert.deepEqual(locations.map((location) => location.name), ['quiet rooftop greenhouse'])
+  assert.deepEqual(locations[0].sourceBlockIds, [1])
+  assert.equal(locations[0].candidateRole, 'location_anchor')
+  assert.equal(locations[0].sourcePass, 'deterministic_scene_packet_world_locations')
+})
+
+test('source-backed location packet diagnostics reject set dressing and abstract locatives without noun deny lists', () => {
+  const packets = [{
+    sceneId: 'scene_table',
+    blockIds: [0],
+    text: '[0] At the back of a small table, Mara waits and writes labels.',
+    knownCharacterNames: ['Mara'],
+  }, {
+    sceneId: 'scene_line',
+    blockIds: [1],
+    text: '[1] Juno stands at the edge of a drawn line before speaking.',
+    knownCharacterNames: ['Juno'],
+  }, {
+    sceneId: 'scene_chair',
+    blockIds: [2],
+    text: '[2] Mara waits at a metal chair while Juno folds the map.',
+    knownCharacterNames: ['Mara', 'Juno'],
+  }]
+
+  const locations = buildSourceBackedLocationCandidatesFromPackets(packets)
+
+  assert.deepEqual(locations, [])
+})
+
 test('free-text packet location candidates do not make the local location floor sufficient', () => {
   const {
     buildWorldLocationFloor,
@@ -14106,6 +14162,156 @@ test('free-text packet location candidates do not make the local location floor 
 
   assert.deepEqual(floor.places, [])
   assert.equal(hasSufficientSourceBackedLocationFloor(floor), false)
+})
+
+test('conservative scene-packet location anchors can satisfy the local location floor', () => {
+  const {
+    buildWorldLocationFloor,
+    hasSufficientSourceBackedLocationFloor,
+  } = buildStep3LocalFloorHarness()
+  globalThis.__testSourceBackedLocationCandidates = [{
+    name: 'quiet rooftop greenhouse',
+    description_en: 'source-backed location anchor',
+    sceneIds: ['step3_scene_1'],
+    sourceBlockIds: [1],
+    sourcePass: 'deterministic_scene_packet_world_locations',
+    route: 'world_location_review_source_packet_diagnostics',
+    candidateRole: 'location_anchor',
+    evidenceSummary: 'At the back of a quiet rooftop greenhouse, Mara kneels beside a cracked clay planter.',
+  }]
+  try {
+    const floor = buildWorldLocationFloor({
+      data: { locations: [] },
+      localWorldCandidates: { places: [], props: [] },
+      blocks: [
+        'Scene 1',
+        'At the back of a quiet rooftop greenhouse, Mara kneels beside a cracked clay planter.',
+      ],
+      sceneBoundedEvidencePackets: [{
+        sceneId: 'step3_scene_1',
+        blockIds: [0, 1],
+        text: '[0] Scene 1 [1] At the back of a quiet rooftop greenhouse, Mara kneels beside a cracked clay planter.',
+      }],
+      scriptHash: 'new-script',
+      priorScriptHash: '',
+    })
+
+    assert.deepEqual(floor.places.map((place) => place.name), ['quiet rooftop greenhouse'])
+    assert.equal(hasSufficientSourceBackedLocationFloor(floor), true)
+  } finally {
+    delete globalThis.__testSourceBackedLocationCandidates
+  }
+})
+
+test('Scenario A app-path equivalent uses source-backed location floor before world API under retry forceRefresh', () => {
+  const {
+    buildWorldLocationFloor,
+    hasSufficientSourceBackedLocationFloor,
+    writeLocalCompletedStructuredPass,
+  } = buildStep3LocalFloorHarness()
+  const script = [
+    'Scene 1',
+    'At the back of a quiet rooftop greenhouse, Mara kneels beside a cracked clay planter and writes short labels on strips of masking tape.',
+    'Juno waits near the water tank, holding a folded map under one arm.',
+    'The two speak very little.',
+    'Mara checks the soil with her fingers, while Juno keeps looking at the skyline through the glass wall.',
+    '',
+    'Scene 2',
+    'The lights flicker.',
+    'Mara reaches for a hanging bulb and stops when the glass roof rattles.',
+    'Juno unfolds the map on a metal bench and points to a route marked in blue pencil.',
+    'The map is old and soft at the corners.',
+    'Mara wipes dirt from her palms and leans closer.',
+    '',
+    'Scene 3',
+    'Rain begins to tap on the glass roof.',
+    'Juno rolls the map and tucks it back under one arm.',
+    'Mara moves the clay planter away from the leaking spot.',
+    'Neither of them leaves the greenhouse.',
+    'The scene ends with both characters standing apart, facing the same patch of rain-dark glass.',
+  ].join('\n')
+  const blocks = script.split(/\n|(?<=[.?!。])\s+/).map((part) => part.trim()).filter(Boolean)
+  const scenes = [
+    { id: 'step3_scene_1', start_block_index: 0, end_block_index: 4, characters: ['Mara', 'Juno'] },
+    { id: 'step3_scene_2', start_block_index: 5, end_block_index: 10, characters: ['Mara', 'Juno'] },
+    { id: 'step3_scene_3', start_block_index: 11, end_block_index: 16, characters: ['Mara', 'Juno'] },
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    script,
+    blocks,
+    scenes,
+    knownCharacters: [{ name: 'Mara' }, { name: 'Juno' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const packetLocations = buildSourceBackedLocationCandidatesFromPackets(packets)
+  globalThis.__testSourceBackedLocationCandidates = packetLocations
+  try {
+    const localLocationFloor = buildWorldLocationFloor({
+      data: { locations: [] },
+      localWorldCandidates: { places: [], props: [] },
+      blocks,
+      sceneBoundedEvidencePackets: packets,
+      scriptHash: 'scenario-a',
+      priorScriptHash: '',
+    })
+    assert.deepEqual(packetLocations.map((location) => location.name), ['quiet rooftop greenhouse'])
+    assert.ok(packetLocations.every(isConservativeSourceBackedLocationAnchor))
+    assert.equal(hasSufficientSourceBackedLocationFloor(localLocationFloor), true)
+
+    const pipelineState = {}
+    const locationEvidenceOutput = {
+      places: localLocationFloor.places.map((place) => ({
+        ...place,
+        sourcePass: 'pass_1b_world_locations',
+        route: 'world_locations_local_floor',
+        candidateRole: place?.candidateRole || 'location_anchor',
+      })),
+      props: [],
+      worldEntityCandidates: [],
+    }
+    writeLocalCompletedStructuredPass({
+      pipelineState,
+      passId: 'pass_1b_world_locations',
+      cacheKey: 'scenario_a_location_retry_force_refresh',
+      payload: locationEvidenceOutput,
+      route: 'world_locations_local_floor',
+      reason: 'source_backed_local_floor_sufficient',
+      forceRefresh: true,
+      tokenBudget: 2048,
+      placeCount: locationEvidenceOutput.places.length,
+    })
+    const diagnostic = pipelineState.passDiagnostics.pass_1b_world_locations.__global__
+    assert.equal(diagnostic.status, 'local_completed')
+    assert.equal(diagnostic.apiCall, false)
+    assert.equal(diagnostic.apiSkipped, true)
+    assert.equal(diagnostic.localFloorUsed, true)
+    assert.equal(diagnostic.forceRefresh, true)
+    assert.equal(diagnostic.route, 'world_locations_local_floor')
+
+    const stabilized = stabilizeStep3Analysis({
+      evidenceAnalysis: {
+        characters: [
+          { name: 'Mara', firstAppearanceBlockId: 1, mentionBlockIds: [1, 4, 7, 10, 14], sceneIds: ['step3_scene_1', 'step3_scene_2', 'step3_scene_3'] },
+          { name: 'Juno', firstAppearanceBlockId: 2, mentionBlockIds: [2, 8, 13], sceneIds: ['step3_scene_1', 'step3_scene_2', 'step3_scene_3'] },
+        ],
+        places: locationEvidenceOutput.places,
+        props: [],
+      },
+      characterDrafts: [
+        { name: 'Mara', biometric_description_en: '', base_styling_core_en: '', styling_description_en: '' },
+        { name: 'Juno', biometric_description_en: '', base_styling_core_en: '', styling_description_en: '' },
+      ],
+      scenes,
+      existingCharacterPriors: [],
+    })
+    const finalLocations = materializeFinalLocationRecords(locationEvidenceOutput.places)
+    assert.ok((stabilized.characters || []).length >= 2)
+    assert.deepEqual((stabilized.characters || []).map((character) => character.name).sort(), ['Juno', 'Mara'])
+    assert.ok(finalLocations.length >= 1)
+    assert.equal(finalLocations[0].name, 'quiet rooftop greenhouse')
+  } finally {
+    delete globalThis.__testSourceBackedLocationCandidates
+  }
 })
 
 test('step3 analysis source retries creative styling lane in compact mode on MAX_TOKENS failure', () => {
@@ -14193,7 +14399,8 @@ test('step3 core pass latency uses local character and location floors before AP
   assert.match(source, /const deterministicLocationReviewCandidates = buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)/)
   assert.match(source, /locationReviewCandidates:/)
   assert.match(source, /free_text_scene_location_candidate_requires_api_or_existing_source_floor/)
-  assert.doesNotMatch(source, /places:\s*buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)/)
+  assert.match(source, /buildSourceBackedLocationCandidatesFromPackets\(sceneBoundedEvidencePackets\)[\s\S]*\.filter\(isConservativeSourceBackedLocationAnchor\)/)
+  assert.match(source, /hasConservativePacketAnchor/)
   assert.doesNotMatch(source, /sourcePacketCount:/)
   assert.match(source, /priorScriptHash:\s*priorStep3CacheMetadata\.scriptHash/)
   assert.match(source, /sourceBackedLocationFloor/)
@@ -14375,10 +14582,15 @@ test('step3 optional review-only passes have timeout and budget skip diagnostics
   assert.match(source, /STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT/)
   assert.match(source, /STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT/)
   assert.match(source, /recordPassSkipped\(/)
+  assert.match(source, /apiSkipped:\s*true/)
   assert.match(source, /skipReason:\s*'optional_budget_exceeded'/)
   assert.match(source, /skipReason:\s*'higher_priority_display_available'/)
   assert.match(source, /forceOptionalRefresh/)
   assert.match(source, /forceRefresh:\s*forceOptionalRefresh/)
+  assert.match(source, /shouldDeferStep3OptionalPassesForCoreFailure/)
+  assert.match(source, /core_failure_optional_deferred/)
+  assert.match(source, /optionalPassesDeferredForCoreFailure\s*=\s*!forceOptionalRefresh\s*&&\s*shouldDeferStep3OptionalPassesForCoreFailure/)
+  assert.match(source, /const creativeLaneRunTargets = optionalPassesDeferredForCoreFailure[\s\S]*\?\s*\[\][\s\S]*creativeLaneCharacters\.slice/)
 })
 
 test('step3 optional biometric recovery skips when current review display is already useful', () => {

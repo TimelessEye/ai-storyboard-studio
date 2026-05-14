@@ -172,9 +172,9 @@ function chunkScriptLikeStep3(script = '') {
 const SCENE_LABEL_PREFIX_RE = /^(scene\s+\d+)\b[\s:.)-]*/i
 const ENUMERATED_LABEL_PREFIX_RE = /^((?:\d+|[A-Z])\.)(?:\s+|$)/i
 const STORY_ACTION_RE = /\b(?:is|are|was|were|be|being|been|wears?|worn|takes?|puts?|removes?|carries?|holds?|opens?|studies?|waits?|stands?|walks?|meets?|leaves?|enters?|looks?|keeps?|stays?|hangs?|places?|drops?|hands?|pockets?)\b/i
-const WORLD_PACKET_PLACE_CUE_RE = /(?:\b(?:room|hallway|aisle|landing|field|valley|camp|army|armies|forces?|battlefield|street|road|path|forest|river|shore|deck|dock|village|palace|courtyard|market|school|hospital)\b|장소|공간|곳|방|집|길목|길\s*(?:위|아래|옆|앞|뒤|로|에|에서|을)|거리|골목|들판|벌판|숲|산속|산길|산\s*(?:위|아래|속|길|에|에서|으로)|강가|강변|강둑|바다|호수|골짜기|계곡|전쟁터|전장|진을\s*쳤|진으로|진영|군대|백성|마을|왕궁|뜰|광장|시장|교실|병실|옥상|계단)/iu
+const WORLD_PACKET_PLACE_CUE_RE = /(?:\b(?:room|hallway|aisle|landing|rooftop|field|valley|camp|army|armies|forces?|battlefield|street|road|path|forest|river|shore|deck|dock|village|palace|courtyard|market|school|hospital)\b|장소|공간|곳|방|집|길목|길\s*(?:위|아래|옆|앞|뒤|로|에|에서|을)|거리|골목|들판|벌판|숲|산속|산길|산\s*(?:위|아래|속|길|에|에서|으로)|강가|강변|강둑|바다|호수|골짜기|계곡|전쟁터|전장|진을\s*쳤|진으로|진영|군대|백성|마을|왕궁|뜰|광장|시장|교실|병실|옥상|계단)/iu
 const WORLD_PACKET_PLACE_CUE_CATEGORY_PATTERNS = [
-  ['generic_place', /(?:\b(?:room|hallway|aisle|landing)\b|장소|공간|곳|방|집|교실|병실|옥상|계단)/iu],
+  ['generic_place', /(?:\b(?:room|hallway|aisle|landing|rooftop)\b|장소|공간|곳|방|집|교실|병실|옥상|계단)/iu],
   ['path_or_street', /(?:\b(?:street|road|path)\b|길목|길\s*(?:위|아래|옆|앞|뒤|로|에|에서|을)|거리|골목)/iu],
   ['field_or_plain', /(?:\bfield\b|들판|벌판)/iu],
   ['terrain_or_valley', /(?:\bvalley\b|골짜기|계곡|산속|산길|산\s*(?:위|아래|속|길|에|에서|으로))/iu],
@@ -739,6 +739,7 @@ function cleanSceneLocationAnchorPhrase(value = '', knownCharacterNames = []) {
     .replace(/\s+/g, ' ')
     .trim()
   phrase = phrase.replace(WORLD_CANDIDATE_LEADING_DETERMINER_RE, '').trim()
+  phrase = phrase.replace(/^(?:back|front|edge|center|centre|middle|corner|side|end)\s+of\s+(?:a|an|the)?\s*/i, '').trim()
   phrase = phrase
     .replace(/\b(?:before|after|while|as|with|and|then|where|when)\b.*$/i, '')
     .replace(/[.:;,\s]+$/g, '')
@@ -758,6 +759,20 @@ function cleanSceneLocationAnchorPhrase(value = '', knownCharacterNames = []) {
   if (words.length === 0 || words.length > 5) return ''
   if (/^[\d\s]+$/.test(phrase)) return ''
   return phrase
+}
+
+export function isConservativeSourceBackedLocationAnchor(location = {}) {
+  const role = compactWorldRole(location?.candidateRole || 'location_anchor') || 'location_anchor'
+  if (role !== 'location_anchor') return false
+  const sourceBlockIds = compactBlockIds(location?.sourceBlockIds || location?.evidenceBlockIds || [], 8)
+  if (sourceBlockIds.length === 0) return false
+  const route = compactText(location?.route || '')
+  const sourcePass = compactText(location?.sourcePass || '')
+  const isPacketDerived = route === 'world_location_review_source_packet_diagnostics'
+    || sourcePass === 'deterministic_scene_packet_world_locations'
+  if (!isPacketDerived) return false
+  const sourceText = `${compactText(location?.name || '')} ${compactText(location?.evidenceSummary || '')}`
+  return WORLD_PACKET_PLACE_CUE_RE.test(sourceText)
 }
 
 export function buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvidencePackets = [], {
@@ -790,7 +805,9 @@ export function buildSourceBackedLocationCandidatesFromPackets(sceneBoundedEvide
       })
     })
   })
-  return Array.from(byKey.values()).slice(0, Math.max(1, Math.min(Number(limit) || 8, 12)))
+  return Array.from(byKey.values())
+    .filter(isConservativeSourceBackedLocationAnchor)
+    .slice(0, Math.max(1, Math.min(Number(limit) || 8, 12)))
 }
 
 function addWorldSourceCandidate(byKey, candidate = {}) {
