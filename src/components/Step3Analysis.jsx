@@ -229,6 +229,7 @@ const STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS = 10 * 1000
 const STEP3_OPTIONAL_PASS_TIMEOUT_MS = 45 * 1000
 const STEP3_SOFT_STUCK_WARNING_MS = 60 * 1000
 const STEP3_LONG_STUCK_WARNING_MS = 180 * 1000
+const STEP3_MANUAL_REANALYSIS_MIN_VISIBLE_MS = 900
 const STEP3_OPTIONAL_RECOVERY_CHARACTER_LIMIT = 3
 const STEP3_OPTIONAL_RECOVERY_GROUP_LIMIT = 6
 const STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT = 2
@@ -6131,6 +6132,15 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
     const forceOptionalRefresh = options && typeof options === 'object' && options.forceOptionalRefresh === true
     const explicitForceFullApiRefresh = options && typeof options === 'object' && options.forceFullApiRefresh === true
     const forceFullApiRefresh = manualReanalysis || explicitForceFullApiRefresh
+    const manualReanalysisVisibleStartedAtMs = Date.now()
+    const ensureManualReanalysisVisible = async () => {
+      if (!manualReanalysis) return
+      const elapsedMs = Date.now() - manualReanalysisVisibleStartedAtMs
+      const remainingMs = STEP3_MANUAL_REANALYSIS_MIN_VISIBLE_MS - elapsedMs
+      if (remainingMs > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, remainingMs))
+      }
+    }
 
     const executionPromise = (async () => {
       if (!apiKey) {
@@ -8387,6 +8397,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       appendStep3RunRecord(pipelineState, runRecord)
       onChange({ ...data, characters: chars, locations: locs, props, step3AnalysisState: pipelineState })
       setAnalysisWarning(warningMessage)
+      await ensureManualReanalysisVisible()
       setStatus('done')
       return runRecord
     } catch (e) {
@@ -8410,6 +8421,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
       setAnalysisError(e.message)
       setAnalysisWarning(null)
       onChange({ ...data, step3AnalysisState: pipelineState })
+      await ensureManualReanalysisVisible()
       setStatus('error')
         return runRecord
       }
