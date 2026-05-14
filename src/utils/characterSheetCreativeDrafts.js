@@ -691,6 +691,42 @@ export function buildCreativeStylingGenerationContext(character = {}, step3Conte
   }
 }
 
+export function hasUsefulCreativeStylingReviewFloorForOptionalSkip(context = {}) {
+  const knownSlots = context?.knownSlots && typeof context.knownSlots === 'object'
+    ? context.knownSlots
+    : (context?.character?.knownSlots && typeof context.character.knownSlots === 'object' ? context.character.knownSlots : {})
+  const lockedKnownFacts = asArray(context?.lockedKnownFacts || context?.character?.lockedKnownFacts)
+    .map((entry) => normalizeText(entry))
+    .filter(Boolean)
+  const reviewHints = uniq([
+    ...lockedKnownFacts,
+    ...asArray(context?.draftHints || context?.character?.draftHints).map((entry) => normalizeText(entry)),
+    ...asArray(context?.priorDraftHints || context?.character?.priorDraftHints).map((entry) => normalizeText(entry)),
+    ...asArray(context?.candidateHints || context?.character?.candidateHints).map((entry) => normalizeText(entry)),
+  ].filter(Boolean))
+  const reviewSlotFlags = mergeStylingKnownSlotFlags(reviewHints)
+  const reviewText = normalizeText(reviewHints.join(' '))
+  const hasHairAxis = Boolean(normalizeText(knownSlots?.hair_axis)) || reviewSlotFlags.hair_axis
+  const hasGarmentAxis = Boolean(normalizeText(knownSlots?.garment_silhouette_axis))
+    || reviewSlotFlags.garment_silhouette_axis
+    || /\bwears?\b/i.test(reviewText)
+  const hasPaletteAxis = Boolean(normalizeText(knownSlots?.palette_family)) || reviewSlotFlags.palette_family
+  const hasInvariantAxis = Boolean(normalizeText(knownSlots?.invariant_design_notes)) || reviewSlotFlags.invariant_design_notes
+  const stableAxisCount = [
+    hasHairAxis,
+    hasGarmentAxis,
+    hasPaletteAxis || hasInvariantAxis,
+  ].filter(Boolean).length
+  const missingStableAxisCount = 3 - stableAxisCount
+  const hasEnoughReviewText = reviewText.length >= 40 && textTokenCount(reviewText) >= 6
+  return Boolean(
+    hasEnoughReviewText
+    && hasGarmentAxis
+    && stableAxisCount >= 2
+    && missingStableAxisCount <= 1
+  )
+}
+
 function isPlaceholderOnlyCreativeDraftText(value = '') {
   const text = normalizeText(value).toLowerCase()
   if (!text) return true

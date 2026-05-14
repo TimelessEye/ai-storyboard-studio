@@ -75,6 +75,7 @@ import {
   collectCreativeDraftCandidates,
   createCreativeDraftSourceScriptHash,
   getCreativeDraftPrimaryReviewCandidate,
+  hasUsefulCreativeStylingReviewFloorForOptionalSkip,
   mergeCharacterSheetCreativeDrafts,
   sanitizeCreativeDraftsForAuthorityInput,
 } from '../utils/characterSheetCreativeDrafts'
@@ -233,6 +234,9 @@ const STEP3_OPTIONAL_RECOVERY_GROUP_LIMIT = 6
 const STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT = 2
 const STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT = 2
 const STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT = 4
+const STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_CHARACTER_LIMIT = 3
+const STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_SCENE_LIMIT = 4
+const STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_BLOCK_LIMIT = 36
 const STEP3_OPTIONAL_PASS_IDS = new Set([
   'pass_2r_biometric_recovery',
   'pass_3_recurring_main_proposal',
@@ -3360,6 +3364,85 @@ function shouldRunBiometricRecovery({
   return true
 }
 
+function isShortScriptOptionalEconomyEligible({
+  characterCount = 0,
+  sceneCount = 0,
+  blockCount = 0,
+  forceOptionalRefresh = false,
+} = {}) {
+  if (forceOptionalRefresh) return false
+  if (characterCount <= 0 || characterCount > STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_CHARACTER_LIMIT) return false
+  if (sceneCount > STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_SCENE_LIMIT) return false
+  if (blockCount > STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_BLOCK_LIMIT) return false
+  return true
+}
+
+function shouldSkipShortSparseBiometricRecovery({
+  shortScriptOptionalEconomy = false,
+  characterEvidence = {},
+  priorCharacter = null,
+} = {}) {
+  if (!shortScriptOptionalEconomy) return false
+  const evidenceStrength = identityEvidenceStrength(characterEvidence)
+  const hasPriorAnchor = Boolean(
+    (getCharacterSheetApprovedBiometricProse(priorCharacter || {}) || '').trim()
+    || (priorCharacter?.sheet_biometric_description_en || '').trim()
+  )
+  return !hasPriorAnchor && evidenceStrength === 0
+}
+
+function recordBiometricRecoverySkippedForPolicy({
+  pipelineState,
+  characterKey = '',
+  characterName = '',
+  route = 'biometric_recovery',
+  scriptHash = '',
+  settingsHash = '',
+  recoveryTargetSlots = [],
+  skipReason = 'short_sparse_no_source_backed_identity_evidence',
+  forceRefresh = false,
+  onProgress = null,
+}) {
+  if (!pipelineState || !characterKey) return
+  const itemKey = `${characterKey}:${route}:${skipReason}`
+  recordPassSkipped(pipelineState, 'pass_2r_biometric_recovery', itemKey, buildPassCacheKey({
+    passId: 'pass_2r_biometric_recovery',
+    scriptHash,
+    settingsHash,
+    extraHash: simpleHash({
+      version: STEP3_PASS_VERSIONS.pass_2r_biometric_recovery,
+      character: characterKey,
+      route,
+      skippedTargets: recoveryTargetSlots,
+      reason: skipReason,
+    }),
+  }), {
+    route,
+    characterName,
+    recoveryTargets: recoveryTargetSlots,
+    passKind: 'optional',
+    skipReason,
+    reason: skipReason,
+    forceRefresh: Boolean(forceRefresh),
+    tokenBudget: STEP3_TOKEN_BUDGETS.pass_2r_biometric_recovery,
+    promptChars: 0,
+    timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+  })
+  if (typeof onProgress === 'function') {
+    onProgress({
+      type: 'completed',
+      passId: 'pass_2r_biometric_recovery',
+      route,
+      characterName,
+      currentPassLabel: getStep3PassLabel('pass_2r_biometric_recovery', route),
+      status: 'skipped',
+      finishReason: 'SKIPPED',
+      cacheHit: false,
+      apiCall: false,
+    })
+  }
+}
+
 function getBiometricReviewAvailabilityText(character = {}) {
   return compactDisplayText(getCharacterSheetAuthorityReviewBiometricDisplay(character))
 }
@@ -5960,14 +6043,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
   // 1차 분석 — AI로 인물·장소 추출
   const runAnalysis = useCallback(async (options = {}) => {
     if (runAnalysisInFlightRef.current) {
-      if (statusRef.current === 'analyzing') {
-        return runAnalysisInFlightRef.current
+      if (statusRef.current !== 'analyzing') {
+        setAnalysisClockNow(Date.now())
+        setStatus('analyzing')
       }
-      runAnalysisInFlightRef.current = null
+      return runAnalysisInFlightRef.current
     }
     const forceRefresh = options && typeof options === 'object' && options.forceRefresh === true
+    const manualReanalysis = options && typeof options === 'object' && options.trigger === 'manual_reanalysis'
     const forceOptionalRefresh = options && typeof options === 'object' && options.forceOptionalRefresh === true
-    const forceFullApiRefresh = options && typeof options === 'object' && options.forceFullApiRefresh === true
+    const forceFullApiRefresh = manualReanalysis || (options && typeof options === 'object' && options.forceFullApiRefresh === true)
 
     const executionPromise = (async () => {
       if (!apiKey) {
@@ -7104,6 +7189,12 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         resolvedDraftCharacters.map((character) => [normalizeNameToken(character?.name), character])
       )
       const stabilizedCharacters = Array.isArray(stabilized.characters) ? stabilized.characters : []
+      const shortScriptOptionalEconomy = isShortScriptOptionalEconomyEligible({
+        characterCount: analysisCharacterIndexEntries.length || stabilizedCharacters.length,
+        sceneCount: analysisScenes.length,
+        blockCount: blocks.length,
+        forceOptionalRefresh,
+      })
       const overlapTargets = new Map()
       for (let leftIndex = 0; leftIndex < stabilizedCharacters.length; leftIndex += 1) {
         for (let rightIndex = leftIndex + 1; rightIndex < stabilizedCharacters.length; rightIndex += 1) {
@@ -7183,6 +7274,44 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         })
         contrastiveTargets = []
       }
+      const contrastiveTargetsSkippedForShortSparse = []
+      contrastiveTargets = contrastiveTargets.filter(({ target }) => {
+        const targetKey = normalizeNameToken(target?.name)
+        if (!targetKey) return false
+        const targetEvidence = evidenceByName.get(targetKey) || {}
+        const priorCharacter = resolveCharacterPrior(targetEvidence, authorityInputCharacters, analysisScenes)
+        if (!shouldSkipShortSparseBiometricRecovery({
+          shortScriptOptionalEconomy,
+          characterEvidence: targetEvidence,
+          priorCharacter,
+        })) {
+          return true
+        }
+        const targetDraft = draftByName.get(targetKey) || {}
+        const contrastiveTargetSlots = collectBiometricRecoveryTargets(target?.biometric_description_en || targetDraft?.biometric_description_en || '')
+        contrastiveTargetsSkippedForShortSparse.push({
+          target,
+          targetKey,
+          recoveryTargetSlots: contrastiveTargetSlots.length > 0
+            ? contrastiveTargetSlots
+            : ['faceStructureHintEn', 'eyeConstructionHintEn', 'bodyFrameHintEn'],
+        })
+        return false
+      })
+      contrastiveTargetsSkippedForShortSparse.forEach(({ target, targetKey, recoveryTargetSlots }) => {
+        recordBiometricRecoverySkippedForPolicy({
+          pipelineState,
+          characterKey: `${targetKey}:contrastive`,
+          characterName: target?.name || '',
+          route: 'contrastive_biometric_recovery',
+          scriptHash,
+          settingsHash,
+          recoveryTargetSlots,
+          skipReason: 'short_sparse_no_source_backed_identity_evidence',
+          forceRefresh: forceOptionalRefresh,
+          onProgress: updateStep3Progress,
+        })
+      })
       ;[...overlapTargets.values()].slice(STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT).forEach(({ target }) => {
         const targetKey = normalizeNameToken(target?.name)
         if (!targetKey) return
@@ -7582,6 +7711,45 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           sourceModel: 'gemini-2.5-flash',
           promptVersion: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
         })
+        if (
+          shortScriptOptionalEconomy
+          && hasUsefulCreativeStylingReviewFloorForOptionalSkip(creativeContext)
+        ) {
+          recordPassSkipped(pipelineState, CREATIVE_STYLING_LANE_PASS_ID, characterKey, buildPassCacheKey({
+            passId: CREATIVE_STYLING_LANE_PASS_ID,
+            scriptHash,
+            settingsHash,
+            extraHash: simpleHash({
+              version: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,
+              character: characterKey,
+              reason: 'short_sparse_core_styling_review_floor',
+              knownSlots: creativeContext?.knownSlots || {},
+              unknownStylingSlots: creativeContext?.unknownStylingSlots || [],
+            }),
+          }), {
+            route: 'creative_styling_generation_lane',
+            characterName,
+            passKind: 'optional',
+            skipReason: 'short_sparse_core_styling_review_floor',
+            reason: 'short_sparse_core_styling_review_floor',
+            forceRefresh: Boolean(forceOptionalRefresh),
+            tokenBudget: STEP3_TOKEN_BUDGETS.pass_2c_creative_styling_generation,
+            promptChars: 0,
+            timeoutMs: STEP3_OPTIONAL_PASS_TIMEOUT_MS,
+          })
+          updateStep3Progress({
+            type: 'completed',
+            passId: CREATIVE_STYLING_LANE_PASS_ID,
+            route: 'creative_styling_generation_lane',
+            characterName,
+            currentPassLabel: getStep3PassLabel(CREATIVE_STYLING_LANE_PASS_ID, 'creative_styling_generation_lane'),
+            status: 'skipped',
+            finishReason: 'SKIPPED',
+            cacheHit: false,
+            apiCall: false,
+          })
+          return
+        }
         if (!Array.isArray(creativeContext?.unknownStylingSlots) || creativeContext.unknownStylingSlots.length === 0) return
         const creativeCacheBase = {
           version: STEP3_PASS_VERSIONS.pass_2c_creative_styling_generation,

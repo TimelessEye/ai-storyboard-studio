@@ -139,6 +139,7 @@ import {
   createEmptyCharacterSheetCreativeDrafts,
   generateCreativeStylingDraftCandidates,
   getCreativeDraftPrimaryReviewCandidate,
+  hasUsefulCreativeStylingReviewFloorForOptionalSkip,
   mergeCharacterSheetCreativeDrafts,
   normalizeCreativeDraftCandidate,
   hasCreativeDraftAuthorityLeak,
@@ -9217,14 +9218,18 @@ test('step3 analysis source records structured actual app-path run diagnostics',
   assert.match(source, /precisionSanityGate:/)
 })
 
-test('step3 manual reanalysis clears stale in-flight refs outside analyzing state', () => {
+test('step3 manual reanalysis surfaces analyzing state and bypasses same-script core floors', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /const statusRef = useRef\(status\)/)
   assert.match(source, /statusRef\.current = status/)
-  assert.match(source, /if \(runAnalysisInFlightRef\.current\) \{\s*if \(statusRef\.current === 'analyzing'\) \{\s*return runAnalysisInFlightRef\.current\s*\}\s*runAnalysisInFlightRef\.current = null/s)
+  assert.match(source, /if \(runAnalysisInFlightRef\.current\) \{\s*if \(statusRef\.current !== 'analyzing'\) \{\s*setAnalysisClockNow\(Date\.now\(\)\)\s*setStatus\('analyzing'\)\s*\}\s*return runAnalysisInFlightRef\.current\s*\}/s)
+  assert.match(source, /const manualReanalysis = options && typeof options === 'object' && options\.trigger === 'manual_reanalysis'/)
+  assert.match(source, /const forceFullApiRefresh = manualReanalysis \|\| \(options && typeof options === 'object' && options\.forceFullApiRefresh === true\)/)
+  assert.match(source, /const sameScriptCoreFloorEnabled = sameScriptPriorAvailable && !forceFullApiRefresh/)
   assert.match(source, /const handleManualReanalysis = useCallback/)
   assert.match(source, /event\?\.preventDefault\?\.\(\)/)
   assert.match(source, /event\?\.stopPropagation\?\.\(\)/)
+  assert.match(source, /runAnalysis\(\{ trigger: 'manual_reanalysis', forceRefresh: true \}\)/)
   assert.match(source, /onClick=\{handleManualReanalysis\}/)
   assert.match(source, /type="button"[\s\S]*?onClick=\{handleManualReanalysis\}/)
   assert.match(source, /const initialProgress = \{/)
@@ -14581,16 +14586,47 @@ test('step3 optional review-only passes have timeout and budget skip diagnostics
   assert.match(source, /STEP3_OPTIONAL_CONTRASTIVE_TARGET_LIMIT/)
   assert.match(source, /STEP3_OPTIONAL_PROPOSAL_TARGET_LIMIT/)
   assert.match(source, /STEP3_OPTIONAL_CREATIVE_TARGET_LIMIT/)
+  assert.match(source, /STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_CHARACTER_LIMIT/)
+  assert.match(source, /STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_SCENE_LIMIT/)
+  assert.match(source, /STEP3_SHORT_SCRIPT_OPTIONAL_ECONOMY_BLOCK_LIMIT/)
   assert.match(source, /recordPassSkipped\(/)
   assert.match(source, /apiSkipped:\s*true/)
   assert.match(source, /skipReason:\s*'optional_budget_exceeded'/)
   assert.match(source, /skipReason:\s*'higher_priority_display_available'/)
+  assert.match(source, /skipReason:\s*'short_sparse_no_source_backed_identity_evidence'/)
+  assert.match(source, /skipReason:\s*'short_sparse_core_styling_review_floor'/)
   assert.match(source, /forceOptionalRefresh/)
   assert.match(source, /forceRefresh:\s*forceOptionalRefresh/)
   assert.match(source, /shouldDeferStep3OptionalPassesForCoreFailure/)
   assert.match(source, /core_failure_optional_deferred/)
+  assert.match(source, /isShortScriptOptionalEconomyEligible/)
+  assert.match(source, /shouldSkipShortSparseBiometricRecovery/)
+  assert.match(source, /hasUsefulCreativeStylingReviewFloorForOptionalSkip\(creativeContext\)/)
   assert.match(source, /optionalPassesDeferredForCoreFailure\s*=\s*!forceOptionalRefresh\s*&&\s*shouldDeferStep3OptionalPassesForCoreFailure/)
   assert.match(source, /const creativeLaneRunTargets = optionalPassesDeferredForCoreFailure[\s\S]*\?\s*\[\][\s\S]*creativeLaneCharacters\.slice/)
+})
+
+test('short sparse optional economy treats useful core styling review as sufficient for creative lane skip', () => {
+  const context = buildCreativeStylingGenerationContext({
+    name: 'Ari',
+    base_styling_core_en: 'Shoulder-length dark hair with grouped masses, a simple fitted long-sleeved top, dark trousers, and flat shoes.',
+  }, {
+    characterName: 'Ari',
+    characterEvidence: {},
+    customStyleDescription: 'quiet contemporary style',
+  })
+
+  assert.equal(hasUsefulCreativeStylingReviewFloorForOptionalSkip(context), true)
+
+  const weakContext = buildCreativeStylingGenerationContext({
+    name: 'Bo',
+    base_styling_core_en: 'Styling unobserved.',
+  }, {
+    characterName: 'Bo',
+    characterEvidence: {},
+  })
+
+  assert.equal(hasUsefulCreativeStylingReviewFloorForOptionalSkip(weakContext), false)
 })
 
 test('step3 optional biometric recovery skips when current review display is already useful', () => {
