@@ -11,6 +11,7 @@ import {
 } from './characterSheetAuthorityV2.js'
 import {
   getCreativeDraftPrimaryReviewCandidate,
+  getSourceBackedReviewDisplayCandidate,
   sanitizeCreativeDraftsForAuthorityInput,
 } from './characterSheetCreativeDrafts.js'
 
@@ -584,6 +585,43 @@ export function mapAuthorityDecisionToProjectionStateful({
 
 export function applyMaterializedCharacterSheetAuthorityStateful(character = {}, context = {}) {
   const materialized = materializeAuthority(character, context)
+  const sourceBackedStylingReview = getSourceBackedReviewDisplayCandidate(character, 'styling', context)
+  const diagnostics = {
+    ...(materialized.diagnostics && typeof materialized.diagnostics === 'object' ? materialized.diagnostics : {}),
+    reviewDisplay: {
+      ...(materialized.diagnostics?.reviewDisplay || {}),
+      styling: materialized.approvedPrompt?.styling
+        ? (materialized.diagnostics?.reviewDisplay?.styling || '')
+        : (
+          materialized.diagnostics?.reviewDisplay?.styling
+          || sourceBackedStylingReview.reviewSummary
+          || ''
+        ),
+    },
+    candidateDisplay: {
+      ...(materialized.diagnostics?.candidateDisplay || {}),
+      styling: materialized.approvedPrompt?.styling
+        ? (materialized.diagnostics?.candidateDisplay?.styling || '')
+        : (
+          materialized.diagnostics?.candidateDisplay?.styling
+          || sourceBackedStylingReview.reviewSummary
+          || ''
+        ),
+    },
+    sourceBackedReviewDisplay: {
+      ...(materialized.diagnostics?.sourceBackedReviewDisplay || {}),
+      styling: sourceBackedStylingReview.hasCandidate
+        ? {
+          reviewSummary: sourceBackedStylingReview.reviewSummary,
+          displayProvenance: sourceBackedStylingReview.displayProvenance,
+          sourcePass: sourceBackedStylingReview.sourcePass,
+          candidateIds: sourceBackedStylingReview.candidateIds,
+          evidenceBlockIds: sourceBackedStylingReview.evidenceBlockIds,
+          authorityLevel: 'review_only',
+        }
+        : null,
+    },
+  }
   return {
     ...character,
     ...materialized.legacyFields,
@@ -602,7 +640,7 @@ export function applyMaterializedCharacterSheetAuthorityStateful(character = {},
       character,
     }),
     characterSheetAuthorityV2: {
-      diagnostics: materialized.diagnostics,
+      diagnostics,
       runFlags: materialized.runFlags,
     },
   }
@@ -805,6 +843,9 @@ function isBodyScaleOnlyStylingFragment(value = '') {
 }
 
 function normalizeReviewDisplayClause(value = '', removableLayers = [], { allowRemovableLayer = false } = {}) {
+  if (/^Source-backed review cue\s*:/i.test(normalizeText(value))) {
+    return normalizeReviewOnlyDisplayArtifacts(value)
+  }
   let normalized = normalizeReviewOnlyDisplayArtifacts(sanitizePrimaryStylingHeadline(value, removableLayers, { allowRemovableLayer }))
   if (!normalized) return ''
   normalized = normalizeReviewOnlyDisplayArtifacts(normalized.replace(/\bAI draft\s*:[\s\S]*?(?=\bRemovable layers?\s*:|$)/gi, ''))

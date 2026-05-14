@@ -117,6 +117,7 @@ import {
   hasBiometricReviewDisplayHygieneIssue,
   normalizeBiometricReviewOnlyDisplayArtifacts,
   enrichCharacterEquipmentEvidenceFromBlocks,
+  applyMaterializedCharacterSheetAuthorityStateful,
   mapAuthorityDecisionToProjectionStateful,
   STYLING_PROJECTION_MODES,
   stabilizeStep3Analysis,
@@ -139,6 +140,7 @@ import {
   createEmptyCharacterSheetCreativeDrafts,
   generateCreativeStylingDraftCandidates,
   getCreativeDraftPrimaryReviewCandidate,
+  getSourceBackedReviewDisplayCandidate,
   hasUsefulCreativeStylingReviewFloorForOptionalSkip,
   mergeCharacterSheetCreativeDrafts,
   normalizeCreativeDraftCandidate,
@@ -398,6 +400,11 @@ function buildStep3ShortSparseCoreFloorHarness() {
         || ''
       ).trim()
     }`,
+    `function truncatePromptText(value = '', maxChars = 600) {
+      const text = typeof value === 'string' ? value.trim() : ''
+      if (!text || text.length <= maxChars) return text
+      return text.slice(0, Math.max(0, maxChars - 3)).trim() + '...'
+    }`,
     `function normalizeNameToken(value = '') { return typeof value === 'string' ? value.trim().toLowerCase() : '' }`,
     `function compactBlockIds(values = [], limit = 8) {
       return [...new Set((Array.isArray(values) ? values : [])
@@ -428,6 +435,7 @@ function buildStep3ShortSparseCoreFloorHarness() {
     extractFunctionSource(source, 'buildPriorRemovableLayerEvidenceCandidates'),
     extractFunctionSource(source, 'buildPriorEquipmentReviewEvidenceCandidates'),
     extractFunctionSource(source, 'mergePriorEvidenceCandidates'),
+    extractFunctionSource(source, 'buildShortScriptSourceVisualCandidates'),
     extractFunctionSource(source, 'buildFallbackCharacterEvidenceFromIndex'),
     extractFunctionSource(source, 'buildSameScriptCharacterEvidenceFloorPayload'),
     extractFunctionSource(source, 'buildCharacterSynthesisFallbackDraft'),
@@ -447,6 +455,7 @@ function buildStep3ShortSparseCoreFloorHarness() {
     }`,
     `function isStep3OptionalPass() { return false }`,
     `function getStep3PassTimeoutMs(passId = '') {
+      if (passId === 'pass_1a_character_evidence') return STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS
       return passId === 'pass_2_character_synthesis' ? STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS : STEP3_STRUCTURED_PASS_TIMEOUT_MS
     }`,
     `function getStep3PassLabel(passId = '', route = '') { return route || passId }`,
@@ -480,9 +489,16 @@ function buildStep3ShortSparseCoreFloorHarness() {
       if (shouldUseShortSparseCharacterEvidenceFloor({ shortScriptCoreEconomy, indexEntry, priorCharacter })) {
         const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks, priorCharacter)
         const floorCharacter = Array.isArray(floorPayload?.characters) ? floorPayload.characters[0] : null
+        const hasSourceVisualCue = compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4).length > 0
+        const floorRoute = hasSourceVisualCue
+          ? 'character_evidence_short_source_floor'
+          : 'character_evidence_short_sparse_floor'
+        const floorReason = hasSourceVisualCue
+          ? 'short_script_source_visual_evidence_floor'
+          : 'short_sparse_no_source_visual_evidence'
         const shortSparseFloorPayload = {
           characters: floorCharacter
-            ? [{ ...floorCharacter, route: 'character_evidence_short_sparse_floor' }]
+            ? [{ ...floorCharacter, route: floorRoute }]
             : [],
         }
         writeLocalCompletedStructuredPass({
@@ -491,8 +507,8 @@ function buildStep3ShortSparseCoreFloorHarness() {
           itemKey: normalizeNameToken(indexEntry?.name || indexEntry?.label || 'character'),
           cacheKey: 'evidence_cache',
           payload: shortSparseFloorPayload,
-          route: 'character_evidence_short_sparse_floor',
-          reason: 'short_sparse_no_source_visual_evidence',
+          route: floorRoute,
+          reason: floorReason,
           forceRefresh: Boolean(options.forceRefresh),
           tokenBudget: STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
         })
@@ -12352,6 +12368,186 @@ test('sleeveless dress is retained as weak creative draft and does not become ap
   assert.equal(materialized.stylingDecision.lifecycle, 'needs_review')
 })
 
+function buildShortSourceDraftCharacter({
+  name = 'Ari',
+  description = 'Ari wears a red rain jacket over a navy school uniform.',
+  blockId = 1,
+  sourceEvidenceKind = 'short_script_explicit_visual_block',
+  ownerStatus = 'review_only',
+  detailTier = 'A',
+} = {}) {
+  const pipelineState = {
+    passOutputs: {
+      pass_1a_character_evidence: {
+        [name.toLowerCase()]: {
+          payload: {
+            characters: [{
+              name,
+              recurringDefaultCandidates: [],
+              removableLayerCandidates: [{
+                layer_id: `${name.toLowerCase()}_source_visual_block_1`,
+                description_en: description,
+                category: 'source_visual_context',
+                ownerStatus,
+                evidenceBlockIds: Number.isInteger(blockId) ? [blockId] : [],
+                sceneIds: ['scene_1'],
+                sourceEvidenceKind,
+              }],
+            }],
+          },
+        },
+      },
+    },
+  }
+  const drafts = collectCreativeDraftCandidates({ name }, {
+    pipelineState,
+    characterName: name,
+    characterId: `char_${name.toLowerCase()}`,
+    runId: `run_${name.toLowerCase()}`,
+    sourceScriptHash: 'short_source_script',
+    detailTier,
+  })
+  return {
+    name,
+    id: `char_${name.toLowerCase()}`,
+    biometric_description_en: '',
+    base_styling_core_en: '',
+    styling_description_en: '',
+    characterSheetPrincipleState: { detailTier },
+    characterSheetCreativeDrafts: drafts,
+  }
+}
+
+test('short-source floor evidence is preserved in review-only read path without authority promotion', () => {
+  const character = buildShortSourceDraftCharacter({
+    name: 'Ari',
+    description: 'Ari wears a red rain jacket over a navy school uniform.',
+  })
+  const sourceReview = getSourceBackedReviewDisplayCandidate(character, 'styling')
+  assert.equal(sourceReview.hasCandidate, true)
+  assert.match(sourceReview.reviewSummary, /Source-backed review cue/i)
+  assert.match(sourceReview.reviewSummary, /red rain jacket|navy school uniform/i)
+
+  const updated = applyMaterializedCharacterSheetAuthorityStateful(character, { detailTier: 'A' })
+  assert.match(updated.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || '', /red rain jacket|navy school uniform/i)
+  assert.match(updated.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.styling || '', /Source-backed review cue/i)
+  assert.equal(updated.characterSheetVariantProjection?.selectedValue || '', '')
+  assert.equal(updated.characterSheetAuthorityV2?.styling?.selectedValue || '', '')
+  assert.equal(updated.characterSheetAuthorityV2?.approvedPrompt?.styling || '', '')
+  assert.equal(updated.base_styling_core_en || '', '')
+  assert.equal(updated.styling_description_en || '', '')
+  assert.equal(updated.characterSheetAuthorityV2?.diagnostics?.sourceBackedReviewDisplay?.styling?.authorityLevel, 'review_only')
+})
+
+test('two-person short-source evidence preserves separate review-only read paths', () => {
+  const pipelineState = {
+    passOutputs: {
+      pass_1a_character_evidence: {
+        mina: {
+          payload: {
+            characters: [{
+              name: 'Mina',
+              removableLayerCandidates: [{
+                layer_id: 'mina_short_source_visual_1',
+                description_en: 'Mina wears a saffron rain shell over a plain black dress.',
+                category: 'source_visual_context',
+                ownerStatus: 'review_only',
+                evidenceBlockIds: [11],
+                sceneIds: ['scene_1'],
+                sourceEvidenceKind: 'short_script_explicit_visual_block',
+              }],
+            }],
+          },
+        },
+        theo: {
+          payload: {
+            characters: [{
+              name: 'Theo',
+              removableLayerCandidates: [{
+                layer_id: 'theo_short_source_visual_1',
+                description_en: 'Theo wears a slate work jacket over a faded utility shirt.',
+                category: 'source_visual_context',
+                ownerStatus: 'review_only',
+                evidenceBlockIds: [12],
+                sceneIds: ['scene_1'],
+                sourceEvidenceKind: 'short_script_explicit_visual_block',
+              }],
+            }],
+          },
+        },
+      },
+    },
+  }
+  const buildCharacter = (name) => {
+    const drafts = collectCreativeDraftCandidates({ name }, {
+      pipelineState,
+      characterName: name,
+      characterId: `char_${name.toLowerCase()}`,
+      runId: 'run_two_person_short_source',
+      sourceScriptHash: 'two_person_short_source_script',
+      detailTier: 'A',
+    })
+    return applyMaterializedCharacterSheetAuthorityStateful({
+      name,
+      id: `char_${name.toLowerCase()}`,
+      biometric_description_en: '',
+      base_styling_core_en: '',
+      styling_description_en: '',
+      characterSheetPrincipleState: { detailTier: 'A' },
+      characterSheetCreativeDrafts: drafts,
+    }, { detailTier: 'A' })
+  }
+
+  const mina = buildCharacter('Mina')
+  const theo = buildCharacter('Theo')
+  const minaReview = mina.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || ''
+  const theoReview = theo.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || ''
+  assert.match(minaReview, /saffron rain shell|plain black dress/i)
+  assert.doesNotMatch(minaReview, /slate work jacket|faded utility shirt/i)
+  assert.match(theoReview, /slate work jacket|faded utility shirt/i)
+  assert.doesNotMatch(theoReview, /saffron rain shell|plain black dress/i)
+  assert.equal(mina.base_styling_core_en || '', '')
+  assert.equal(theo.base_styling_core_en || '', '')
+  assert.equal(mina.characterSheetAuthorityV2?.approvedPrompt?.styling || '', '')
+  assert.equal(theo.characterSheetAuthorityV2?.approvedPrompt?.styling || '', '')
+})
+
+test('short-source carried prop plus wardrobe clause stays review-only and off render prompt inputs', () => {
+  const character = applyMaterializedCharacterSheetAuthorityStateful(buildShortSourceDraftCharacter({
+    name: 'Nora',
+    description: 'Nora wears a blue field coat and carries a sealed metal case in both hands.',
+  }), { detailTier: 'A' })
+  assert.match(character.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || '', /blue field coat/i)
+  assert.match(character.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || '', /sealed metal case/i)
+  assert.equal(character.characterSheetAuthorityV2?.approvedPrompt?.styling || '', '')
+  assert.equal(character.characterSheetAuthorityV2?.legacyFields?.base_styling_core_en || '', '')
+
+  const prompt = getResolvedCharacterPromptDescription(character, { id: 'scene_1', render_state: { characters: {} } })
+  assert.doesNotMatch(prompt, /blue field coat|sealed metal case/i)
+})
+
+test('source-thin short script does not fabricate review display material', () => {
+  const character = applyMaterializedCharacterSheetAuthorityStateful(buildShortSourceDraftCharacter({
+    name: 'Lio',
+    description: 'Lio enters.',
+    blockId: null,
+    sourceEvidenceKind: '',
+  }), { detailTier: 'A' })
+  assert.equal(character.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || '', '')
+  assert.equal(character.characterSheetAuthorityV2?.diagnostics?.candidateDisplay?.styling || '', '')
+  assert.equal(character.base_styling_core_en || '', '')
+})
+
+test('Korean short-source visual evidence is preserved by provenance metadata, not noun allowlists', () => {
+  const character = applyMaterializedCharacterSheetAuthorityStateful(buildShortSourceDraftCharacter({
+    name: 'Jin',
+    description: '진은 비에 젖은 긴 외투를 입고 좁은 계단참에 선다.',
+  }), { detailTier: 'A' })
+  assert.match(character.characterSheetAuthorityV2?.diagnostics?.reviewDisplay?.styling || '', /진은 비에 젖은 긴 외투/)
+  assert.equal(character.characterSheetAuthorityV2?.approvedPrompt?.styling || '', '')
+  assert.equal(character.base_styling_core_en || '', '')
+})
+
 test('pass_2r recovery candidates remain creative drafts and never become biometric facts', () => {
   const pipelineState = {
     passOutputs: {
@@ -14555,8 +14751,12 @@ test('step3 fallback-safe core passes use fast timeout ceilings instead of chain
   assert.match(timeoutBody, /passId === 'pass_1b_world_locations'/)
   assert.match(timeoutBody, /passId === 'pass_1b_world_evidence'/)
   assert.match(timeoutBody, /return STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS/)
+  assert.match(timeoutBody, /passId === 'pass_1a_character_evidence'/)
+  assert.match(timeoutBody, /character_evidence_short_/)
   assert.match(timeoutBody, /passId === 'pass_2_character_synthesis'/)
   assert.match(timeoutBody, /return STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS/)
+  assert.match(source, /timeoutMs:\s*shortScriptCoreEconomy\s*\?\s*STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS\s*:\s*null/)
+  assert.match(source, /route:\s*'character_evidence_short_api_guard'/)
 })
 
 test('step3 core pass latency uses local character and location floors before API', () => {
@@ -14776,7 +14976,7 @@ test('step3 short sparse core economy records local evidence and synthesis floor
   assert.equal(synthesisDiagnostic.localFloorUsed, true)
 })
 
-test('step3 short sparse core economy does not use the evidence floor when explicit wardrobe evidence exists', () => {
+test('step3 short sparse core economy keeps explicit wardrobe evidence on a local source floor', () => {
   const harness = buildStep3ShortSparseCoreFloorHarness()
   const indexEntry = {
     name: 'Ari',
@@ -14790,7 +14990,7 @@ test('step3 short sparse core economy does not use the evidence floor when expli
     shortScriptCoreEconomy: true,
     indexEntry,
     priorCharacter: null,
-  }), false)
+  }), true)
   assert.equal(harness.shouldUseShortSparseCharacterSynthesisFloor({
     shortScriptCoreEconomy: true,
     characterEvidence: {
@@ -14801,8 +15001,19 @@ test('step3 short sparse core economy does not use the evidence floor when expli
 
   const result = harness.runShortSparseCoreFloorScenario({ indexEntry })
   assert.equal(result.shortScriptCoreEconomy, true)
-  assert.equal(result.pipelineState.passDiagnostics?.pass_1a_character_evidence, undefined)
-  assert.equal(result.pipelineState.passDiagnostics?.pass_2_character_synthesis, undefined)
+  const evidenceDiagnostic = result.pipelineState.passDiagnostics.pass_1a_character_evidence.ari
+  assert.equal(evidenceDiagnostic.status, 'local_completed')
+  assert.equal(evidenceDiagnostic.route, 'character_evidence_short_source_floor')
+  assert.equal(evidenceDiagnostic.timeoutMs, 15000)
+  assert.equal(evidenceDiagnostic.reason, 'short_script_source_visual_evidence_floor')
+  assert.equal(evidenceDiagnostic.apiSkipped, true)
+  assert.equal(evidenceDiagnostic.localFloorUsed, true)
+  const evidencePayload = result.pipelineState.passOutputs.pass_1a_character_evidence.ari.payload
+  assert.equal(evidencePayload.characters[0].removableLayerCandidates[0].sourceEvidenceKind, 'short_script_explicit_visual_block')
+  assert.equal(evidencePayload.characters[0].removableLayerCandidates[0].evidenceBlockIds[0], 1)
+  const synthesisDiagnostic = result.pipelineState.passDiagnostics.pass_2_character_synthesis.ari
+  assert.equal(synthesisDiagnostic.status, 'local_completed')
+  assert.equal(synthesisDiagnostic.route, 'character_synthesis_short_sparse_floor')
 })
 
 test('step3 short sparse core economy does not use the evidence floor when approved prior authority exists', () => {
@@ -14903,13 +15114,17 @@ test('step3 optional review-only passes have timeout and budget skip diagnostics
   assert.match(source, /isShortScriptCoreEconomyEligible/)
   assert.match(source, /shouldUseShortSparseCharacterEvidenceFloor/)
   assert.match(source, /shouldUseShortSparseCharacterSynthesisFloor/)
-  assert.match(source, /route:\s*'character_evidence_short_sparse_floor'/)
+  assert.match(source, /'character_evidence_short_sparse_floor'/)
+  assert.match(source, /route:\s*floorRoute/)
+  assert.match(source, /'character_evidence_short_source_floor'/)
   assert.match(source, /route:\s*'character_synthesis_short_sparse_floor'/)
   assert.match(source, /분석 중: 인물 증거 간소화/)
   assert.match(source, /분석 중: 인물 시트 간소화/)
   assert.doesNotMatch(source, /Short sparse character evidence floor/)
   assert.doesNotMatch(source, /Short sparse character synthesis floor/)
-  assert.match(source, /reason:\s*'short_sparse_no_source_visual_evidence'/)
+  assert.match(source, /'short_sparse_no_source_visual_evidence'/)
+  assert.match(source, /reason:\s*floorReason/)
+  assert.match(source, /'short_script_source_visual_evidence_floor'/)
   assert.match(source, /reason:\s*'short_sparse_no_source_backed_synthesis_evidence'/)
   assert.match(source, /optionalPassesDeferredForCoreFailure\s*=\s*!forceOptionalRefresh\s*&&\s*shouldDeferStep3OptionalPassesForCoreFailure/)
   assert.match(source, /const creativeLaneRunTargets = optionalPassesDeferredForCoreFailure[\s\S]*\?\s*\[\][\s\S]*creativeLaneCharacters\.slice/)

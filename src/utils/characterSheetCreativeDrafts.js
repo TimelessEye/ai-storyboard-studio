@@ -1262,6 +1262,32 @@ function buildPassCandidate({
   }, context)
 }
 
+function pass1SourceEvidenceLabels(candidate = {}, baseLabels = []) {
+  const sourceEvidenceKind = normalizeNameToken(candidate?.sourceEvidenceKind || '')
+  const ownerStatus = normalizeNameToken(candidate?.ownerStatus || '')
+  return uniq([
+    ...asArray(baseLabels).map((entry) => normalizeText(entry).toLowerCase()),
+    sourceEvidenceKind,
+    sourceEvidenceKind ? 'source_backed_visual_evidence' : '',
+    ownerStatus === 'review_only' ? 'review_only_source_visual' : '',
+  ].filter(Boolean))
+}
+
+function pass1SourceContextKeys(candidate = {}) {
+  const sceneIds = asArray(candidate?.sceneIds || candidate?.evidenceScenes)
+    .map((entry) => normalizeText(entry))
+    .filter(Boolean)
+  return uniq([
+    normalizeText(candidate?.sourceEvidenceKind)
+      ? `sourceEvidenceKind:${normalizeText(candidate.sourceEvidenceKind)}`
+      : '',
+    normalizeText(candidate?.ownerStatus)
+      ? `ownerStatus:${normalizeText(candidate.ownerStatus)}`
+      : '',
+    ...sceneIds.map((sceneId) => `sceneId:${sceneId}`),
+  ].filter(Boolean))
+}
+
 function normalizeCreativeStylingLaneCandidateKind(value = '') {
   const normalized = normalizeNameToken(value)
   if (CREATIVE_STYLING_GENERATION_ALLOWED_KINDS.has(normalized)) return normalized
@@ -1412,7 +1438,7 @@ function collectPass1Candidates(character = {}, context = {}) {
       sourceRunId: normalizeText(context?.runId || ''),
       text,
       evidenceBlockIds: candidate?.evidenceBlockIds,
-      evidenceLabels: ['review_only', 'non_canonical', weak ? 'weak_candidate' : 'pass_retained'],
+      evidenceLabels: pass1SourceEvidenceLabels(candidate, ['review_only', 'non_canonical', weak ? 'weak_candidate' : 'pass_retained']),
       approvalBlockers: weak
         ? ['low_info', 'missing_palette_or_invariant_axis']
         : ['review_required'],
@@ -1421,7 +1447,10 @@ function collectPass1Candidates(character = {}, context = {}) {
       evidenceSupport: asArray(candidate?.evidenceBlockIds).length > 0 ? 'direct' : 'indirect',
       eligibleForApproval: false,
       basedOn: {
-        contextHintKeys: asArray(candidate?.contextHintKeys),
+        contextHintKeys: uniq([
+          ...asArray(candidate?.contextHintKeys).map((entry) => normalizeText(entry)),
+          ...pass1SourceContextKeys(candidate),
+        ]),
       },
       value: {
         stylingSlots: {
@@ -1440,13 +1469,17 @@ function collectPass1Candidates(character = {}, context = {}) {
       candidateKind: 'pass_retained_candidate',
       sourceKind: 'pass_evidence',
       sourcePass: 'pass_1a_character_evidence',
+      sourceModel: normalizeText(passEntry?.sourceModel || ''),
       sourceRunId: normalizeText(context?.runId || ''),
       text,
       evidenceBlockIds: candidate?.evidenceBlockIds,
-      evidenceLabels: ['review_only', 'non_canonical', 'removable_layer'],
+      evidenceLabels: pass1SourceEvidenceLabels(candidate, ['review_only', 'non_canonical', 'removable_layer']),
       approvalBlockers: ['removable_layer_only'],
       evidenceSupport: asArray(candidate?.evidenceBlockIds).length > 0 ? 'direct' : 'indirect',
       eligibleForApproval: false,
+      basedOn: {
+        contextHintKeys: pass1SourceContextKeys(candidate),
+      },
       value: {
         removableLayerNotes: [text],
         stylingSlots: {},
@@ -1456,6 +1489,86 @@ function collectPass1Candidates(character = {}, context = {}) {
   })
 
   return stylingCandidates
+}
+
+function hasPass1SourceBackedVisualEvidence(candidate = {}) {
+  const labels = asArray(candidate?.evidenceLabels).map((entry) => normalizeNameToken(entry))
+  const contextHints = asArray(candidate?.basedOn?.contextHintKeys).map((entry) => normalizeText(entry))
+  const sourcePass = normalizeText(candidate?.sourcePass)
+  const hasSourceKind = labels.includes('short_script_explicit_visual_block')
+    || labels.includes('source_backed_visual_evidence')
+    || contextHints.some((entry) => /^sourceEvidenceKind:short_script_explicit_visual_block$/i.test(entry))
+  const hasScriptEvidence = asArray(candidate?.basedOn?.scriptBlockIds).length > 0
+    || normalizeNameToken(candidate?.evidenceSupport) === 'direct'
+  const retainedPass1Evidence = labels.some((label) => (
+    label === 'removable_layer'
+    || label === 'pass_retained'
+    || label === 'weak_candidate'
+  ))
+  return sourcePass === 'pass_1a_character_evidence'
+    && hasScriptEvidence
+    && (hasSourceKind || retainedPass1Evidence)
+}
+
+function sourceBackedVisualReviewScore(candidate = {}) {
+  const status = normalizeCandidateStatus(candidate?.candidateStatus)
+  const text = normalizeText(candidate?.views?.reviewSummary || candidate?.value?.detailText || '')
+  return (
+    (status === 'review_only' ? 1000 : (status === 'draft' ? 800 : 200))
+    + (hasPass1SourceBackedVisualEvidence(candidate) ? 500 : 0)
+    + Math.min(text.length, 240)
+    + asArray(candidate?.basedOn?.scriptBlockIds).length * 20
+  )
+}
+
+function truncateReviewCueText(value = '', maxChars = 220) {
+  const text = normalizeStep3ReviewDisplayProse(value)
+  if (!text) return ''
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, Math.max(0, maxChars - 3)).trim()}...`
+}
+
+export function getSourceBackedReviewDisplayCandidate(character = {}, slot = 'styling', context = {}) {
+  const normalizedSlot = normalizeSlot(slot)
+  const drafts = normalizeCreativeDraftsRoot(character?.characterSheetCreativeDrafts, {
+    ...context,
+    character,
+    characterId: context?.characterId || character?.id || '',
+    characterName: context?.characterName || character?.name || '',
+    detailTier: context?.detailTier || character?.characterSheetPrincipleState?.detailTier || '',
+  })
+  const candidates = asArray(drafts?.[normalizedSlot]?.candidates)
+    .map((candidate) => normalizeCreativeDraftCandidate({
+      ...candidate,
+      slot: normalizedSlot,
+    }, context))
+    .filter((candidate) => hasPass1SourceBackedVisualEvidence(candidate))
+    .sort((left, right) => sourceBackedVisualReviewScore(right) - sourceBackedVisualReviewScore(left))
+  const selected = candidates.slice(0, 2)
+  const displayText = selected
+    .map((candidate) => truncateReviewCueText(
+      resolvePrimaryCandidateReviewSummary(candidate)
+      || candidate?.value?.detailText
+      || ''
+    ))
+    .filter(Boolean)
+    .join(' ')
+  if (!displayText) {
+    return {
+      hasCandidate: false,
+      reviewSummary: '',
+      candidates: [],
+    }
+  }
+  return {
+    hasCandidate: true,
+    reviewSummary: `Source-backed review cue: ${displayText}`,
+    displayProvenance: 'pass_1a_source_visual_review_only',
+    sourcePass: 'pass_1a_character_evidence',
+    candidateIds: selected.map((candidate) => normalizeText(candidate?.candidateId)).filter(Boolean),
+    evidenceBlockIds: uniq(selected.flatMap((candidate) => asArray(candidate?.basedOn?.scriptBlockIds))).filter(Number.isInteger),
+    candidates: selected,
+  }
 }
 
 function collectPass2Candidates(character = {}, context = {}) {
@@ -1690,6 +1803,7 @@ function candidateRank(candidate = {}, context = {}) {
   const detail = normalizeNameToken(candidate?.detailLevel || '')
   const approvalBlockers = asArray(candidate?.approvalBlockers).length
   const signals = computeCandidatePrioritySignals(candidate, context)
+  const sourceBackedVisualBoost = hasPass1SourceBackedVisualEvidence(candidate) ? 220 : 0
   const usefulBoost = signals.useful ? 160 : -160
   const detailRichBoost = signals.detailRich ? 60 : 0
   const slotCoverageBoost = (Number.isFinite(signals.slotCoverage) ? signals.slotCoverage : 0) * 30
@@ -1700,6 +1814,7 @@ function candidateRank(candidate = {}, context = {}) {
     + (candidate?.eligibleForApproval ? 400 : 0)
     + (STRENGTH_WEIGHT[strength] || 0) * 40
     + (DETAIL_LEVEL_WEIGHT[detail] || 0) * 30
+    + sourceBackedVisualBoost
     + usefulBoost
     + detailRichBoost
     + slotCoverageBoost

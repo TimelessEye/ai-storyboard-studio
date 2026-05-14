@@ -31,6 +31,7 @@ import { materializeCharacterSheetAuthority } from './utils/characterSheetAuthor
 import { mapAuthorityDecisionToProjectionStateful } from './utils/characterSheetStabilizer'
 import {
   createCreativeDraftSourceScriptHash,
+  getSourceBackedReviewDisplayCandidate,
   mergeCharacterSheetCreativeDrafts,
 } from './utils/characterSheetCreativeDrafts'
 
@@ -113,11 +114,6 @@ function cleanMigratedCharacterSheet(character = {}, context = {}) {
       || ''
     ),
   }
-  const diagnostics = {
-    ...(materialized?.diagnostics && typeof materialized.diagnostics === 'object' ? materialized.diagnostics : {}),
-    reviewDisplay,
-    candidateDisplay,
-  }
   const creativeDrafts = mergeCharacterSheetCreativeDrafts(
     character?.characterSheetCreativeDrafts || null,
     null,
@@ -129,6 +125,40 @@ function cleanMigratedCharacterSheet(character = {}, context = {}) {
       detailTier: character?.characterSheetPrincipleState?.detailTier || '',
     }
   )
+  const sourceBackedStylingReview = getSourceBackedReviewDisplayCandidate({
+    ...character,
+    characterSheetCreativeDrafts: creativeDrafts,
+  }, 'styling', {
+    characterId: character?.id || '',
+    characterName: character?.name || '',
+    detailTier: character?.characterSheetPrincipleState?.detailTier || '',
+  })
+  const enrichedReviewDisplay = {
+    ...reviewDisplay,
+    styling: approvedStyling ? reviewDisplay.styling : (reviewDisplay.styling || sourceBackedStylingReview.reviewSummary || ''),
+  }
+  const enrichedCandidateDisplay = {
+    ...candidateDisplay,
+    styling: approvedStyling ? candidateDisplay.styling : (candidateDisplay.styling || sourceBackedStylingReview.reviewSummary || ''),
+  }
+  const diagnostics = {
+    ...(materialized?.diagnostics && typeof materialized.diagnostics === 'object' ? materialized.diagnostics : {}),
+    reviewDisplay: enrichedReviewDisplay,
+    candidateDisplay: enrichedCandidateDisplay,
+    sourceBackedReviewDisplay: {
+      ...(materialized?.diagnostics?.sourceBackedReviewDisplay || {}),
+      styling: sourceBackedStylingReview.hasCandidate
+        ? {
+          reviewSummary: sourceBackedStylingReview.reviewSummary,
+          displayProvenance: sourceBackedStylingReview.displayProvenance,
+          sourcePass: sourceBackedStylingReview.sourcePass,
+          candidateIds: sourceBackedStylingReview.candidateIds,
+          evidenceBlockIds: sourceBackedStylingReview.evidenceBlockIds,
+          authorityLevel: 'review_only',
+        }
+        : null,
+    },
+  }
   return {
     ...character,
     biometric_description_en: approvedBiometric || '',
