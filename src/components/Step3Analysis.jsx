@@ -4688,11 +4688,19 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
     onUpdate(buildManualBiometricOverrideCharacter(character, bioVal))
     setEditingBiometric(false)
   }
+  const handleBiometricCancel = () => {
+    setBioVal(getCharacterSheetEditBiometricInitialValue(character))
+    setEditingBiometric(false)
+  }
   const handleStylingSave = () => {
     onUpdate({
       ...buildManualStylingOverrideCharacter(character, stylingVal),
       baseStyleReviewRequired: false,
     })
+    setEditingStyling(false)
+  }
+  const handleStylingCancel = () => {
+    setStylingVal(getCharacterSheetEditStylingInitialValue(character))
     setEditingStyling(false)
   }
 
@@ -4796,14 +4804,29 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   <>
                     <textarea autoFocus value={bioVal}
                       onChange={e => setBioVal(e.target.value)}
-                      onBlur={handleBiometricSave}
-                      onKeyDown={e => { if (e.key==='Escape') setEditingBiometric(false) }}
+                      onKeyDown={e => { if (e.key==='Escape') handleBiometricCancel() }}
                       rows={2}
                       className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
                     />
                     <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
-                      포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다.
+                      수정 중인 내용은 아직 공식 설정이 아닙니다. '공식 설정으로 저장'을 누를 때만 수동 오버라이드로 반영됩니다.
                     </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleBiometricCancel}
+                        className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 transition-colors"
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleBiometricSave}
+                        className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white transition-colors"
+                      >
+                        공식 설정으로 저장
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <div className="flex items-start gap-1.5 group">
@@ -4825,14 +4848,29 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                   <>
                     <textarea autoFocus value={stylingVal}
                       onChange={e => setStylingVal(e.target.value)}
-                      onBlur={handleStylingSave}
-                      onKeyDown={e => { if (e.key==='Escape') setEditingStyling(false) }}
+                      onKeyDown={e => { if (e.key==='Escape') handleStylingCancel() }}
                       rows={2}
                       className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
                     />
                     <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
-                      포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다.
+                      수정 중인 내용은 아직 공식 설정이 아닙니다. '공식 설정으로 저장'을 누를 때만 수동 오버라이드로 반영됩니다.
                     </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleStylingCancel}
+                        className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-400 hover:text-gray-300 transition-colors"
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStylingSave}
+                        className="text-xs px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white transition-colors"
+                      >
+                        공식 설정으로 저장
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <div className="flex items-start gap-1.5 group">

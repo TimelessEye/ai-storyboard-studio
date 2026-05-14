@@ -491,9 +491,11 @@ function candidateHasProvenanceMeta(candidate = {}) {
 function normalizeCandidateEntry(candidate = {}, axis = 'biometric') {
   const selectedSource = normalizeSource(candidate?.selectedSource || candidate?.source || '')
   const rawValue = normalizeText(candidate?.selectedValue || candidate?.value || candidate?.text || '')
-  const selectedValue = axis === 'biometric'
-    ? sanitizeBiometricCandidate(rawValue)
-    : sanitizeStylingCandidate(rawValue)
+  const selectedValue = selectedSource === 'manual_override'
+    ? rawValue
+    : (axis === 'biometric'
+      ? sanitizeBiometricCandidate(rawValue)
+      : sanitizeStylingCandidate(rawValue))
   const fallbackKind = normalizeText(candidate?.fallbackKind || 'none').toLowerCase()
   const hasProvenanceMetadata = candidateHasProvenanceMeta(candidate)
   const sourceBackedAxes = (
@@ -653,9 +655,7 @@ function deriveRecordCandidates(axis = 'biometric', character = {}, context = {}
     ? sanitizeBiometricCandidate(projectionSelectedValueRaw)
     : projectionSelectedValueRaw
 
-  const manualValue = axis === 'biometric'
-    ? sanitizeBiometricCandidate(manualOverrideValue)
-    : normalizeText(manualOverrideValue)
+  const manualValue = normalizeText(manualOverrideValue)
 
   const authorIntentValueRaw = normalizeText(
     axis === 'biometric'
@@ -773,6 +773,17 @@ function countTrueAxes(axes = {}, keys = []) {
 function applyCandidateProvenanceGate(axis = 'biometric', candidate = {}, quality = {}, { tier = 'B' } = {}) {
   const blockedFields = []
   const source = normalizeSource(candidate?.selectedSource || '')
+  const selectedValue = normalizeText(candidate?.selectedValue || '')
+  if (source === 'manual_override' && selectedValue) {
+    return {
+      ...quality,
+      approved: true,
+      lifecycle: 'approved',
+      unresolvedRequiredFields: [],
+      qualityScore: Math.max(Number.isFinite(quality?.qualityScore) ? quality.qualityScore : 0, 6),
+      manualOverrideApproved: true,
+    }
+  }
   const acceptedSlotDerived = hasAcceptedSlotDerivedAuthority(candidate)
   const hasSourceBackedAxes = Boolean(
     candidate?.sourceBackedAxes

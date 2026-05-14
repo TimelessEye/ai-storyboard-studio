@@ -118,7 +118,10 @@ import {
   stabilizeStep3Analysis,
   withCharacterEmotionAuthorIntent,
 } from '../src/utils/characterSheetStabilizer.js'
-import { materializeCharacterSheetAuthority } from '../src/utils/characterSheetAuthorityV2.js'
+import {
+  hasUserProvenancedManualOverride,
+  materializeCharacterSheetAuthority,
+} from '../src/utils/characterSheetAuthorityV2.js'
 import {
   analyzeAppearanceBoundaryText,
   sanitizeAuthorityStylingText,
@@ -8713,6 +8716,47 @@ test('step3 character card groups representative display before draft diagnostic
   assert.match(source, /기술 진단과 AI 초안은 접힌 상태로 두며/)
 })
 
+test('step3 character authority edits require explicit manual override save', () => {
+  const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
+  const characterCardSource = source.slice(
+    source.indexOf('function CharacterCard'),
+    source.indexOf('function CharacterVariantsSection')
+  )
+  const characterPrimarySource = characterCardSource.slice(0, characterCardSource.indexOf('<details className="mt-3'))
+  const biometricSaveSource = characterCardSource.slice(
+    characterCardSource.indexOf('const handleBiometricSave'),
+    characterCardSource.indexOf('const handleBiometricCancel')
+  )
+  const biometricCancelSource = characterCardSource.slice(
+    characterCardSource.indexOf('const handleBiometricCancel'),
+    characterCardSource.indexOf('const handleStylingSave')
+  )
+  const stylingSaveSource = characterCardSource.slice(
+    characterCardSource.indexOf('const handleStylingSave'),
+    characterCardSource.indexOf('const handleStylingCancel')
+  )
+  const stylingCancelSource = characterCardSource.slice(
+    characterCardSource.indexOf('const handleStylingCancel'),
+    characterCardSource.indexOf('const toggleEmotion')
+  )
+
+  assert.doesNotMatch(characterPrimarySource, /onBlur=\{handleBiometricSave\}/)
+  assert.doesNotMatch(characterPrimarySource, /onBlur=\{handleStylingSave\}/)
+  assert.doesNotMatch(characterPrimarySource, /포커스를 벗어나면 자동 저장됩니다/)
+  assert.match(characterPrimarySource, /수정 중인 내용은 아직 공식 설정이 아닙니다/)
+  assert.match(characterPrimarySource, /'공식 설정으로 저장'을 누를 때만 수동 오버라이드로 반영됩니다/)
+  assert.ok((characterPrimarySource.match(/공식 설정으로 저장/g) || []).length >= 2)
+  assert.ok((characterPrimarySource.match(/취소/g) || []).length >= 2)
+  assert.match(characterPrimarySource, /if \(e\.key==='Escape'\) handleBiometricCancel\(\)/)
+  assert.match(characterPrimarySource, /if \(e\.key==='Escape'\) handleStylingCancel\(\)/)
+  assert.match(characterPrimarySource, /onClick=\{handleBiometricSave\}/)
+  assert.match(characterPrimarySource, /onClick=\{handleStylingSave\}/)
+  assert.match(biometricSaveSource, /onUpdate\(buildManualBiometricOverrideCharacter\(character, bioVal\)\)/)
+  assert.match(stylingSaveSource, /buildManualStylingOverrideCharacter\(character, stylingVal\)/)
+  assert.doesNotMatch(biometricCancelSource, /onUpdate/)
+  assert.doesNotMatch(stylingCancelSource, /onUpdate/)
+})
+
 test('step3 analysis source records structured actual app-path run diagnostics', () => {
   const source = readFileSync('D:\\06_project\\ai-storyboard-studio\\src\\components\\Step3Analysis.jsx', 'utf8')
   assert.match(source, /runRecords:\s*Array\.isArray\(state\?\.runRecords\)/)
@@ -9837,8 +9881,9 @@ test('step3 review UI exposes calibrated labels and keeps raw route detail folde
   assert.match(step3Source, /\uACF5\uC2DD\uC131:/)
   assert.match(characterCardSource, /\uC9C4\uB2E8 \uC815\uBCF4/)
   assert.match(characterCardSource, /공식 설정이 비어 있어 현재 대표 문구는 검토용입니다/)
-  assert.match(characterPrimarySource, /포커스를 벗어나면 자동 저장됩니다\. 저장된 값은 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다\./)
-  assert.match(characterPrimarySource, /포커스를 벗어나면 자동 저장됩니다\. 저장된 값은 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다\./)
+  assert.match(characterPrimarySource, /수정 중인 내용은 아직 공식 설정이 아닙니다/)
+  assert.match(characterPrimarySource, /공식 설정으로 저장/)
+  assert.doesNotMatch(characterPrimarySource, /포커스를 벗어나면 자동 저장됩니다/)
   assert.doesNotMatch(characterPrimarySource, /source_pass:|sourcePass:|route:/)
   assert.match(step3Source, /검토 필요: 인물/)
   assert.match(step3Source, /보강 생략:/)
@@ -9877,6 +9922,11 @@ test('step3 world UI labels final anchors in Korean and keeps raw trace folded',
   assert.match(step3Source, /route:/)
 })
 
+function characterHasUserManualAuthority(character = {}) {
+  return hasUserProvenancedManualOverride(character, 'biometric')
+    || hasUserProvenancedManualOverride(character, 'styling')
+}
+
 test('sermon saved characters do not leak unprovenanced manual or review-only text into sheet prompts', () => {
   const sermon = JSON.parse(readFileSync('D:\\06_project\\ai-storyboard-studio\\local_project_saves\\storyboard_sermon_david.json', 'utf8'))
   const locationRoutes = (sermon.locations || []).map((location) => location.route || '').join(' ')
@@ -9888,13 +9938,17 @@ test('sermon saved characters do not leak unprovenanced manual or review-only te
   assert.ok((sermon.locations || []).every((location) => Array.isArray(location.sourceBlockIds) && location.sourceBlockIds.length > 0))
   assert.equal((sermon.props || []).length, 0)
   const prompts = (sermon.characters || []).map((character) => buildSheetPrompt(character, ['neutral'], 'webtoon')).join('\n---\n')
+  const nonManualPrompts = (sermon.characters || [])
+    .filter((character) => !characterHasUserManualAuthority(character))
+    .map((character) => buildSheetPrompt(character, ['neutral'], 'webtoon'))
+    .join('\n---\n')
 
   assert.doesNotMatch(prompts, /AI draft:/i)
-  assert.doesNotMatch(prompts, /large forward-facing eyes with clear iris definition/i)
-  assert.doesNotMatch(prompts, /simple shepherd's attire/i)
-  assert.doesNotMatch(prompts, /Rugged giant, primal warrior/i)
-  assert.doesNotMatch(prompts, /young-adult impression/i)
-  assert.doesNotMatch(prompts, /uncluttered\s+a simple/i)
+  assert.doesNotMatch(nonManualPrompts, /large forward-facing eyes with clear iris definition/i)
+  assert.doesNotMatch(nonManualPrompts, /simple shepherd's attire/i)
+  assert.doesNotMatch(nonManualPrompts, /Rugged giant, primal warrior/i)
+  assert.doesNotMatch(nonManualPrompts, /young-adult impression/i)
+  assert.doesNotMatch(nonManualPrompts, /uncluttered\s+a simple/i)
 })
 
 test('sermon saved character review displays recover useful candidates without authority leakage', () => {
@@ -9959,19 +10013,35 @@ test('sermon saved character review displays recover useful candidates without a
   assert.doesNotMatch(allReviewDisplay, /Her facial|His facial|AI draft:|smaller compact impression,\s*smaller compact impression|often paired/i)
 
   for (const { character, materialized, prompt } of displays) {
-    assert.equal(character.characterSheetBiometricProjection?.selectedValue || '', '')
-    assert.equal(character.characterSheetVariantProjection?.selectedValue || '', '')
-    assert.equal(character.biometric_description_en || '', '')
-    assert.equal(character.base_styling_core_en || '', '')
-    assert.equal(character.styling_description_en || '', '')
-    assert.equal(materialized.biometricDecision.selectedValue, '')
-    assert.equal(materialized.stylingDecision.selectedValue, '')
-    assert.equal(materialized.approvedPrompt.biometric, '')
-    assert.equal(materialized.approvedPrompt.styling, '')
-    assert.equal(materialized.legacyFields.biometric_description_en, '')
-    assert.equal(materialized.legacyFields.base_styling_core_en, '')
-    assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
-    assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
+    const manualBiometric = hasUserProvenancedManualOverride(character, 'biometric')
+    const manualStyling = hasUserProvenancedManualOverride(character, 'styling')
+    if (manualBiometric) {
+      assert.equal(materialized.biometricDecision.selectedSource, 'manual_override')
+      assert.equal(materialized.biometricDecision.lifecycle, 'approved')
+      assert.equal(materialized.approvedPrompt.biometric, getCharacterSheetApprovedBiometricProse(character))
+      assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*\S/m)
+    } else {
+      assert.equal(character.characterSheetBiometricProjection?.selectedValue || '', '')
+      assert.equal(character.biometric_description_en || '', '')
+      assert.equal(materialized.biometricDecision.selectedValue, '')
+      assert.equal(materialized.approvedPrompt.biometric, '')
+      assert.equal(materialized.legacyFields.biometric_description_en, '')
+      assert.match(prompt, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+    }
+    if (manualStyling) {
+      assert.equal(materialized.stylingDecision.selectedSource, 'manual_override')
+      assert.equal(materialized.stylingDecision.lifecycle, 'approved')
+      assert.equal(materialized.approvedPrompt.styling, getCharacterSheetApprovedStylingProse(character))
+      assert.match(prompt, /\[BASE STYLING\]:\s*\S/m)
+    } else {
+      assert.equal(character.characterSheetVariantProjection?.selectedValue || '', '')
+      assert.equal(character.base_styling_core_en || '', '')
+      assert.equal(character.styling_description_en || '', '')
+      assert.equal(materialized.stylingDecision.selectedValue, '')
+      assert.equal(materialized.approvedPrompt.styling, '')
+      assert.equal(materialized.legacyFields.base_styling_core_en, '')
+      assert.match(prompt, /\[BASE STYLING\]:\s*$/m)
+    }
   }
 
   const finalNameText = finalNames.join(' ')
@@ -9996,16 +10066,29 @@ test('sermon saved read-path keeps three characters and cast diagnostics out of 
   assert.ok(diagnostics.every((entry) => entry.blockedFromAuthority === true))
 
   for (const character of sermon.characters || []) {
-    assert.equal(character.characterSheetBiometricProjection?.selectedValue || '', '')
-    assert.equal(character.characterSheetVariantProjection?.selectedValue || '', '')
-    assert.equal(character.biometric_description_en || '', '')
-    assert.equal(character.base_styling_core_en || '', '')
-    assert.equal(character.styling_description_en || '', '')
+    const manualBiometric = hasUserProvenancedManualOverride(character, 'biometric')
+    const manualStyling = hasUserProvenancedManualOverride(character, 'styling')
+    if (!manualBiometric) {
+      assert.equal(character.characterSheetBiometricProjection?.selectedValue || '', '')
+      assert.equal(character.biometric_description_en || '', '')
+    }
+    if (!manualStyling) {
+      assert.equal(character.characterSheetVariantProjection?.selectedValue || '', '')
+      assert.equal(character.base_styling_core_en || '', '')
+      assert.equal(character.styling_description_en || '', '')
+    }
     assert.equal(character.activeVariantId || '', '')
   }
-  assert.doesNotMatch(prompts, /AI draft:|large forward-facing eyes with clear iris definition|simple shepherd's attire|Rugged giant, primal warrior/i)
-  assert.match(prompts, /\[BIOMETRIC IDENTITY\]:\s*$/m)
-  assert.match(prompts, /\[BASE STYLING\]:\s*$/m)
+  const nonManualPrompts = (sermon.characters || [])
+    .filter((character) => !characterHasUserManualAuthority(character))
+    .map((character) => buildSheetPrompt(character, ['neutral'], 'webtoon'))
+    .join('\n---\n')
+  assert.doesNotMatch(prompts, /AI draft:/i)
+  assert.doesNotMatch(nonManualPrompts, /large forward-facing eyes with clear iris definition|simple shepherd's attire|Rugged giant, primal warrior/i)
+  if (nonManualPrompts) {
+    assert.match(nonManualPrompts, /\[BIOMETRIC IDENTITY\]:\s*$/m)
+    assert.match(nonManualPrompts, /\[BASE STYLING\]:\s*$/m)
+  }
 })
 
 test('user-provenanced manual authority remains allowed in sheet prompts', () => {
@@ -10335,6 +10418,32 @@ test('actual manual biometric override still approves through explicit manual va
   assert.match(step3Source, /manualOverridesMeta:\s*\{[\s\S]*styling:\s*\{\s*source:\s*'user_edit'/)
   assert.match(manageSource, /manualOverridesMeta:\s*\{[\s\S]*biometric:\s*\{\s*source:\s*'user_edit'/)
   assert.match(manageSource, /manualOverridesMeta:\s*\{[\s\S]*styling:\s*\{\s*source:\s*'user_edit'/)
+})
+
+test('explicit manual authority save approves user text without LLM axis quality gates', () => {
+  const manualBiometric = '다윗 얼굴을 더 또렷하고 소년답게'
+  const manualStyling = 'giant armor'
+  const character = {
+    name: 'Manual Low Info Lead',
+    manualOverrides: {
+      biometric: manualBiometric,
+      styling: manualStyling,
+    },
+    manualOverridesMeta: {
+      biometric: { source: 'user_edit' },
+      styling: { source: 'user_edit' },
+    },
+  }
+  const materialized = materializeCharacterSheetAuthority(character, { detailTier: 'A' })
+
+  assert.equal(materialized.biometricDecision.lifecycle, 'approved')
+  assert.equal(materialized.stylingDecision.lifecycle, 'approved')
+  assert.equal(materialized.biometricDecision.selectedSource, 'manual_override')
+  assert.equal(materialized.stylingDecision.selectedSource, 'manual_override')
+  assert.equal(getCharacterSheetApprovedBiometricProse(character), manualBiometric)
+  assert.equal(getCharacterSheetApprovedStylingProse(character), manualStyling)
+  assert.equal(materialized.approvedPrompt.biometric, manualBiometric)
+  assert.equal(materialized.approvedPrompt.styling, manualStyling)
 })
 
 test('biometric summary does not duplicate derived compact scale when body frame is present', () => {
