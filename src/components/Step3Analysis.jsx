@@ -4589,10 +4589,13 @@ function CreativeDraftReadOnlyPanel({ slotLabel = 'Biometric', draft = null }) {
   return (
     <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-2">
       <div className="flex flex-wrap items-center gap-1 text-[10px] text-amber-200/90">
-        <span className="font-medium">{`${slotLabel} 검토용 AI 초안`}</span>
+        <span className="font-medium">{`${slotLabel} 보조 검토용 AI 초안`}</span>
         <ReviewStatusBadge tone="draft">AI 초안 · 검토용</ReviewStatusBadge>
         <span className="px-1.5 py-0.5 rounded bg-gray-800/70 border border-gray-700">공식 설정 아님</span>
       </div>
+      <p className="mt-1 text-[10px] text-amber-200/65 leading-relaxed">
+        대표 표시를 보조하는 후보입니다. 직접 수정해 저장하기 전까지 제작용 공식 설정이나 Step5/render에 연결되지 않습니다.
+      </p>
       {entry.hasUsefulPrimaryCandidate ? (
         <>
           <p className="mt-1 text-xs text-amber-100/90 leading-relaxed line-clamp-3">
@@ -4673,7 +4676,7 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
   }
   const renderDisplayAuthorityBadge = (status) => {
     if (status === 'approved') return <ReviewStatusBadge tone="approved">공식 승인</ReviewStatusBadge>
-    if (status === 'review') return <ReviewStatusBadge tone="review">검토 표시</ReviewStatusBadge>
+    if (status === 'review') return <ReviewStatusBadge tone="review">검토용 대표 표시</ReviewStatusBadge>
     return <ReviewStatusBadge tone="neutral">공식 근거 없음</ReviewStatusBadge>
   }
 
@@ -4766,78 +4769,99 @@ function CharacterCard({ character, onUpdate, onDelete, apiKey, styleId, customI
                 </div>
               </div>
             )}
-            {/* 생체 특성 (Biometric) */}
-            <div className="mt-1.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[10px] text-gray-600 uppercase tracking-wide">외형 정체성</span>
-                {renderDisplayAuthorityBadge(displayAuthorityStatus.biometric)}
-              </div>
-              {editingBiometric ? (
-                <>
-                  <textarea autoFocus value={bioVal}
-                    onChange={e => setBioVal(e.target.value)}
-                    onBlur={handleBiometricSave}
-                    onKeyDown={e => { if (e.key==='Escape') setEditingBiometric(false) }}
-                    rows={2}
-                    className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
-                  />
-                  <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
-                    포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다.
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-gray-200">대표 표시</div>
+                  <p className="mt-0.5 text-[10px] text-gray-500 leading-relaxed">
+                    공식 승인값이 있으면 제작용 설정을 먼저 보여주고, 없으면 사람이 검토할 대표 후보를 보여줍니다.
                   </p>
-                </>
-              ) : (
-                <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || biometricUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
-                  <button onClick={() => { setBioVal(getCharacterSheetEditBiometricInitialValue(character)); setEditingBiometric(true) }}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
-                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                  </button>
                 </div>
-              )}
-            </div>
-            {/* 스타일링 (Styling) */}
-            <div className="mt-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[10px] text-gray-600 uppercase tracking-wide">기본 스타일</span>
-                {renderDisplayAuthorityBadge(displayAuthorityStatus.styling)}
+                <div className="flex flex-wrap justify-end gap-1">
+                  {hasApprovedAuthorityDisplay ? (
+                    <ReviewStatusBadge tone="approved">공식 승인 포함</ReviewStatusBadge>
+                  ) : (
+                    <ReviewStatusBadge tone="neutral">공식 승인값 비어 있음</ReviewStatusBadge>
+                  )}
+                  {reviewDisplayModel.requiresReview && <ReviewStatusBadge tone="review">검토 필요</ReviewStatusBadge>}
+                </div>
               </div>
-              {editingStyling ? (
-                <>
-                  <textarea autoFocus value={stylingVal}
-                    onChange={e => setStylingVal(e.target.value)}
-                    onBlur={handleStylingSave}
-                    onKeyDown={e => { if (e.key==='Escape') setEditingStyling(false) }}
-                    rows={2}
-                    className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
-                  />
-                  <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
-                    포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다.
-                  </p>
-                </>
-              ) : (
-                <div className="flex items-start gap-1.5 group">
-                  <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || stylingUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
-                  <button onClick={() => { setStylingVal(getCharacterSheetEditStylingInitialValue(character)); setEditingStyling(true) }}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
-                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                  </button>
+              {/* 생체 특성 (Biometric) */}
+              <div className="mt-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] text-gray-600 uppercase tracking-wide">외형 정체성</span>
+                  {renderDisplayAuthorityBadge(displayAuthorityStatus.biometric)}
                 </div>
-              )}
+                {editingBiometric ? (
+                  <>
+                    <textarea autoFocus value={bioVal}
+                      onChange={e => setBioVal(e.target.value)}
+                      onBlur={handleBiometricSave}
+                      onKeyDown={e => { if (e.key==='Escape') setEditingBiometric(false) }}
+                      rows={2}
+                      className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
+                    />
+                    <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
+                      포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 외형 정체성 공식 설정에 반영됩니다.
+                    </p>
+                  </>
+                ) : (
+                  <div className="flex items-start gap-1.5 group">
+                    <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayBiometric || biometricUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
+                    <button onClick={() => { setBioVal(getCharacterSheetEditBiometricInitialValue(character)); setEditingBiometric(true) }}
+                      className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                    </button>
+                  </div>
+                )}
+              </div>
+              {/* 스타일링 (Styling) */}
+              <div className="mt-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] text-gray-600 uppercase tracking-wide">기본 스타일</span>
+                  {renderDisplayAuthorityBadge(displayAuthorityStatus.styling)}
+                </div>
+                {editingStyling ? (
+                  <>
+                    <textarea autoFocus value={stylingVal}
+                      onChange={e => setStylingVal(e.target.value)}
+                      onBlur={handleStylingSave}
+                      onKeyDown={e => { if (e.key==='Escape') setEditingStyling(false) }}
+                      rows={2}
+                      className="mt-0.5 w-full bg-gray-800 border border-brand-500 rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none resize-none"
+                    />
+                    <p className="mt-1 text-[10px] text-amber-300/70 leading-relaxed">
+                      포커스를 벗어나면 자동 저장됩니다. 저장된 값은 기존 수동 오버라이드 경로로 기본 스타일 공식 설정에 반영됩니다.
+                    </p>
+                  </>
+                ) : (
+                  <div className="flex items-start gap-1.5 group">
+                    <p className="text-xs text-gray-500 leading-relaxed line-clamp-2">{displayStyling || stylingUnknownStateLabel || '(\uC5C6\uC74C)'}</p>
+                    <button onClick={() => { setStylingVal(getCharacterSheetEditStylingInitialValue(character)); setEditingStyling(true) }}
+                      className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-600 hover:text-gray-400 mt-0.5 flex-shrink-0">
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
             {reviewDisplayModel.productionAuthorityEmpty && (
               <div className="mt-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 text-[11px] text-amber-200/80 leading-relaxed">
-                현재 표시된 문구는 검토용입니다. 사용자가 수정하거나 기존 수동 오버라이드 경로로 저장하기 전까지 제작용 공식 설정으로 사용되지 않습니다.
+                공식 설정이 비어 있어 현재 대표 문구는 검토용입니다. 연필 아이콘으로 수정해 저장하기 전까지 제작용 공식 설정으로 사용되지 않습니다.
               </div>
             )}
             <details className="mt-3 rounded-lg border border-gray-800 bg-black/20">
               <summary className="cursor-pointer list-none px-3 py-2 flex items-center justify-between gap-3 text-xs text-gray-400 hover:text-gray-200">
-                <span>세부 진단 보기</span>
+                <span>초안/진단 보기</span>
                 <span className="flex flex-wrap justify-end gap-1">
                   {reviewDisplayModel.hasUsefulDraft && <ReviewStatusBadge tone="draft">AI 초안 · 검토용</ReviewStatusBadge>}
                   <ReviewStatusBadge tone="diagnostic">진단 정보</ReviewStatusBadge>
                 </span>
               </summary>
               <div className="px-3 pb-3 space-y-3">
+                <p className="text-[11px] text-gray-500 leading-relaxed">
+                  아래 항목은 대표 표시를 설명하거나 보조하는 자료입니다. 기술 진단과 AI 초안은 접힌 상태로 두며, 직접 수정해 저장하기 전까지 공식 설정이 아닙니다.
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-gray-400">
                   <div className="rounded-md bg-gray-900/70 border border-gray-800 p-2">
                     <div className="text-gray-300 font-medium mb-1">외형 정체성 승인 상태</div>
