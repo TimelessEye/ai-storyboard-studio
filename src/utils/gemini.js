@@ -623,8 +623,8 @@ export const STEP3_TOKEN_BUDGETS = {
 export const STEP3_PASS_VERSIONS = {
   pass_0_character_index: 'v2',
   pass_1a_character_evidence: 'v5',
-  pass_1b_world_locations: 'v2',
-  pass_1b_world_evidence: 'v10',
+  pass_1b_world_locations: 'v3',
+  pass_1b_world_evidence: 'v11',
   pass_2_character_synthesis: 'v4',
   pass_2c_creative_styling_generation: 'v3',
   pass_2r_biometric_recovery: 'v3',

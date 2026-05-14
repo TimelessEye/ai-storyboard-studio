@@ -185,6 +185,12 @@ const WORLD_PACKET_PLACE_CUE_CATEGORY_PATTERNS = [
 ]
 const WORLD_PACKET_CAMP_PAIR_CUE_RE = /(?:\b(?:camp|army|armies|forces?|encamp(?:ed|ment)?)\b|진을\s*쳤|진으로|진영|군대|백성)/iu
 const WORLD_ANIMAL_CREATURE_REVIEW_RE = /\b(?:sheep|livestock|herd|lion|bear|wolf|creature|animal)\b|(?:양|사자|곰|가축|짐승|동물)/giu
+const WORLD_ACTION_OBJECT_RE = /\b(?:carries|carrying|carried|holds?|holding|held|opens?|opening|opened|studies|studying|studied|hands?|handing|handed|places?|placing|placed|sets?|setting|set\s+down|drops?|dropped|pockets?|pocketed|keeps?|keeping|kept|clips?|clipped|wraps?|wrapped|wrapping)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:in|inside|on|under|over|to|from|with|while|before|after|and|clipped|wrapped|open|closed)\b|[.;,]|$)/giu
+const WORLD_KOREAN_ACTION_OBJECT_RE = /([\uAC00-\uD7A3A-Za-z0-9\s]+?)(?:\uC744|\uB97C)?\s*(?:\uCC59\uACBC|\uB4E4\uACE0|\uC7A1\uACE0|\uC5F4\uACE0|\uB193\uACE0|\uAC74\uB137|\uC8FC\uC6E0|\uAEBC\uB0C8)[\uAC00-\uD7A3]*/giu
+const WORLD_RELATION_TARGET_RE = /\b(?:on|inside|under|to)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:while|before|after|and|as|with|in|on|under|inside|to|from)\b|[.;,]|$)/giu
+const WORLD_WARDROBE_RE = /\b(?:wears?|wearing|worn|puts?\s+on|putting\s+on|takes?\s+off|taking\s+off|no\s+longer\s+wearing|removes?|removed|dons?|donning)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:over|under|before|after|while|and|in|on|to|from)\b|[.;,]|$)/giu
+const WORLD_CANDIDATE_TRAILING_RE = /\b(?:both|one|two|his|her|their|its|left|right|own)$/i
+const WORLD_CANDIDATE_LEADING_DETERMINER_RE = /^(?:a|an|the|his|her|their|its)\s+/i
 
 function isLikelyStandaloneHeading(value = '') {
   const text = compactText(value)
@@ -358,6 +364,89 @@ function getUnitCoverageText(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8
     .join(' ')
 }
 
+function getPacketTextEntries(packet = {}) {
+  const packetText = compactText(packet?.text || '')
+  const entries = []
+  if (packetText) {
+    const matches = [...packetText.matchAll(/\[(\d+)\]\s*([\s\S]*?)(?=\s*\[\d+\]\s*|$)/g)]
+    matches.forEach((match) => {
+      const blockId = Number(match?.[1])
+      const text = compactText(match?.[2] || '')
+      if (Number.isInteger(blockId) && text) entries.push({ blockId, text })
+    })
+  }
+  if (entries.length > 0) return entries
+  const blockIds = compactBlockIds(packet?.blockIds || [], 12)
+  return blockIds.length > 0
+    ? blockIds.map((blockId) => ({ blockId, text: packetText })).filter((entry) => entry.text)
+    : [{ blockId: null, text: packetText }].filter((entry) => entry.text)
+}
+
+function collectTraceFromPacketForLabel(packet = {}, label = '') {
+  const normalizedLabel = normalizeToken(label)
+  if (!normalizedLabel) return { sourceBlockIds: [], sceneIds: [] }
+  const textEntries = getPacketTextEntries(packet)
+  const matchedBlockIds = textEntries
+    .filter((entry) => normalizeToken(entry.text).includes(normalizedLabel))
+    .map((entry) => entry.blockId)
+    .filter((blockId) => Number.isInteger(blockId))
+  const contextMatches = compactArray(packet?.contextLabels || [], 8)
+    .some((contextLabel) => normalizeToken(contextLabel).includes(normalizedLabel))
+  const hintMatches = ['places', 'props'].some((key) => (
+    (Array.isArray(packet?.localHints?.[key]) ? packet.localHints[key] : [])
+      .some((hint) => normalizeToken(hint?.name || hint?.prop_id || '').includes(normalizedLabel))
+  ))
+  const headingBlockIds = compactBlockIds(packet?.headingBlockIds || [], 8)
+  const fallbackBlockIds = compactBlockIds(packet?.blockIds || [], 8)
+  const sourceBlockIds = matchedBlockIds.length > 0
+    ? matchedBlockIds
+    : (contextMatches && headingBlockIds.length > 0 ? headingBlockIds : (contextMatches || hintMatches ? fallbackBlockIds : []))
+  return {
+    sourceBlockIds: compactBlockIds(sourceBlockIds, 8),
+    sceneIds: compactSceneIds(packet?.sceneId ? [packet.sceneId] : [], 6),
+  }
+}
+
+function collectTraceFromPacketsForLabel(sceneBoundedEvidencePackets = [], label = '') {
+  const traces = (Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : [])
+    .map((packet) => collectTraceFromPacketForLabel(packet, label))
+    .filter((trace) => trace.sourceBlockIds.length > 0)
+  return {
+    sourceBlockIds: compactBlockIds(traces.flatMap((trace) => trace.sourceBlockIds), 8),
+    sceneIds: compactSceneIds(traces.flatMap((trace) => trace.sceneIds), 6),
+  }
+}
+
+function withSourceTraceFromPackets(item = {}, sceneBoundedEvidencePackets = []) {
+  const label = compactText(item?.name || item?.label || item?.entityName || item?.prop_id || '')
+  const existingSourceBlockIds = compactBlockIds(item?.sourceBlockIds || item?.evidenceBlockIds || [], 8)
+  const existingSceneIds = compactSceneIds(item?.sceneIds || (item?.sceneId ? [item.sceneId] : []), 6)
+  if (existingSourceBlockIds.length > 0 || !label) {
+    return {
+      ...item,
+      sourceBlockIds: existingSourceBlockIds,
+      sceneIds: existingSceneIds,
+    }
+  }
+  const trace = collectTraceFromPacketsForLabel(sceneBoundedEvidencePackets, label)
+  return {
+    ...item,
+    sourceBlockIds: trace.sourceBlockIds,
+    sceneIds: existingSceneIds.length > 0 ? existingSceneIds : trace.sceneIds,
+  }
+}
+
+export function repairWorldEvidenceSourceTraceFromPackets(worldEvidence = {}, sceneBoundedEvidencePackets = []) {
+  return {
+    places: (Array.isArray(worldEvidence?.places) ? worldEvidence.places : [])
+      .map((place) => withSourceTraceFromPackets(place, sceneBoundedEvidencePackets)),
+    props: (Array.isArray(worldEvidence?.props) ? worldEvidence.props : [])
+      .map((prop) => withSourceTraceFromPackets(prop, sceneBoundedEvidencePackets)),
+    worldEntityCandidates: (Array.isArray(worldEvidence?.worldEntityCandidates) ? worldEvidence.worldEntityCandidates : [])
+      .map((candidate) => withSourceTraceFromPackets(candidate, sceneBoundedEvidencePackets)),
+  }
+}
+
 function unitHasWorldPlaceCue(unit = {}, sourceBlocks = [], maxBlocksPerScene = 8) {
   return WORLD_PACKET_PLACE_CUE_RE.test(getUnitCoverageText(unit, sourceBlocks, maxBlocksPerScene))
 }
@@ -529,6 +618,7 @@ export function buildSceneBoundedWorldEvidencePackets({
     return {
       sceneId,
       blockIds,
+      headingBlockIds: compactBlockIds(unit?.headingBlockIds || [], resolvedLimits.maxBlocksPerScene),
       contextLabels: compactArray(unit?.contextLabels || [], 8),
       text: sceneText,
       knownCharacterNames: collectKnownCharacterNamesForScene(sceneText, knownCharacters, resolvedLimits.maxKnownCharacters),
@@ -590,6 +680,158 @@ export function buildWorldReviewCandidatesFromPackets(sceneBoundedEvidencePacket
   return Array.from(byKey.values()).slice(0, 20)
 }
 
+function cleanWorldCandidatePhrase(value = '', knownCharacterNames = []) {
+  let phrase = compactText(value)
+    .replace(/[()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  phrase = phrase.replace(WORLD_CANDIDATE_LEADING_DETERMINER_RE, '').trim()
+  phrase = phrase.replace(/^.*?(?:\uC740|\uB294|\uC774|\uAC00)\s+/u, '').trim()
+  ;(Array.isArray(knownCharacterNames) ? knownCharacterNames : []).forEach((name) => {
+    const normalizedName = compactText(name)
+    if (!normalizedName) return
+    const possessive = new RegExp(`^${normalizedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['’]s\\s+`, 'i')
+    phrase = phrase.replace(possessive, '').trim()
+  })
+  phrase = phrase
+    .replace(/\s+(?:in|inside|on|under|over|to|from|with|while|before|after|and)\b.*$/i, '')
+    .replace(/[.:;,\s]+$/g, '')
+    .trim()
+  if (!phrase || (phrase.length < 3 && !/[\uAC00-\uD7A3]/u.test(phrase))) return ''
+  const words = phrase.split(/\s+/).filter(Boolean)
+  if (words.length > 6) phrase = words.slice(0, 6).join(' ')
+  if (WORLD_CANDIDATE_TRAILING_RE.test(phrase)) return ''
+  if (/^[\d\s]+$/.test(phrase)) return ''
+  return phrase
+}
+
+function splitWorldCandidatePhrases(value = '', knownCharacterNames = []) {
+  const raw = compactText(value)
+  if (!raw) return []
+  const parts = /[\uAC00-\uD7A3]/u.test(raw)
+    ? raw.split(/\s*(?:\uC640|\uACFC|,)\s*/u)
+    : [raw]
+  return compactArray(parts.map((part) => cleanWorldCandidatePhrase(part, knownCharacterNames)).filter(Boolean), 4)
+}
+
+function addWorldSourceCandidate(byKey, candidate = {}) {
+  const label = compactText(candidate?.label || '')
+  const candidateRole = compactWorldRole(candidate?.candidateRole || candidate?.category || '')
+  const sourceBlockIds = compactBlockIds(candidate?.sourceBlockIds || [], 8)
+  if (!label || !candidateRole || sourceBlockIds.length === 0) return
+  const key = [
+    candidateRole,
+    normalizeToken(label),
+    sourceBlockIds.join(','),
+  ].join(':')
+  if (byKey.has(key)) return
+  byKey.set(key, {
+    label,
+    category: candidateRole,
+    candidateRole,
+    reviewStatus: candidate?.reviewStatus || 'review_candidate',
+    reason: capText(candidate?.reason || '', 160),
+    evidenceSummary: capText(candidate?.evidenceSummary || candidate?.sampleText || '', 220),
+    sourceBlockIds,
+    sceneIds: compactSceneIds(candidate?.sceneIds || [], 6),
+    sourcePass: candidate?.sourcePass || 'deterministic_scene_packet_world_review',
+    route: candidate?.route || 'world_review_source_evidence',
+    sampleText: capText(candidate?.sampleText || '', 180),
+  })
+}
+
+function collectGenericWorldReviewCandidatesFromTextEntry({
+  byKey,
+  text = '',
+  sourceBlockIds = [],
+  sceneIds = [],
+  knownCharacterNames = [],
+} = {}) {
+  const sourceIds = compactBlockIds(sourceBlockIds, 8)
+  const scenes = compactSceneIds(sceneIds, 6)
+  const sampleText = capText(text, 180)
+  if (!text || sourceIds.length === 0) return
+
+  for (const match of text.matchAll(WORLD_ACTION_OBJECT_RE)) {
+    const label = cleanWorldCandidatePhrase(match?.[1] || '', knownCharacterNames)
+    if (!label) continue
+    addWorldSourceCandidate(byKey, {
+      label,
+      candidateRole: 'handled_prop',
+      reason: 'acted_upon_or_carried_object_preserved_for_review',
+      evidenceSummary: sampleText,
+      sourceBlockIds: sourceIds,
+      sceneIds: scenes,
+      sampleText,
+      reviewStatus: 'diagnostic_only',
+    })
+  }
+
+  for (const match of text.matchAll(WORLD_KOREAN_ACTION_OBJECT_RE)) {
+    const labels = splitWorldCandidatePhrases(match?.[1] || '', knownCharacterNames)
+    labels.forEach((label) => {
+      addWorldSourceCandidate(byKey, {
+        label,
+        candidateRole: 'handled_prop',
+        reason: 'acted_upon_or_carried_object_preserved_for_review',
+        evidenceSummary: sampleText,
+        sourceBlockIds: sourceIds,
+        sceneIds: scenes,
+        sampleText,
+        reviewStatus: 'diagnostic_only',
+      })
+    })
+  }
+
+  for (const match of text.matchAll(WORLD_RELATION_TARGET_RE)) {
+    const label = cleanWorldCandidatePhrase(match?.[1] || '', knownCharacterNames)
+    if (!label) continue
+    const relationCue = compactText(match?.[0] || '').split(/\s+/)[0]?.toLowerCase() || ''
+    const prefix = text.slice(Math.max(0, Number(match.index || 0) - 16), Number(match.index || 0))
+    if (relationCue === 'on' && /\b(?:puts?|putting)\s+$/i.test(prefix)) continue
+    addWorldSourceCandidate(byKey, {
+      label,
+      candidateRole: relationCue === 'on' || relationCue === 'under' ? 'set_dressing' : 'relation_state',
+      reason: relationCue === 'on' || relationCue === 'under'
+        ? 'staging_surface_or_set_anchor_preserved_for_review'
+        : 'holder_or_placement_relation_preserved_for_review',
+      evidenceSummary: sampleText,
+      sourceBlockIds: sourceIds,
+      sceneIds: scenes,
+      sampleText,
+    })
+  }
+
+  for (const match of text.matchAll(WORLD_WARDROBE_RE)) {
+    const label = cleanWorldCandidatePhrase(match?.[1] || '', knownCharacterNames)
+    if (!label) continue
+    addWorldSourceCandidate(byKey, {
+      label,
+      candidateRole: 'wardrobe_or_worn_equipment',
+      reason: 'wardrobe_or_removable_layer_kept_out_of_final_props',
+      evidenceSummary: sampleText,
+      sourceBlockIds: sourceIds,
+      sceneIds: scenes,
+      sampleText,
+      reviewStatus: 'diagnostic_only',
+    })
+  }
+}
+
+function collectGenericWorldReviewCandidatesFromPacket(byKey, packet = {}) {
+  const sceneIds = compactSceneIds(packet?.sceneId ? [packet.sceneId] : [], 6)
+  const knownCharacterNames = compactArray(packet?.knownCharacterNames || [], 8)
+  getPacketTextEntries(packet).forEach((entry) => {
+    collectGenericWorldReviewCandidatesFromTextEntry({
+      byKey,
+      text: entry.text,
+      sourceBlockIds: Number.isInteger(entry.blockId) ? [entry.blockId] : compactBlockIds(packet?.blockIds || [], 8),
+      sceneIds,
+      knownCharacterNames,
+    })
+  })
+}
+
 export function buildWorldReviewCandidatesFromSourceEvidence({
   script = '',
   blocks = [],
@@ -602,6 +844,8 @@ export function buildWorldReviewCandidatesFromSourceEvidence({
     const key = `${candidate.category}:${normalizeToken(candidate.label)}:${(candidate.sourceBlockIds || []).join(',')}`
     byKey.set(key, candidate)
   })
+  ;(Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : [])
+    .forEach((packet) => collectGenericWorldReviewCandidatesFromPacket(byKey, packet))
 
   const sourceBlocks = Array.isArray(blocks) ? blocks : []
   const evidenceUnits = resolveEvidencePacketUnits({ script, scenes, blocks: sourceBlocks })
@@ -610,6 +854,13 @@ export function buildWorldReviewCandidatesFromSourceEvidence({
     const blockIds = getUnitBlockIds(unit, sourceBlocks, resolvedLimits.maxBlocksPerScene)
     const text = capText(getUnitCoverageText(unit, sourceBlocks, resolvedLimits.maxBlocksPerScene), 360)
     if (!text) return
+    collectGenericWorldReviewCandidatesFromTextEntry({
+      byKey,
+      text,
+      sourceBlockIds: blockIds,
+      sceneIds: compactSceneIds([unit?.id || unit?.sourceSceneId || ''], 6),
+      knownCharacterNames: [],
+    })
     const matches = [...text.matchAll(WORLD_ANIMAL_CREATURE_REVIEW_RE)]
     matches.forEach((match) => {
       const label = compactText(match?.[0] || '')

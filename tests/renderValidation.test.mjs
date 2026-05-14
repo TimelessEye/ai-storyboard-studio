@@ -25,10 +25,12 @@ import {
   buildWorldReviewCandidatesFromPackets,
   buildWorldReviewCandidatesFromSourceEvidence,
   materializeFinalLocationRecords,
+  repairWorldEvidenceSourceTraceFromPackets,
   summarizeWorldEvidencePromptInput,
 } from '../src/utils/step3WorldEvidenceInput.js'
 import {
   buildWorldEvidenceBlockTextMap,
+  buildWorldEntityCandidatesFromRejectedProps,
   classifyWorldPropCandidate,
   filterAndRankWorldPropCandidates,
 } from '../src/utils/step3WorldBoundaryPolicy.js'
@@ -293,6 +295,27 @@ function buildStep3LocalFloorHarness() {
     }`,
     `function capArray(values = [], limit = 8) {
       return [...new Set((Array.isArray(values) ? values : []).filter(Boolean))].slice(0, limit)
+    }`,
+    `function repairWorldEvidenceSourceTraceFromPackets(worldEvidence = {}, sceneBoundedEvidencePackets = []) {
+      const normalize = (value = '') => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase()
+      const repairItem = (item = {}) => {
+        const existing = compactBlockIds(item.sourceBlockIds || item.evidenceBlockIds || [], 8)
+        const label = String(item.name || item.label || item.prop_id || '').trim()
+        if (existing.length > 0 || !label) return { ...item, sourceBlockIds: existing, sceneIds: compactSceneIds(item.sceneIds || [], 6) }
+        const labelKey = normalize(label)
+        const matches = (Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : [])
+          .filter((packet) => normalize(packet.text || '').includes(labelKey) || (packet.contextLabels || []).some((contextLabel) => normalize(contextLabel).includes(labelKey)))
+        return {
+          ...item,
+          sourceBlockIds: compactBlockIds(matches.flatMap((packet) => packet.blockIds || packet.headingBlockIds || []), 8),
+          sceneIds: compactSceneIds([...(item.sceneIds || []), ...matches.map((packet) => packet.sceneId).filter(Boolean)], 6),
+        }
+      }
+      return {
+        places: (Array.isArray(worldEvidence.places) ? worldEvidence.places : []).map(repairItem),
+        props: (Array.isArray(worldEvidence.props) ? worldEvidence.props : []).map(repairItem),
+        worldEntityCandidates: (Array.isArray(worldEvidence.worldEntityCandidates) ? worldEvidence.worldEntityCandidates : []).map(repairItem),
+      }
     }`,
     `function hasStrongCharacterCandidateEvidence(entry = {}) { return Boolean(entry && entry.strong === true) }`,
     `function getPassOutputBucket(state, passId) {
@@ -7529,8 +7552,8 @@ test('step3 pass 1B minimal retry prompt uses a reduced schema instead of full w
   assert.match(prompt, /minimal retry JSON schema/i)
   assert.match(prompt, /places-only salvage/i)
   assert.match(prompt, /at most 6 places/i)
-  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_locations, 'v2')
-  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v10')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_locations, 'v3')
+  assert.equal(STEP3_PASS_VERSIONS.pass_1b_world_evidence, 'v11')
   assert.match(prompt, /sourceBlockIds/i)
   assert.doesNotMatch(prompt, /"props"/i)
   assert.doesNotMatch(prompt, /propRole/i)
@@ -7723,7 +7746,115 @@ test('step3 world review diagnostics can preserve animal evidence outside select
   assert.ok(labels.includes('sheep'))
   assert.ok(labels.includes('lion'))
   assert.ok(labels.includes('bear'))
-  assert.ok(reviewCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+  assert.ok(reviewCandidates
+    .filter((candidate) => candidate.category === 'animal_creature_review')
+    .every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+})
+
+test('step3 world review diagnostics preserve handled objects and set/holder candidates without item allowlists', () => {
+  const blocks = [
+    'Mina and Theo meet at a rooftop greenhouse before sunrise.',
+    'Mina wears a yellow rain jacket over a black dress and carries a cracked ceramic bird in both hands.',
+    'Theo wears a faded mechanic uniform and keeps a folded repair map clipped to his belt.',
+    'Inside the greenhouse aisle, Mina takes off the yellow rain jacket and hangs it on a metal chair.',
+    'Theo opens the repair map on a small potting table while Mina studies the ceramic bird under a blue grow light.',
+    "The ceramic bird stays wrapped in cloth inside Mina's satchel.",
+    'Theo puts on a gray work coat over his mechanic uniform before they leave.',
+  ]
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes: [
+      createScene({ id: 'scene_1', start_block_index: 0, end_block_index: 2 }),
+      createScene({ id: 'scene_2', start_block_index: 3, end_block_index: 5 }),
+      createScene({ id: 'scene_3', start_block_index: 6, end_block_index: 6 }),
+    ],
+    knownCharacters: [{ name: 'Mina' }, { name: 'Theo' }],
+    localWorldCandidates: { places: [], props: [] },
+  })
+  const reviewCandidates = buildWorldReviewCandidatesFromSourceEvidence({
+    script: blocks.join('\n'),
+    blocks,
+    scenes: [
+      createScene({ id: 'scene_1', start_block_index: 0, end_block_index: 2 }),
+      createScene({ id: 'scene_2', start_block_index: 3, end_block_index: 5 }),
+      createScene({ id: 'scene_3', start_block_index: 6, end_block_index: 6 }),
+    ],
+    sceneBoundedEvidencePackets: packets,
+  })
+  const labelsByRole = reviewCandidates.map((candidate) => `${candidate.candidateRole}:${candidate.label}`).join('\n')
+
+  assert.match(labelsByRole, /handled_prop:cracked ceramic bird/i)
+  assert.match(labelsByRole, /handled_prop:(folded )?repair map/i)
+  assert.match(labelsByRole, /set_dressing:small potting table/i)
+  assert.match(labelsByRole, /set_dressing:metal chair/i)
+  assert.match(labelsByRole, /relation_state:satchel/i)
+  assert.match(labelsByRole, /wardrobe_or_worn_equipment:yellow rain jacket/i)
+  assert.match(labelsByRole, /wardrobe_or_worn_equipment:gray work coat/i)
+  assert.doesNotMatch(labelsByRole, /set_dressing:gray work coat/i)
+  assert.ok(reviewCandidates.every((candidate) => Array.isArray(candidate.sourceBlockIds) && candidate.sourceBlockIds.length > 0))
+  assert.ok(reviewCandidates.every((candidate) => candidate.route === 'world_review_source_evidence'))
+})
+
+test('step3 world review diagnostics preserve Korean handled object evidence without object allowlists', () => {
+  const blocks = [
+    '\uB2E4\uC717\uC740 \uC791\uC740 \uB3CC \uB2E4\uC12F \uAC1C\uC640 \uBB3C\uB9E4\uB97C \uCC59\uACBC\uC5B4\uC694.',
+  ]
+  const reviewCandidates = buildWorldReviewCandidatesFromSourceEvidence({
+    script: blocks.join('\n'),
+    blocks,
+    scenes: [createScene({ id: 'scene_1', start_block_index: 0, end_block_index: 0 })],
+    sceneBoundedEvidencePackets: [{
+      sceneId: 'scene_1',
+      blockIds: [0],
+      text: `[0] ${blocks[0]}`,
+    }],
+  })
+  const handledLabels = reviewCandidates
+    .filter((candidate) => candidate.candidateRole === 'handled_prop')
+    .map((candidate) => candidate.label)
+    .join(' ')
+
+  assert.match(handledLabels, /\uC791\uC740 \uB3CC \uB2E4\uC12F \uAC1C/u)
+  assert.match(handledLabels, /\uBB3C\uB9E4/u)
+  assert.ok(reviewCandidates.every((candidate) => candidate.sourceBlockIds.length > 0))
+})
+
+test('step3 world review diagnostics remove Korean leading subject markers from handled object labels', () => {
+  const blocks = [
+    '\uB2E4\uC717\uC774 \uBB3C\uB9E4\uB97C \uB4E4\uACE0 \uACE8\uB9AC\uC557 \uC55E\uC73C\uB85C \uAC78\uC5B4\uAC14\uC5B4\uC694.',
+    '\uBBF8\uB098\uAC00 \uB3C4\uC790\uAE30 \uC0C8\uB97C \uB4E4\uACE0 \uC628\uC2E4 \uD1B5\uB85C\uB97C \uAC78\uC5C8\uC5B4\uC694.',
+  ]
+  const reviewCandidates = buildWorldReviewCandidatesFromSourceEvidence({
+    script: blocks.join('\n'),
+    blocks,
+    scenes: [
+      createScene({ id: 'scene_1', start_block_index: 0, end_block_index: 0 }),
+      createScene({ id: 'scene_2', start_block_index: 1, end_block_index: 1 }),
+    ],
+    sceneBoundedEvidencePackets: [
+      {
+        sceneId: 'scene_1',
+        blockIds: [0],
+        text: `[0] ${blocks[0]}`,
+      },
+      {
+        sceneId: 'scene_2',
+        blockIds: [1],
+        text: `[1] ${blocks[1]}`,
+      },
+    ],
+  })
+  const handledCandidates = reviewCandidates
+    .filter((candidate) => candidate.candidateRole === 'handled_prop')
+  const handledLabels = handledCandidates
+    .map((candidate) => candidate.label)
+
+  assert.ok(handledLabels.includes('\uBB3C\uB9E4'))
+  assert.ok(handledLabels.includes('\uB3C4\uC790\uAE30 \uC0C8'))
+  assert.ok(!handledLabels.includes('\uB2E4\uC717\uC774 \uBB3C\uB9E4'))
+  assert.ok(!handledLabels.includes('\uBBF8\uB098\uAC00 \uB3C4\uC790\uAE30 \uC0C8'))
+  assert.ok(handledCandidates.every((candidate) => candidate.reviewStatus === 'diagnostic_only'))
+  assert.ok(handledCandidates.every((candidate) => candidate.sourceBlockIds.length > 0))
 })
 
 test('step3 world review diagnostics scan full script evidence when saved projects have no blocks', () => {
@@ -7853,6 +7984,73 @@ test('step3 full pass 1B adapter preserves source trace and bounded typed diagno
   assert.ok(result.worldEntityCandidates.every((candidate) => candidate.sourceBlockIds.length > 0))
   assert.ok(result.worldEntityCandidates.some((candidate) => candidate.label === 'Ferry railing'))
   assert.ok(!result.worldEntityCandidates.some((candidate) => candidate.label === 'Atmosphere'))
+})
+
+test('step3 source-trace repair fills missing world evidence block ids from scene packets', () => {
+  const repaired = repairWorldEvidenceSourceTraceFromPackets({
+    places: [
+      { name: 'rooftop greenhouse', description_en: 'source setting', route: 'world_locations_fallback' },
+      { name: 'greenhouse aisle', description_en: 'source setting', route: 'world_locations_fallback' },
+      { name: 'stairwell landing', description_en: 'source setting', route: 'world_locations_fallback' },
+    ],
+    props: [
+      { name: 'repair map', description_en: 'source prop', route: 'world_diagnostics_fallback' },
+    ],
+    worldEntityCandidates: [
+      { label: 'small potting table', candidateRole: 'set_dressing', route: 'world_diagnostics_fallback' },
+    ],
+  }, [
+    { sceneId: 'scene_1', blockIds: [0], text: '[0] Mina and Theo meet at a rooftop greenhouse before sunrise.' },
+    { sceneId: 'scene_2', blockIds: [3, 4], text: '[3] Inside the greenhouse aisle, Mina takes off the jacket. [4] Theo opens the repair map on a small potting table.' },
+    { sceneId: 'scene_3', blockIds: [5], text: '[5] Later on the stairwell landing, Mina is no longer wearing the rain jacket.' },
+  ])
+
+  assert.deepEqual(repaired.places.map((place) => place.sourceBlockIds), [[0], [3], [5]])
+  assert.deepEqual(repaired.places.map((place) => place.sceneIds), [['scene_1'], ['scene_2'], ['scene_3']])
+  assert.deepEqual(repaired.props[0].sourceBlockIds, [4])
+  assert.deepEqual(repaired.worldEntityCandidates[0].sourceBlockIds, [4])
+})
+
+test('step3 prop gate preserves rejected prop candidates as typed diagnostics', () => {
+  const packets = [
+    { sceneId: 'scene_1', blockIds: [1], text: '[1] Mina wears a yellow rain jacket and carries a cracked ceramic bird.' },
+    { sceneId: 'scene_2', blockIds: [2], text: '[2] Theo opens the repair map on a small potting table.' },
+    { sceneId: 'scene_3', blockIds: [3], text: '[3] The ceramic bird stays wrapped inside Mina satchel.' },
+  ]
+  const blockTextById = buildWorldEvidenceBlockTextMap(packets)
+  const props = [
+    {
+      prop_id: 'rain_jacket_candidate',
+      name: 'yellow rain jacket',
+      propRole: 'wardrobe_or_worn_equipment',
+      actionEvidence: 'Mina wears a yellow rain jacket.',
+      sourceBlockIds: [1],
+    },
+    {
+      prop_id: 'repair_map_candidate',
+      name: 'repair map',
+      propRole: 'handled_prop',
+      actionEvidence: 'Theo opens the repair map.',
+      sourceBlockIds: [2],
+    },
+    {
+      prop_id: 'satchel_candidate',
+      name: 'satchel',
+      propRole: 'holder_container',
+      actionEvidence: 'bird is wrapped inside satchel',
+      sourceBlockIds: [3],
+    },
+  ]
+  const materializedEntries = filterAndRankWorldPropCandidates(props, blockTextById, { limit: 1 })
+  const diagnostics = buildWorldEntityCandidatesFromRejectedProps(props, materializedEntries, blockTextById)
+  const rolesByLabel = Object.fromEntries(diagnostics.map((candidate) => [candidate.label, candidate.candidateRole]))
+
+  assert.equal(materializedEntries.length, 1)
+  assert.equal(materializedEntries[0].prop.name, 'repair map')
+  assert.equal(rolesByLabel['yellow rain jacket'], 'wardrobe_or_worn_equipment')
+  assert.equal(rolesByLabel.satchel, 'relation_state')
+  assert.ok(diagnostics.every((candidate) => candidate.route === 'world_prop_gate_review_diagnostics'))
+  assert.ok(diagnostics.every((candidate) => candidate.sourceBlockIds.length > 0))
 })
 
 test('step3 final location materialization preserves pass 1B trace fields', () => {

@@ -100,10 +100,12 @@ import {
   buildLocationVisualDraftsFromLocationAnchors,
   buildWorldReviewCandidatesFromSourceEvidence,
   materializeFinalLocationRecords,
+  repairWorldEvidenceSourceTraceFromPackets,
   summarizeWorldEvidencePromptInput,
 } from '../utils/step3WorldEvidenceInput'
 import {
   buildWorldEvidenceBlockTextMap,
+  buildWorldEntityCandidatesFromRejectedProps,
   filterAndRankWorldPropCandidates,
 } from '../utils/step3WorldBoundaryPolicy'
 
@@ -852,6 +854,7 @@ function buildWorldLocationFloor({
   data = {},
   localWorldCandidates = {},
   blocks = [],
+  sceneBoundedEvidencePackets = [],
   scriptHash = '',
   priorScriptHash = '',
 } = {}) {
@@ -859,7 +862,10 @@ function buildWorldLocationFloor({
   const existingEvidence = priorScriptHash && priorScriptHash === scriptHash
     ? buildWorldEvidenceFromExistingState(data)
     : { places: [], props: [] }
-  const merged = mergeWorldEvidenceOutputs(existingEvidence, localEvidence)
+  const merged = repairWorldEvidenceSourceTraceFromPackets(
+    mergeWorldEvidenceOutputs(existingEvidence, localEvidence),
+    sceneBoundedEvidencePackets,
+  )
   return {
     places: sourceBackedWorldPlaces(merged.places, blocks),
     props: [],
@@ -6131,6 +6137,7 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         data,
         localWorldCandidates,
         blocks,
+        sceneBoundedEvidencePackets,
         scriptHash,
         priorScriptHash: priorStep3CacheMetadata.scriptHash || '',
       })
@@ -6239,6 +6246,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           }
         }
       }
+      locationEvidenceOutput = repairWorldEvidenceSourceTraceFromPackets(
+        locationEvidenceOutput,
+        sceneBoundedEvidencePackets,
+      )
       let worldDiagnosticsOutput
       let worldDiagnosticsRouteHint = 'world_diagnostics_full'
       const worldDiagnosticsCacheKey = buildPassCacheKey({
@@ -6295,6 +6306,10 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
           }
         }
       }
+      worldDiagnosticsOutput = repairWorldEvidenceSourceTraceFromPackets(
+        worldDiagnosticsOutput,
+        sceneBoundedEvidencePackets,
+      )
       const worldEvidenceOutput = {
         places: Array.isArray(locationEvidenceOutput?.places) ? locationEvidenceOutput.places : [],
         props: Array.isArray(worldDiagnosticsOutput?.props) ? worldDiagnosticsOutput.props : [],
@@ -6616,12 +6631,23 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         worldEvidenceBlockTextById,
         { limit: 6 },
       )
+      const rejectedPropDiagnostics = buildWorldEntityCandidatesFromRejectedProps(
+        Array.isArray(mergedWorldEvidenceOutput?.props) ? mergedWorldEvidenceOutput.props : [],
+        materializedPropEntries,
+        worldEvidenceBlockTextById,
+        { limit: 18 },
+      )
+      const mergedWorldEntityDiagnostics = mergeWorldEvidenceOutputs(
+        { worldEntityCandidates: Array.isArray(mergedWorldEvidenceOutput?.worldEntityCandidates) ? mergedWorldEvidenceOutput.worldEntityCandidates : [] },
+        { worldEntityCandidates: rejectedPropDiagnostics },
+      ).worldEntityCandidates
       const routedWorldEvidenceOutput = {
         ...mergedWorldEvidenceOutput,
         props: materializedPropEntries.map((entry) => ({
           ...entry.prop,
           boundaryRole: entry.boundaryRole,
         })),
+        worldEntityCandidates: mergedWorldEntityDiagnostics,
       }
       const locationVisualDrafts = buildLocationVisualDraftsFromLocationAnchors({
         locations: Array.isArray(routedWorldEvidenceOutput?.places) ? routedWorldEvidenceOutput.places : [],
