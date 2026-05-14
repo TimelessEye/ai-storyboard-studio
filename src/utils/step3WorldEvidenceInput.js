@@ -185,12 +185,18 @@ const WORLD_PACKET_PLACE_CUE_CATEGORY_PATTERNS = [
 ]
 const WORLD_PACKET_CAMP_PAIR_CUE_RE = /(?:\b(?:camp|army|armies|forces?|encamp(?:ed|ment)?)\b|진을\s*쳤|진으로|진영|군대|백성)/iu
 const WORLD_ANIMAL_CREATURE_REVIEW_RE = /\b(?:sheep|livestock|herd|lion|bear|wolf|creature|animal)\b|(?:양|사자|곰|가축|짐승|동물)/giu
-const WORLD_ACTION_OBJECT_RE = /\b(?:carries|carrying|carried|holds?|holding|held|opens?|opening|opened|studies|studying|studied|hands?|handing|handed|places?|placing|placed|sets?|setting|set\s+down|drops?|dropped|pockets?|pocketed|keeps?|keeping|kept|clips?|clipped|wraps?|wrapped|wrapping)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:in|inside|on|under|over|to|from|with|while|before|after|and|clipped|wrapped|open|closed)\b|[.;,]|$)/giu
+const WORLD_ACTION_OBJECT_RE = /\b(?:carries|carrying|carried|holds?|holding|held|opens?|opening|opened|studies|studying|studied|hands?|handing|handed|places?\s+down|placing\s+down|puts?\s+down|putting\s+down|set\s+down|sets?\s+down|setting\s+down|places?|placing|placed|puts?|putting|sets?|setting|drops?|dropped|pockets?|pocketed|keeps?|keeping|kept|clips?|clipped|wraps?|wrapped|wrapping)\b(?!\s+(?:of|in|inside|on|under|over|to|from|with|while|before|after|and)\b)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:down|in|inside|on|under|over|to|from|with|while|before|after|and|clipped|wrapped|open|closed)\b|[.;,]|$)/giu
 const WORLD_KOREAN_ACTION_OBJECT_RE = /([\uAC00-\uD7A3A-Za-z0-9\s]+?)(?:\uC744|\uB97C)?\s*(?:\uCC59\uACBC|\uB4E4\uACE0|\uC7A1\uACE0|\uC5F4\uACE0|\uB193\uACE0|\uAC74\uB137|\uC8FC\uC6E0|\uAEBC\uB0C8)[\uAC00-\uD7A3]*/giu
-const WORLD_RELATION_TARGET_RE = /\b(?:on|inside|under|to)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:while|before|after|and|as|with|in|on|under|inside|to|from)\b|[.;,]|$)/giu
-const WORLD_WARDROBE_RE = /\b(?:wears?|wearing|worn|puts?\s+on|putting\s+on|takes?\s+off|taking\s+off|no\s+longer\s+wearing|removes?|removed|dons?|donning)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:over|under|before|after|while|and|in|on|to|from)\b|[.;,]|$)/giu
+const WORLD_RELATION_TARGET_RE = /\b(?:in|on|inside|under|to)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:while|before|after|and|as|with|in|on|under|inside|to|from)\b|[.;,]|$)/giu
+const WORLD_WARDROBE_RE = /\b(?:wears?|wearing|worn|puts?\s+on|putting\s+on|takes?\s+off|taking\s+off|no\s+longer\s+wearing|dons?|donning)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:over|under|before|after|while|and|in|on|to|from)\b|[.;,]|$)/giu
+const WORLD_WARDROBE_REMOVAL_RE = /\b(?:removes?|removing|removed)\s+(?:a|an|the|his|her|their|its)?\s*([^.;,]+?)(?=\s+(?:over|under|before|after|while|and|in|on|to|from)\b|[.;,]|$)/giu
 const WORLD_CANDIDATE_TRAILING_RE = /\b(?:both|one|two|his|her|their|its|left|right|own)$/i
+const WORLD_CANDIDATE_LEADING_RELATION_RE = /^(?:of|to|from|in|inside|on|under|over|with|while|before|after|and)\b/i
 const WORLD_CANDIDATE_LEADING_DETERMINER_RE = /^(?:a|an|the|his|her|their|its)\s+/i
+const WORLD_GENERIC_NON_ENTITY_RE = /^(?:it|itself|thing|anything|something|everything|nothing|someone|somebody|anyone|anybody|both|one|two)$/i
+const WORLD_ACTION_PREFIX_RE = /\b(?:carries|carrying|carried|holds?|holding|held|opens?|opening|opened|studies|studying|studied|hands?|handing|handed|places?\s+down|placing\s+down|puts?\s+down|putting\s+down|set\s+down|sets?\s+down|setting\s+down|places?|placing|placed|puts?|putting|sets?|setting|drops?|dropped|pockets?|pocketed|keeps?|keeping|kept|clips?|clipped|wraps?|wrapped|wrapping)\b/i
+const WORLD_WARDROBE_CONTEXT_RE = /\b(?:wears?|wearing|worn|puts?\s+on|putting\s+on|takes?\s+off|taking\s+off|no\s+longer\s+wearing|dons?|donning)\b/i
+const WORLD_WARDROBE_ITEM_CONTEXT_RE = /\b(?:cardigan|coat|jacket|rain\s+shell|scarf|shawl|cloak|outerwear|apron|hoodie|sweater|blazer|vest|parka|hat|gloves|boots|dress|shirt|blouse|skirt|trousers|pants|jeans|uniform)\b|\uCF54\uD2B8|\uCE74\uB514\uAC74|\uAC00\uB514\uAC74|\uC7AC\uD0B7|\uC790\uCF13|\uC6D0\uD53C\uC2A4|\uB4DC\uB808\uC2A4|\uCE58\uB9C8|\uC154\uCE20|\uBE14\uB77C\uC6B0\uC2A4|\uC2A4\uC6E8\uD130|\uC870\uB07C/iu
 
 function isLikelyStandaloneHeading(value = '') {
   const text = compactText(value)
@@ -686,6 +692,7 @@ function cleanWorldCandidatePhrase(value = '', knownCharacterNames = []) {
     .replace(/\s+/g, ' ')
     .trim()
   phrase = phrase.replace(WORLD_CANDIDATE_LEADING_DETERMINER_RE, '').trim()
+  if (WORLD_CANDIDATE_LEADING_RELATION_RE.test(phrase)) return ''
   phrase = phrase.replace(/^.*?(?:\uC740|\uB294|\uC774|\uAC00)\s+/u, '').trim()
   ;(Array.isArray(knownCharacterNames) ? knownCharacterNames : []).forEach((name) => {
     const normalizedName = compactText(name)
@@ -699,7 +706,10 @@ function cleanWorldCandidatePhrase(value = '', knownCharacterNames = []) {
     .trim()
   if (!phrase || (phrase.length < 3 && !/[\uAC00-\uD7A3]/u.test(phrase))) return ''
   const words = phrase.split(/\s+/).filter(Boolean)
-  if (words.length > 6) phrase = words.slice(0, 6).join(' ')
+  if (words.length > 8) phrase = words.slice(0, 8).join(' ')
+  const knownCharacters = new Set((Array.isArray(knownCharacterNames) ? knownCharacterNames : []).map(normalizeToken).filter(Boolean))
+  if (knownCharacters.has(normalizeToken(phrase))) return ''
+  if (WORLD_GENERIC_NON_ENTITY_RE.test(phrase)) return ''
   if (WORLD_CANDIDATE_TRAILING_RE.test(phrase)) return ''
   if (/^[\d\s]+$/.test(phrase)) return ''
   return phrase
@@ -857,13 +867,20 @@ function collectGenericWorldReviewCandidatesFromTextEntry({
     if (!label) continue
     const relationCue = compactText(match?.[0] || '').split(/\s+/)[0]?.toLowerCase() || ''
     const prefix = text.slice(Math.max(0, Number(match.index || 0) - 16), Number(match.index || 0))
+    const prefixContext = text.slice(Math.max(0, Number(match.index || 0) - 80), Number(match.index || 0))
     if (relationCue === 'on' && /\b(?:puts?|putting)\s+$/i.test(prefix)) continue
+    if (relationCue === 'in' && !WORLD_ACTION_PREFIX_RE.test(prefixContext)) continue
+    const isWardrobeRelation = relationCue === 'under' && WORLD_WARDROBE_CONTEXT_RE.test(prefixContext)
     addWorldSourceCandidate(byKey, {
       label,
-      candidateRole: relationCue === 'on' || relationCue === 'under' ? 'set_dressing' : 'relation_state',
-      reason: relationCue === 'on' || relationCue === 'under'
+      candidateRole: isWardrobeRelation
+        ? 'wardrobe_or_worn_equipment'
+        : (relationCue === 'on' || relationCue === 'under' ? 'set_dressing' : 'relation_state'),
+      reason: isWardrobeRelation
+        ? 'wardrobe_or_worn_relation_kept_out_of_final_props'
+        : (relationCue === 'on' || relationCue === 'under'
         ? 'staging_surface_or_set_anchor_preserved_for_review'
-        : 'holder_or_placement_relation_preserved_for_review',
+        : 'holder_or_placement_relation_preserved_for_review'),
       evidenceSummary: sampleText,
       sourceBlockIds: sourceIds,
       sceneIds: scenes,
@@ -878,6 +895,21 @@ function collectGenericWorldReviewCandidatesFromTextEntry({
       label,
       candidateRole: 'wardrobe_or_worn_equipment',
       reason: 'wardrobe_or_removable_layer_kept_out_of_final_props',
+      evidenceSummary: sampleText,
+      sourceBlockIds: sourceIds,
+      sceneIds: scenes,
+      sampleText,
+      reviewStatus: 'diagnostic_only',
+    })
+  }
+
+  for (const match of text.matchAll(WORLD_WARDROBE_REMOVAL_RE)) {
+    const label = cleanWorldCandidatePhrase(match?.[1] || '', knownCharacterNames)
+    if (!label || !WORLD_WARDROBE_ITEM_CONTEXT_RE.test(label)) continue
+    addWorldSourceCandidate(byKey, {
+      label,
+      candidateRole: 'wardrobe_or_worn_equipment',
+      reason: 'wardrobe_or_removable_layer_transition_kept_out_of_final_props',
       evidenceSummary: sampleText,
       sourceBlockIds: sourceIds,
       sceneIds: scenes,
@@ -909,6 +941,8 @@ export function buildWorldReviewCandidatesFromSourceEvidence({
   limits = {},
 } = {}) {
   const byKey = new Map()
+  const packetKnownCharacterNames = compactArray((Array.isArray(sceneBoundedEvidencePackets) ? sceneBoundedEvidencePackets : [])
+    .flatMap((packet) => Array.isArray(packet?.knownCharacterNames) ? packet.knownCharacterNames : []), 12)
   buildWorldReviewCandidatesFromPackets(sceneBoundedEvidencePackets).forEach((candidate) => {
     const key = `${candidate.category}:${normalizeToken(candidate.label)}:${(candidate.sourceBlockIds || []).join(',')}`
     byKey.set(key, candidate)
@@ -928,7 +962,7 @@ export function buildWorldReviewCandidatesFromSourceEvidence({
       text,
       sourceBlockIds: blockIds,
       sceneIds: compactSceneIds([unit?.id || unit?.sourceSceneId || ''], 6),
-      knownCharacterNames: [],
+      knownCharacterNames: packetKnownCharacterNames,
     })
     const matches = [...text.matchAll(WORLD_ANIMAL_CREATURE_REVIEW_RE)]
     matches.forEach((match) => {

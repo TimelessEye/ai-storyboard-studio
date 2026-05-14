@@ -8055,6 +8055,137 @@ test('step3 prop gate preserves rejected prop candidates as typed diagnostics', 
   assert.ok(diagnostics.every((candidate) => candidate.sourceBlockIds.length > 0))
 })
 
+test('scenario E world diagnostics preserve handled envelope and separate wardrobe, holder, and staging roles', () => {
+  const blocks = [
+    'Ivo stands on the ferry deck beside the railing, holding a sealed red envelope with a black wax mark.',
+    'He hands the sealed red envelope to Sera.',
+    'Sera pockets the sealed red envelope in the outer pocket of her long gray coat.',
+    'She is wearing the faded denim jacket under the long gray coat.',
+    'Later, Sera removes the envelope and places it on a small table. Both look at the table and say nothing.',
+  ]
+  const scenes = blocks.map((_, index) => createScene({
+    id: `scenario_e_scene_${index + 1}`,
+    start_block_index: index,
+    end_block_index: index,
+  }))
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes,
+    knownCharacters: [{ name: 'Ivo' }, { name: 'Sera' }],
+    localWorldCandidates: {},
+  })
+  const diagnostics = buildWorldReviewCandidatesFromSourceEvidence({
+    blocks,
+    scenes,
+    sceneBoundedEvidencePackets: packets,
+  })
+  const labels = diagnostics.map((candidate) => candidate.label || '')
+  const rolesByLabel = new Map(diagnostics.map((candidate) => [candidate.label, candidate.candidateRole || candidate.category]))
+  const envelopeRoles = diagnostics
+    .filter((candidate) => candidate.label === 'sealed red envelope')
+    .map((candidate) => candidate.candidateRole || candidate.category)
+
+  assert.ok(envelopeRoles.every((role) => role === 'handled_prop'))
+  assert.equal(rolesByLabel.get('outer pocket of her long gray coat'), 'relation_state')
+  assert.equal(rolesByLabel.get('long gray coat'), 'wardrobe_or_worn_equipment')
+  assert.equal(rolesByLabel.get('faded denim jacket'), 'wardrobe_or_worn_equipment')
+  assert.equal(rolesByLabel.get('small table'), 'set_dressing')
+  assert.ok(!labels.some((label) => /^(?:it|anything|nothing|Sera|envelope|of her long gray coat|nd places it|nything)$/i.test(label)))
+  assert.ok(!diagnostics.some((candidate) => /red envelope/i.test(candidate.label || '') && (candidate.candidateRole || candidate.category) === 'wardrobe_or_worn_equipment'))
+})
+
+test('world diagnostics use syntax boundaries instead of object allowlists for handled objects and worn layers', () => {
+  const blocks = [
+    'Ari pockets the brass token in the inner pocket of her blue field coat.',
+    'Ari says nothing, then places it on a work table beside the lamp.',
+    'Ari is wearing a dark utility jacket throughout the exchange.',
+  ]
+  const scenes = blocks.map((_, index) => createScene({
+    id: `general_world_scene_${index + 1}`,
+    start_block_index: index,
+    end_block_index: index,
+  }))
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes,
+    knownCharacters: [{ name: 'Ari' }],
+    localWorldCandidates: {},
+  })
+  const diagnostics = buildWorldReviewCandidatesFromSourceEvidence({
+    blocks,
+    scenes,
+    sceneBoundedEvidencePackets: packets,
+  })
+  const labels = diagnostics.map((candidate) => candidate.label || '')
+  const rolesByLabel = new Map(diagnostics.map((candidate) => [candidate.label, candidate.candidateRole || candidate.category]))
+
+  assert.equal(rolesByLabel.get('brass token'), 'handled_prop')
+  assert.equal(rolesByLabel.get('inner pocket of her blue field coat'), 'relation_state')
+  assert.equal(rolesByLabel.get('work table beside the lamp'), 'set_dressing')
+  assert.equal(rolesByLabel.get('dark utility jacket throughout the exchange'), 'wardrobe_or_worn_equipment')
+  assert.ok(!labels.some((label) => /^(?:it|anything|nothing|of her blue field coat|nd places it|nything)$/i.test(label)))
+})
+
+test('world diagnostics preserve remove wardrobe transitions without treating removed story objects as wardrobe', () => {
+  const blocks = [
+    'Ari removes the blue coat and hangs it on a chair.',
+    'Mira removes the bright rain shell before entering the room.',
+    'Sera removes the red envelope and places it on a small table.',
+  ]
+  const scenes = blocks.map((_, index) => createScene({
+    id: `remove_transition_scene_${index + 1}`,
+    start_block_index: index,
+    end_block_index: index,
+  }))
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes,
+    knownCharacters: [{ name: 'Ari' }, { name: 'Mira' }, { name: 'Sera' }],
+    localWorldCandidates: {},
+  })
+  const diagnostics = buildWorldReviewCandidatesFromSourceEvidence({
+    blocks,
+    scenes,
+    sceneBoundedEvidencePackets: packets,
+  })
+  const rolesByLabel = new Map(diagnostics.map((candidate) => [candidate.label, candidate.candidateRole || candidate.category]))
+
+  assert.equal(rolesByLabel.get('blue coat'), 'wardrobe_or_worn_equipment')
+  assert.equal(rolesByLabel.get('bright rain shell'), 'wardrobe_or_worn_equipment')
+  assert.ok(!diagnostics.some((candidate) => /red envelope/i.test(candidate.label || '') && (candidate.candidateRole || candidate.category) === 'wardrobe_or_worn_equipment'))
+})
+
+test('world diagnostics drop pronoun-only down targets while preserving explicit down object labels', () => {
+  const blocks = [
+    'Mira removes the bright rain shell and sets it down.',
+    'Ari places it down before opening the door.',
+    'Sera puts it down beside the lamp.',
+    'Theo sets the brass compass down beside the lamp.',
+  ]
+  const scenes = blocks.map((_, index) => createScene({
+    id: `pronoun_down_scene_${index + 1}`,
+    start_block_index: index,
+    end_block_index: index,
+  }))
+  const packets = buildSceneBoundedWorldEvidencePackets({
+    blocks,
+    scenes,
+    knownCharacters: [{ name: 'Mira' }, { name: 'Ari' }, { name: 'Sera' }, { name: 'Theo' }],
+    localWorldCandidates: {},
+  })
+  const diagnostics = buildWorldReviewCandidatesFromSourceEvidence({
+    blocks,
+    scenes,
+    sceneBoundedEvidencePackets: packets,
+  })
+  const labels = diagnostics.map((candidate) => candidate.label || '')
+  const rolesByLabel = new Map(diagnostics.map((candidate) => [candidate.label, candidate.candidateRole || candidate.category]))
+
+  assert.equal(rolesByLabel.get('bright rain shell'), 'wardrobe_or_worn_equipment')
+  assert.equal(rolesByLabel.get('brass compass'), 'handled_prop')
+  assert.ok(!labels.some((label) => /^(?:it|it down)$/i.test(label)))
+})
+
 test('step3 final location materialization preserves pass 1B trace fields', () => {
   const locations = materializeFinalLocationRecords([{
     name: 'Ferry Deck',
