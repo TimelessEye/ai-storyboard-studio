@@ -987,6 +987,7 @@ function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = [], p
     .filter(Boolean)
     .join(' ')
   const fallbackRemovableDescription = /\b(coat|cardigan|jacket|apron|uniform|scarf)\b/i.exec(explicitWardrobeText)?.[1] || ''
+  const shortScriptSourceVisualCandidates = buildShortScriptSourceVisualCandidates(indexEntry, blocks)
   return {
     name: indexEntry?.name || '',
     roleAliases: sanitizeAliasCandidates(indexEntry?.aliasCandidates || indexEntry?.roleAliases || [], 4),
@@ -1022,7 +1023,9 @@ function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = [], p
     stableFootwearEvidenceBlockIds: [],
     firstAppearanceBlockId: Number.isInteger(indexEntry?.firstAppearanceBlockId) ? indexEntry.firstAppearanceBlockId : -1,
     recurringDefaultCandidates: [],
-    removableLayerCandidates: mergePriorEvidenceCandidates(fallbackRemovableDescription
+    removableLayerCandidates: mergePriorEvidenceCandidates([
+      ...shortScriptSourceVisualCandidates,
+      ...(fallbackRemovableDescription
       ? [{
         layer_id: `${normalizeNameToken(indexEntry?.name) || 'character'}_explicit_layer_1`,
         description_en: fallbackRemovableDescription,
@@ -1030,10 +1033,31 @@ function buildFallbackCharacterEvidenceFromIndex(indexEntry = {}, blocks = [], p
         evidenceBlockIds: explicitWardrobeIds,
         sceneIds: compactSceneIds(indexEntry?.sceneIds, 4),
       }]
-      : [], buildPriorRemovableLayerEvidenceCandidates(priorCharacter)),
+      : []),
+    ], buildPriorRemovableLayerEvidenceCandidates(priorCharacter)),
     equipmentReviewCandidates: buildPriorEquipmentReviewEvidenceCandidates(priorCharacter),
     activationStateCandidates: [],
   }
+}
+
+function buildShortScriptSourceVisualCandidates(indexEntry = {}, blocks = []) {
+  const explicitWardrobeIds = compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4)
+  const characterKey = normalizeNameToken(indexEntry?.name || indexEntry?.label || 'character') || 'character'
+  return explicitWardrobeIds
+    .map((blockId, index) => {
+      const text = typeof blocks?.[blockId] === 'string' ? truncatePromptText(blocks[blockId], 260) : ''
+      if (!text) return null
+      return {
+        layer_id: `${characterKey}_source_visual_block_${index + 1}`,
+        description_en: text,
+        category: 'source_visual_context',
+        ownerStatus: 'review_only',
+        evidenceBlockIds: [blockId],
+        sceneIds: compactSceneIds(indexEntry?.sceneIds, 4),
+        sourceEvidenceKind: 'short_script_explicit_visual_block',
+      }
+    })
+    .filter(Boolean)
 }
 
 function buildSameScriptCharacterEvidenceFloorPayload(indexEntry = {}, blocks = [], priorCharacter = {}) {
@@ -2126,6 +2150,12 @@ function getStep3PassTimeoutMs(passId = '', route = '', override = null) {
   if (Number.isFinite(override) && override > 0) return override
   if (passId === 'pass_1b_world_locations' || passId === 'pass_1b_world_evidence') {
     return STEP3_WORLD_FAST_FALLBACK_TIMEOUT_MS
+  }
+  if (
+    passId === 'pass_1a_character_evidence'
+    && /^character_evidence_short_(?:sparse_floor|source_floor|api_guard)$/.test(route || '')
+  ) {
+    return STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS
   }
   if (passId === 'pass_2_character_synthesis') {
     return STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS
@@ -3443,7 +3473,7 @@ function shouldUseShortSparseCharacterEvidenceFloor({
   if (!shortScriptCoreEconomy) return false
   if (!indexEntry?.name && !indexEntry?.label) return false
   if (hasApprovedCharacterAuthorityAnchor(priorCharacter)) return false
-  return compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4).length === 0
+  return true
 }
 
 function shouldUseShortSparseCharacterSynthesisFloor({
@@ -3452,6 +3482,7 @@ function shouldUseShortSparseCharacterSynthesisFloor({
 } = {}) {
   if (!shortScriptCoreEconomy) return false
   if (characterEvidence?.route === 'character_evidence_short_sparse_floor') return true
+  if (characterEvidence?.route === 'character_evidence_short_source_floor') return true
   return countCharacterEvidenceAppearanceAnchors(characterEvidence) === 0
 }
 
@@ -6830,11 +6861,18 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
         })) {
           const floorPayload = buildSameScriptCharacterEvidenceFloorPayload(indexEntry, blocks, priorCharacter)
           const floorCharacter = Array.isArray(floorPayload?.characters) ? floorPayload.characters[0] : null
+          const hasSourceVisualCue = compactBlockIds(indexEntry?.explicitWardrobeBlockIds, 4).length > 0
+          const floorRoute = hasSourceVisualCue
+            ? 'character_evidence_short_source_floor'
+            : 'character_evidence_short_sparse_floor'
+          const floorReason = hasSourceVisualCue
+            ? 'short_script_source_visual_evidence_floor'
+            : 'short_sparse_no_source_visual_evidence'
           const shortSparseFloorPayload = {
             characters: floorCharacter
               ? [{
                 ...floorCharacter,
-                route: 'character_evidence_short_sparse_floor',
+                route: floorRoute,
               }]
               : [],
           }
@@ -6844,8 +6882,8 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
             itemKey,
             cacheKey: evidenceCacheKey,
             payload: shortSparseFloorPayload,
-            route: 'character_evidence_short_sparse_floor',
-            reason: 'short_sparse_no_source_visual_evidence',
+            route: floorRoute,
+            reason: floorReason,
             forceRefresh,
             tokenBudget: STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
             onProgress: updateStep3Progress,
@@ -6873,7 +6911,16 @@ export default function Step3Analysis({ data, onChange, onNext, onPrev, apiKey }
               ? STEP3_TOKEN_BUDGETS.pass_1a_character_evidence
               : STEP3_TOKEN_BUDGETS.pass_1a_character_evidence_compact,
             transform: (parsed) => compactCharacterEvidencePayload(parsed, analysisScenes),
+            diagnosticMeta: shortScriptCoreEconomy
+              ? {
+                route: 'character_evidence_short_api_guard',
+                characterName: indexEntry?.name || '',
+              }
+              : {
+                characterName: indexEntry?.name || '',
+              },
             forceRefresh,
+            timeoutMs: shortScriptCoreEconomy ? STEP3_FAST_FALLBACK_PASS_TIMEOUT_MS : null,
           })
           return Array.isArray(output?.characters)
             ? { ...output.characters[0], analysisTier: tier }
